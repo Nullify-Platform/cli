@@ -24,6 +24,9 @@ type Session struct {
 	LastSeq  int64
 	Requests []agentwire.Request
 	Cancels  []agentwire.RequestCancel
+	// AwaitsMessage is true while the agent waits for the next message of a
+	// person, and nil when the host does not know.
+	AwaitsMessage *bool
 	// Pausable is set while the session runs as a process that this
 	// platform can stop and continue.
 	Pausable bool
@@ -33,9 +36,11 @@ type Session struct {
 	// Processes is set while the session can run processes whose ports
 	// SessionPorts finds.
 	Processes bool
-	// Browser indicates that the session offers a managed browser or
-	// supports attaching to a browser started by its agent.
+	// Browser is set while the daemon has a browser for the session. The agent
+	// and the people each use their own tabs in it.
 	Browser bool
+	// Model is set when the agent takes another model with a message.
+	Model bool
 	// Workspace is set while OpenShell and OpenFiles serve the working
 	// directory of the session: only on a sandbox host.
 	Workspace bool
@@ -81,8 +86,8 @@ type Local interface {
 	// list the request again.
 	RequestAcked(localID, requestID string) error
 	// Command runs an authorized command and returns an ack error code, or
-	// "" for success.
-	Command(ctx context.Context, localID string, cmd agentwire.Command) string
+	// "" for success. reason tells the person why the host refused it.
+	Command(ctx context.Context, localID string, cmd agentwire.Command) (code, reason string)
 	// Answer gives an answer to the backend of a session.
 	Answer(ctx context.Context, localID string, a agentwire.Answer) error
 	// Start starts a session that Nullify asked for under an allowed root
@@ -94,6 +99,11 @@ type Local interface {
 	// session, or attaches to it when it runs. ended is called when the shell
 	// exits, after its last output.
 	OpenShell(ctx context.Context, localID, userID, n string, emit func([]byte), ended func()) (StreamSource, error)
+	// Shells returns the running shells of a person in a session, in the order in
+	// which they opened.
+	Shells(localID, userID string) []agentwire.ShellTab
+	// EndShell ends shell n of a person and all that it started.
+	EndShell(localID, userID, n string) error
 	// OpenFiles serves the files of the working directory of a session. emit
 	// gets each message with the viewer it is for, or none for all of them,
 	// and can wait. ended is called when the session ends.

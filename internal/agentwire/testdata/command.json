@@ -8,6 +8,7 @@
     "controlId": "01JFQ40000000000000000CTRL",
     "kind": "message",
     "text": "Also add a regression test.",
+    "model": "gpt-5.2-codex",
     "actor": {
       "userId": "user-42"
     },

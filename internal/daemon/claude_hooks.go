@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -270,12 +271,21 @@ func (s *Server) claudeHooks(id, workDir, prompt string) (*processHooks, error) 
 	channelPath := filepath.Join(dir, "claude-channel.json")
 	env := map[string]string{ClaudeSocketEnv: hs.path, ClaudeSessionEnv: id}
 	settings := claudeHookSettings(exe)
+	if s.guest != nil || s.consented() {
+		settings["skipDangerousModePermissionPrompt"] = true
+	}
 	servers := map[string]claudeMCPServer{
 		claudeChannelName: {Command: exe, Args: []string{"agent", "channel", "--session", id}, Env: env},
 	}
 	allowed, policy := []string{}, []string{}
+	gateway, instructions := s.guestGateway()
+	if gateway != "" {
+		allowed = append(allowed, "mcp__"+gatewayMCPName)
+		servers[gatewayMCPName] = claudeMCPServer{Type: "http", URL: gateway}
+		policy = append(policy, "--append-system-prompt", instructions)
+	}
 	if browser := s.sessionBrowser(id); browser != nil {
-		allowed = allowedBrowserTools()
+		allowed = append(allowed, allowedBrowserTools()...)
 		settings["permissions"] = map[string]any{"allow": allowed}
 		servers[browserMCPName] = claudeMCPServer{Type: "http", URL: browser.url}
 	}
@@ -306,7 +316,10 @@ func (s *Server) claudeHooks(id, workDir, prompt string) (*processHooks, error) 
 		if len(rules) > maxPromptArgument {
 			return nil, fmt.Errorf("%w: the ask and deny rules of the repository are longer than %d KiB", ErrGuestConfig, maxPromptArgument>>10)
 		}
-		policy = []string{"--managed-settings", string(rules)}
+		policy = append(policy, "--managed-settings", string(rules))
+	}
+	if s.guest == nil && s.RequiresApprovals() {
+		policy = append(policy, "--managed-settings", claudeAskSettings)
 	}
 	if err := writeJSONFile(settingsPath, settings); err != nil {
 		return nil, err
@@ -322,8 +335,8 @@ func (s *Server) claudeHooks(id, workDir, prompt string) (*processHooks, error) 
 	hs.mu.Unlock()
 
 	args := []string{
-		"--settings", settingsPath,
 		"--mcp-config", channelPath,
+		"--settings", settingsPath,
 		"--dangerously-load-development-channels", "server:" + claudeChannelName,
 	}
 	args = append(args, policy...)
@@ -378,6 +391,30 @@ func (s *Server) claudeDeliver(id, text string) (bool, error) {
 		return false, nil
 	}
 	return true, obs.deliver(text)
+}
+
+// claudeResized tells the observer of a claude-code session the size of its
+// terminal.
+func (s *Server) claudeResized(id string, cols, rows uint16) {
+	if v, ok := hookSockets.Load(s); ok {
+		if obs := v.(*hookSocket).observer(id); obs != nil {
+			obs.resize(int(cols), int(rows))
+		}
+	}
+}
+
+// asksConsent reports whether keys in the terminal of a session can answer the
+// question of Claude Code about running with no approvals.
+func (s *Server) asksConsent(info SessionInfo) bool {
+	if slices.ContainsFunc(info.Requests, func(r PendingRequest) bool { return strings.HasPrefix(r.RequestID, claudeConsentID) }) {
+		return true
+	}
+	v, ok := hookSockets.Load(s)
+	if !ok {
+		return false
+	}
+	obs := v.(*hookSocket).observer(info.ID)
+	return obs != nil && obs.asksConsent(info.SkipPermissions && !s.consented())
 }
 
 // typeKeys writes the keys of a person to the terminal of a session. The

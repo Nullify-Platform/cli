@@ -176,7 +176,7 @@ func (sup *LinkSupervisor) States() []agentlink.State {
 // AgentStatus reports the enrolments of this machine and the state of each
 // link the daemon runs.
 func (s *Server) AgentStatus() AgentStatusResponse {
-	resp := AgentStatusResponse{Enrolments: []EnrolmentView{}, Links: []agentlink.State{}}
+	resp := AgentStatusResponse{Enrolments: []EnrolmentView{}, Links: []agentlink.State{}, Host: s.HostStatus()}
 	s.mu.RLock()
 	sup := s.links
 	s.mu.RUnlock()

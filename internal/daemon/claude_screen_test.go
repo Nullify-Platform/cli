@@ -11,10 +11,15 @@ import (
 
 func TestClaudeScreen(t *testing.T) {
 	tests := []struct {
-		name   string
-		output string
-		want   string
+		name       string
+		cols, rows int
+		output     string
+		want       string
 	}{
+		{name: "the lines that a program clears after the terminal scrolled", rows: 3, output: "1\r\n2\r\n3\r\n4\r\n5" + "\x1b[H" + strings.Repeat("\x1b[2K\x1b[1B", 3) + "\x1b[Hnew", want: "new\n\n"},
+		{name: "a move under the last line", rows: 2, output: "one\x1b[9Btwo", want: "one\n   two"},
+		{name: "a line that is too long", cols: 3, output: "abcd", want: "abc\nd"},
+		{name: "a full line and its end", cols: 3, output: "abc\r\nd", want: "abc\nd"},
 		{name: "lines", output: "one\r\ntwo", want: "one\ntwo"},
 		{name: "a move to the right leaves the characters", output: "a b c\r\x1b[2Cx\x1b[5Gy", want: "a x y"},
 		{name: "a move up and an erased line", output: "one\r\ntwo\r\n\x1b[2A\x1b[2Kten", want: "ten\ntwo"},
@@ -27,7 +32,7 @@ func TestClaudeScreen(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var whole, parts claudeScreen
+			whole, parts := claudeScreen{cols: tt.cols, height: tt.rows}, claudeScreen{cols: tt.cols, height: tt.rows}
 			whole.write([]byte(tt.output))
 			for _, b := range []byte(tt.output) {
 				parts.write([]byte{b})
@@ -55,6 +60,30 @@ func TestClaudeScreenShowsTheQuestionUntilItsAnswer(t *testing.T) {
 	require.NotContains(t, screen.text(), "auto mode")
 	require.NotContains(t, screen.text(), "decline")
 	require.Contains(t, screen.text(), "manual mode on")
+}
+
+// TestClaudeScreenLosesTheQuestionThatNullifyAnswered uses the recorded output
+// of Claude Code 2.1.330 in a terminal of 24 lines, where the question is lower
+// than line 24 of the output.
+func TestClaudeScreenLosesTheQuestionThatNullifyAnswered(t *testing.T) {
+	screen := claudeScreen{cols: 80, height: 24}
+	screen.write(claudeScreenOf(t, "screen-long-permission-2.1.330.txt"))
+	require.Contains(t, screen.text(), "Do you want to proceed?")
+
+	screen.write(claudeScreenOf(t, "screen-long-allowed-2.1.330.txt"))
+
+	require.True(t, screen.atInputBox())
+	require.NotContains(t, screen.text(), "1. Yes")
+}
+
+func TestClaudeScreenKeepsTheCursorWhenItGetsSmaller(t *testing.T) {
+	var screen claudeScreen
+	screen.write([]byte("one\r\ntwo\r\nthree"))
+
+	screen.resize(80, 2)
+	screen.write([]byte("\rTHREE"))
+
+	require.Equal(t, "two\nTHREE", screen.text())
 }
 
 func TestClaudeScreenScrollsAtItsLastLine(t *testing.T) {

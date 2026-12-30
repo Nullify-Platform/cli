@@ -35,6 +35,9 @@ const (
 // maxPackages bounds one launcher batch or one interactive check.
 const maxPackages = 50
 
+// gatewayBatches bounds the concurrent batches that this device asks its gateway about.
+const gatewayBatches = 4
+
 // batchConcurrency bounds concurrent explainer requests during lockfile batch audits.
 const batchConcurrency = 8
 
@@ -271,44 +274,38 @@ func (c *Checker) CheckBatch(ctx context.Context, pkgs []Package) Report {
 	return rep
 }
 
-// CheckManager checks packages and any device files required by the launcher.
+// CheckManager checks packages and any device files required by the launcher. It checks each package once. All batches
+// share one deadline.
 func (c *Checker) CheckManager(ctx context.Context, pkgs []Package, manager string) Report {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 
+	pkgs = slices.Clone(pkgs)
+	for i, p := range pkgs {
+		pkgs[i] = c.preparePackage(p)
+	}
+	pkgs = dedupePackages(pkgs)
 	rep := Report{DenyUnchecked: c.denyUnchecked}
 	if manager == "" && len(pkgs) > maxPackages {
 		rep.Verdicts = append(rep.Verdicts, Verdict{Package: Package{Name: fmt.Sprintf("%d more packages", len(pkgs)-maxPackages)},
 			Status: StatusUnchecked, Problem: fmt.Sprintf("a check reads at most %d packages", maxPackages)})
 		pkgs = pkgs[:maxPackages]
 	}
-	pkgs = slices.Clone(pkgs)
-	for i, p := range pkgs {
-		pkgs[i] = c.preparePackage(p)
-	}
+
 	verdicts := make([]Verdict, len(pkgs))
-	for start := 0; start < len(pkgs); start += maxPackages {
-		if ctx.Err() != nil {
-			for i := start; i < len(pkgs); i++ {
-				verdicts[i] = Verdict{Package: pkgs[i], Status: StatusUnchecked, Problem: ctx.Err().Error()}
-			}
-			break
-		}
-		end := min(start+maxPackages, len(pkgs))
-		if c.gateway != "" {
-			copy(verdicts[start:end], c.deviceChecks(ctx, pkgs[start:end], manager))
-			continue
-		}
-		g, gctx := errgroup.WithContext(ctx)
-		g.SetLimit(4)
-		for i, p := range pkgs[start:end] {
-			g.Go(func() error {
-				verdicts[start+i] = c.checkOne(gctx, p)
-				return nil
-			})
-		}
-		_ = g.Wait()
+	var batches errgroup.Group
+	batches.SetLimit(1)
+	if c.gateway != "" {
+		batches.SetLimit(gatewayBatches)
 	}
+	for start := 0; start < len(pkgs); start += maxPackages {
+		end := min(start+maxPackages, len(pkgs))
+		batches.Go(func() error {
+			c.checkBatch(ctx, pkgs[start:end], verdicts[start:end], manager)
+			return nil
+		})
+	}
+	_ = batches.Wait()
 	rep.Verdicts = append(verdicts, rep.Verdicts...)
 	if c.gateway == "" && ctx.Err() == nil {
 		c.markNoPolicy(ctx, rep.Verdicts)
@@ -321,6 +318,30 @@ func (c *Checker) CheckManager(ctx context.Context, pkgs []Package, manager stri
 		}
 	}
 	return rep
+}
+
+// checkBatch writes the verdict of each package to verdicts. After the deadline, no package is checked.
+func (c *Checker) checkBatch(ctx context.Context, pkgs []Package, verdicts []Verdict, manager string) {
+	if ctx.Err() != nil {
+		for i, p := range pkgs {
+			verdicts[i] = Verdict{Package: p, Status: StatusUnchecked, Problem: ctx.Err().Error()}
+		}
+		return
+	}
+	if c.gateway != "" {
+		copy(verdicts, c.deviceChecks(ctx, pkgs, manager))
+		return
+	}
+
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(4)
+	for i, p := range pkgs {
+		g.Go(func() error {
+			verdicts[i] = c.checkOne(gctx, p)
+			return nil
+		})
+	}
+	_ = g.Wait()
 }
 
 func (c *Checker) preparePackage(p Package) Package {

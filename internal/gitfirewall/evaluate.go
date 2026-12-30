@@ -237,7 +237,7 @@ func (p Policy) evaluate(ctx context.Context, dir, repo string, updates []Update
 		b.add(Finding{"incomplete", "Cannot safely inspect this Git repository."}, requireHistory)
 		return b.finish()
 	}
-	r := repository{dir: dir, opts: opts, receive: receive, folder: ctx.Value(folderPush{}) != nil}
+	r := repository{dir: dir, opts: opts, receive: receive}
 	findings, changes, err := r.inspect(ctx, p, updates)
 	for _, f := range findings {
 		b.add(f, requireHistory)

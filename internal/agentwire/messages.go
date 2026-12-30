@@ -110,6 +110,9 @@ type HostInfo struct {
 	// sessions start in. The host enforces them; Nullify only shows them. It is
 	// empty when the owner lets none, and nil when the host does not say.
 	AllowedRoots []string `json:"allowedRoots,omitzero"`
+	// RequiresApprovals is true when the owner of the host turned approvals on
+	// for every session, whatever a session.start asks for.
+	RequiresApprovals bool `json:"requiresApprovals,omitempty"`
 }
 
 // HelloSession is the last event a host sent for one of its sessions.
@@ -252,6 +255,9 @@ type RequestOption struct {
 	Kind  string `json:"kind,omitempty"`
 }
 
+// maxModelBytes is the longest name of a model.
+const maxModelBytes = 200
+
 // maxRequestIDBytes is the longest request id of a host.
 const maxRequestIDBytes = 256
 
@@ -300,8 +306,8 @@ func (r Request) Validate() error {
 	if err := requireOneOf("answerType", r.AnswerType, AnswerTypes); err != nil {
 		return err
 	}
-	if (r.AnswerType == AnswerSingleChoice || r.AnswerType == AnswerMultiChoice) && len(r.Options) == 0 {
-		return invalid("a %s request needs options", r.AnswerType)
+	if choice := []string{AnswerSingleChoice, AnswerMultiChoice, AnswerApproveDeny}; slices.Contains(choice, r.AnswerType) && len(r.Options) < 2 {
+		return invalid("options: a %s request needs at least two", r.AnswerType)
 	}
 	for _, o := range r.Options {
 		if o.ID == "" || o.Label == "" {
@@ -397,10 +403,18 @@ func (a RequestCancelAck) Validate() error {
 // session with no Capabilities. A host sends a heartbeat at once when the
 // list of a session changes. A Status that this version does not know does not
 // refuse the heartbeat, which speaks for every session of the host.
+// SkipPermissions is what the agent runs with, which the owner of the host can
+// set against the session.start. It is nil when the host does not say.
+// AwaitsMessage is true while the agent waits for the next message of a person,
+// false while it works, and nil when the host does not know. A host sends a
+// heartbeat at once when it changes. An agent that waits for the answer to a
+// request is in its turn, so AwaitsMessage is false then.
 type HeartbeatSession struct {
-	SessionID    string   `json:"sessionId"`
-	Status       string   `json:"status"`
-	Capabilities []string `json:"capabilities"`
+	SessionID       string   `json:"sessionId"`
+	Status          string   `json:"status"`
+	Capabilities    []string `json:"capabilities"`
+	SkipPermissions *bool    `json:"skipPermissions,omitempty"`
+	AwaitsMessage   *bool    `json:"awaitsMessage,omitempty"`
 }
 
 // SubscriptionCapacity reports a host profile alias and the tightest confirmed usage limit.
@@ -417,7 +431,7 @@ var subscriptionName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
 // Available reports whether the profile has recent evidence of remaining capacity.
 func (s SubscriptionCapacity) Available(now time.Time) bool {
-	return s.State == "available" && s.RemainingPercent != nil && *s.RemainingPercent > 0 && *s.RemainingPercent <= 100 && s.CheckedAt <= now.Unix() && s.CheckedAt > now.Add(-10*time.Minute).Unix()
+	return s.State == "available" && s.RemainingPercent != nil && *s.RemainingPercent > 0 && *s.RemainingPercent <= 100 && s.CheckedAt <= now.Add(30*time.Second).Unix() && s.CheckedAt > now.Add(-10*time.Minute).Unix()
 }
 
 // Heartbeat keeps the connection open and reports the host's live sessions.
@@ -429,35 +443,71 @@ type Heartbeat struct {
 // MessageType returns TypeHeartbeat.
 func (Heartbeat) MessageType() string { return TypeHeartbeat }
 
-// Validate checks each session's id and status.
-func (h Heartbeat) Validate() error {
-	if len(h.Subscriptions) > 32 {
-		return fmt.Errorf("too many subscription profiles")
+// UnmarshalJSON isolates a capacity row with incompatible fields from the live session list.
+func (h *Heartbeat) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		Subscriptions json.RawMessage    `json:"subscriptions"`
+		Sessions      []HeartbeatSession `json:"sessions"`
 	}
-	seen := make(map[string]bool, len(h.Subscriptions))
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	*h = Heartbeat{Sessions: wire.Sessions}
+	var rows []json.RawMessage
+	if len(wire.Subscriptions) > 0 && json.Unmarshal(wire.Subscriptions, &rows) != nil {
+		rows = nil
+		h.Subscriptions = []SubscriptionCapacity{{}}
+	}
+
+	for _, raw := range rows {
+		var row SubscriptionCapacity
+		if err := json.Unmarshal(raw, &row); err != nil {
+			row = SubscriptionCapacity{}
+		}
+		h.Subscriptions = append(h.Subscriptions, row)
+	}
+	return nil
+}
+
+func (s SubscriptionCapacity) valid() bool {
+	if (s.AgentBackend != "codex" && s.AgentBackend != "claude-code") || !subscriptionName.MatchString(s.Profile) || s.Profile == "default" || s.Profile == "auto" || s.CheckedAt <= 0 {
+		return false
+	}
+	switch s.State {
+	case "available":
+		return s.RemainingPercent != nil && *s.RemainingPercent > 0 && *s.RemainingPercent <= 100
+	case "limited":
+		return s.RemainingPercent != nil && *s.RemainingPercent == 0
+	case "unknown", "signed_out":
+		return s.RemainingPercent == nil
+	default:
+		return false
+	}
+}
+
+// ValidSubscriptions returns at most 32 profiles. A repeated alias for the same backend is ambiguous.
+func (h Heartbeat) ValidSubscriptions() []SubscriptionCapacity {
+	const limit = 32
+	type key struct{ backend, profile string }
+	counts := make(map[key]int, min(len(h.Subscriptions), limit))
 	for _, row := range h.Subscriptions {
-		key := row.AgentBackend + "/" + row.Profile
-		if seen[key] || (row.AgentBackend != "codex" && row.AgentBackend != "claude-code") || !subscriptionName.MatchString(row.Profile) || row.Profile == "default" || row.Profile == "auto" || row.CheckedAt <= 0 {
-			return fmt.Errorf("invalid subscription profile")
+		counts[key{row.AgentBackend, row.Profile}]++
+	}
+	var valid []SubscriptionCapacity
+	for _, row := range h.Subscriptions {
+		if counts[key{row.AgentBackend, row.Profile}] != 1 || !row.valid() {
+			continue
 		}
-		seen[key] = true
-		switch row.State {
-		case "available":
-			if row.RemainingPercent == nil || *row.RemainingPercent < 1 || *row.RemainingPercent > 100 {
-				return fmt.Errorf("invalid remaining capacity")
-			}
-		case "limited":
-			if row.RemainingPercent == nil || *row.RemainingPercent != 0 {
-				return fmt.Errorf("invalid limited capacity")
-			}
-		case "unknown", "signed_out":
-			if row.RemainingPercent != nil {
-				return fmt.Errorf("unverified capacity")
-			}
-		default:
-			return fmt.Errorf("invalid subscription state")
+		valid = append(valid, row)
+		if len(valid) == limit {
+			break
 		}
 	}
+	return valid
+}
+
+// Validate checks each session's id and status. Optional capacity never blocks a heartbeat.
+func (h Heartbeat) Validate() error {
 	for _, s := range h.Sessions {
 		if err := requireField("sessionId", s.SessionID); err != nil {
 			return err
@@ -657,7 +707,9 @@ func (a Actor) Validate() error {
 }
 
 // Command tells a host to act on a session for a person. A host drops a
-// command issued more than CommandExpiry ago.
+// command issued more than CommandExpiry ago. Model, on a message command,
+// changes the model of the agent from that message on, for a session that offers
+// CapabilityModel.
 type Command struct {
 	SessionID string    `json:"sessionId"`
 	ControlID string    `json:"controlId"`
@@ -665,6 +717,7 @@ type Command struct {
 	Text      string    `json:"text,omitempty"`
 	Reason    string    `json:"reason,omitempty"`
 	SizeTier  string    `json:"sizeTier,omitempty"`
+	Model     string    `json:"model,omitempty"`
 	Actor     Actor     `json:"actor"`
 	IssuedAt  time.Time `json:"issuedAt"`
 }
@@ -692,6 +745,12 @@ func (c Command) Validate() error {
 	}
 	if c.Kind == CommandMessage && c.Text == "" {
 		return invalid("a message command needs text")
+	}
+	if c.Model != "" && c.Kind != CommandMessage {
+		return invalid("only a message command has a model")
+	}
+	if len(c.Model) > maxModelBytes {
+		return invalid("a model has at most %d bytes", maxModelBytes)
 	}
 	if c.Kind == CommandResize {
 		if err := requireOneOf("sizeTier", c.SizeTier, SandboxSizes); err != nil {
@@ -776,7 +835,7 @@ func (s SessionStart) AckID() string {
 // Validate checks the required fields and the enumerations.
 func (s SessionStart) Validate() error {
 	if s.SubscriptionProfile != "" && (!subscriptionName.MatchString(s.SubscriptionProfile) || s.SubscriptionProfile == "default" || s.TokenSource != TokenSourceCustomer || (s.Backend != "claude-code" && s.Backend != "codex")) {
-		return fmt.Errorf("invalid subscription selection")
+		return invalid("subscriptionProfile: this backend and token source do not take it")
 	}
 	if err := requireField("sessionId", s.SessionID); err != nil {
 		return err

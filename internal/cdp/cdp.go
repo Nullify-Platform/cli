@@ -263,6 +263,8 @@ type Page struct {
 	Type  string `json:"type"`
 	URL   string `json:"url"`
 	Title string `json:"title"`
+	// OpenerID is the tab whose page opened this one.
+	OpenerID string `json:"openerId,omitempty"`
 }
 
 // Pages returns the tabs of the browser.

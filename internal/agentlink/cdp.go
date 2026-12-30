@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nullify-platform/cli/internal/agentbrowser"
 	"github.com/nullify-platform/cli/internal/agentwire"
 	"github.com/nullify-platform/cli/internal/cdp"
 )
@@ -184,8 +185,12 @@ func (l *ChromeLauncher) openBrowser(ctx context.Context, targetURL string, inte
 		removeProfile()
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, l.Path, "--headless=new", "--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check",
-		"--user-data-dir="+dir, fmt.Sprintf("--window-size=%d,%d", screencastWidth, screencastHeight), "about:blank")
+	args := []string{"--headless=new", "--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check",
+		"--user-data-dir=" + dir, fmt.Sprintf("--window-size=%d,%d", screencastWidth, screencastHeight)}
+	if !persistent {
+		args = append(args, cdp.DisposableProfile)
+	}
+	cmd := exec.CommandContext(ctx, l.Path, append(args, "about:blank")...)
 	cmd.ExtraFiles = []*os.File{toChrome, fromChrome}
 	containBrowser(cmd)
 	if err := cmd.Start(); err != nil {
@@ -235,8 +240,21 @@ func (l *ChromeLauncher) Attach(ctx context.Context, ports []int, page func() st
 type SessionBrowser interface {
 	Port(context.Context) (int, error)
 	Page() string
+	// AgentPage returns the tab of the agent, and gives the agent another one
+	// when its tab closed.
+	AgentPage(context.Context) (string, error)
+	// SelectPage gives the agent another tab. It refuses the tab of a person.
 	SelectPage(context.Context, string) error
+	// OpenPersonTab returns the DevTools port and the page of a tab of a
+	// person, which it opens when it is not open.
+	OpenPersonTab(ctx context.Context, tab agentbrowser.PersonTab) (port int, page string, err error)
+	ClosePersonTab(ctx context.Context, tab agentbrowser.PersonTab) error
+	// Tabs lists the open tabs and does not start the browser.
+	Tabs(ctx context.Context) (tabs []agentbrowser.Tab, agent string, running bool, err error)
 }
+
+// agentPage is the target of a cdp stream that follows the tab of the agent.
+const agentPage = "page"
 
 func attachSessionBrowser(ctx context.Context, b SessionBrowser, interactive bool, emit func([]byte), ended func()) (StreamSource, error) {
 	port, err := b.Port(ctx)
@@ -288,8 +306,13 @@ type screencast struct {
 	emit        func([]byte)
 	now         func() time.Time
 	interactive bool
-	cleanup     func()
-	frames      chan cdp.Message
+	// pinned means that the cast stays on its page.
+	pinned bool
+	// owner is the person who opened the page of a pinned cast, or "". Only that
+	// person sends it input.
+	owner   string
+	cleanup func()
+	frames  chan cdp.Message
 	// inputs holds the viewer input until the page takes it: a page that
 	// hangs takes none, and must not hold up the agent link.
 	inputs chan browserInput
@@ -303,6 +326,7 @@ type screencast struct {
 	page    string
 	browser SessionBrowser
 	last    time.Time
+	picture []byte
 	quality int
 	width   int
 }
@@ -370,20 +394,25 @@ func (sc *screencast) detach() {
 	sc.conn.Close()
 }
 
-// showWanted casts the page want, or the first page when there is none.
+// showWanted casts the page want. When there is none, it casts the tab of the
+// agent, or the first page of a browser that Nullify did not start.
 func (sc *screencast) showWanted(ctx context.Context, want string) error {
 	pages, err := sc.conn.Pages(ctx)
 	if err != nil {
 		return err
 	}
-	if len(pages) == 0 {
+	switch {
+	case hasPage(pages, want):
+	case sc.browser != nil:
+		if want, err = sc.browser.AgentPage(ctx); err != nil {
+			return err
+		}
+	case len(pages) == 0:
 		return ErrNoSessionBrowser
+	default:
+		want = pages[0].ID
 	}
-	chosen := pages[0].ID
-	if slices.ContainsFunc(pages, func(p cdp.Page) bool { return p.ID == want }) {
-		chosen = want
-	}
-	return sc.show(ctx, chosen)
+	return sc.show(ctx, want)
 }
 
 // follow casts another page when the one to show changes.
@@ -431,6 +460,10 @@ func (sc *screencast) restart(ctx context.Context) {
 // event takes a frame off the read loop, and drops one that the cast has no
 // time for.
 func (sc *screencast) event(m cdp.Message) {
+	if m.Method == "Page.javascriptDialogOpening" && sc.pinned {
+		sc.dialog(m)
+		return
+	}
 	if m.Method != "Page.screencastFrame" {
 		return
 	}
@@ -441,16 +474,71 @@ func (sc *screencast) event(m cdp.Message) {
 	}
 }
 
+// frameLoop passes the newest picture on at the pace of the cap. It repeats the
+// first pictures for firstOutput: a page that does not change draws once.
 func (sc *screencast) frameLoop(ended func()) {
+	repeat := time.NewTicker(tabsLook)
+	defer repeat.Stop()
+	started := sc.now()
 	for {
 		select {
 		case <-sc.conn.Closed():
 			ended()
 			return
+		case <-repeat.C:
+			sc.mu.Lock()
+			picture, idle := sc.picture, sc.now().Sub(sc.last) >= tabsLook
+			sc.mu.Unlock()
+			if idle && len(picture) > 0 {
+				sc.emit(picture)
+			}
+			if sc.now().Sub(started) > firstOutput {
+				repeat.Stop()
+			}
 		case m := <-sc.frames:
-			sc.frame(m)
+			sc.frame(sc.newest(m))
 		}
 	}
+}
+
+// newest waits until the pace allows a picture, and returns the last one that
+// came by then.
+func (sc *screencast) newest(m cdp.Message) cdp.Message {
+	sc.mu.Lock()
+	wait := frameInterval - sc.now().Sub(sc.last)
+	sc.mu.Unlock()
+	due := time.NewTimer(max(0, wait))
+	defer due.Stop()
+	for {
+		select {
+		case <-sc.conn.Closed():
+			return m
+		case <-due.C:
+			return m
+		case later := <-sc.frames:
+			sc.ack(m)
+			m = later
+		}
+	}
+}
+
+// dialog closes a dialog of the page, because a dialog stops the page, and
+// tells the viewer what it said.
+func (sc *screencast) dialog(m cdp.Message) {
+	var dialog struct {
+		Type    string `json:"type"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(m.Params, &dialog) != nil {
+		return
+	}
+	accept := dialog.Type == "alert" || dialog.Type == "beforeunload"
+	sc.emitResult(m.Method, map[string]any{"type": dialog.Type, "message": clipLabel(dialog.Message, 1024), "accepted": accept})
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), cdpCallTimeout)
+		defer cancel()
+		_ = sc.conn.Call(ctx, m.SessionID, "Page.handleJavaScriptDialog", map[string]any{"accept": accept}, nil)
+	}()
 }
 
 func (sc *screencast) ack(m cdp.Message) {
@@ -493,6 +581,7 @@ func (sc *screencast) frame(m cdp.Message) {
 	}
 	if !tooSoon && !tooBig {
 		sc.last = now
+		sc.picture = jpeg
 	}
 	sc.mu.Unlock()
 
@@ -550,6 +639,8 @@ var errBrowserBusy = errors.New("the page does not take input")
 type browserInput struct {
 	method string
 	params any
+	// userID is the person who sent the command.
+	userID string
 }
 
 // queue passes input on without waiting for the page. It returns the error of
@@ -668,11 +759,20 @@ func sanitizeNavigateParams(raw json.RawMessage) (json.RawMessage, error) {
 	return json.RawMessage(sanitized), nil
 }
 
+// errViewOnly means that a stream takes no input.
+var errViewOnly = errors.New("this browser stream is view only")
+
+// errOthersTab means that a tab takes no command from this person.
+var errOthersTab = errors.New("the tab belongs to another person")
+
 // Input sends one mouse, key, text or touch command from an authorized
 // viewer.
-func (sc *screencast) Input(_ agentwire.Actor, p []byte) error {
+func (sc *screencast) Input(actor agentwire.Actor, p []byte) error {
+	if sc.owner != "" && sc.owner != actor.UserID {
+		return errOthersTab
+	}
 	if !sc.interactive {
-		return errors.New("this browser stream is view only")
+		return errViewOnly
 	}
 	var in struct {
 		Method string          `json:"method"`
@@ -683,6 +783,9 @@ func (sc *screencast) Input(_ agentwire.Actor, p []byte) error {
 	}
 	if !slices.Contains(browserInputs, in.Method) {
 		return fmt.Errorf("%w: %q", errBrowserInputRefused, in.Method)
+	}
+	if sc.pinned && strings.HasPrefix(in.Method, "Target.") && in.Method != "Target.getTargets" {
+		return fmt.Errorf("%w: %q on a stream that stays on its tab", errBrowserInputRefused, in.Method)
 	}
 	var params any
 	if in.Method == "Target.createTarget" {
@@ -712,11 +815,14 @@ func (sc *screencast) Input(_ agentwire.Actor, p []byte) error {
 	} else if len(in.Params) > 0 {
 		params = in.Params
 	}
-	return sc.queue(browserInput{method: in.Method, params: params})
+	return sc.queue(browserInput{method: in.Method, params: params, userID: actor.UserID})
 }
 
 // Resize sets the page viewport in CSS pixels.
 func (sc *screencast) Resize(width, height int) error {
+	if !sc.interactive {
+		return errViewOnly
+	}
 	return sc.queue(browserInput{method: "Emulation.setDeviceMetricsOverride", params: map[string]any{"width": width, "height": height, "deviceScaleFactor": 1, "mobile": false}})
 }
 

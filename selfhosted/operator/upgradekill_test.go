@@ -693,6 +693,35 @@ func TestResumeWithoutTheDatabasesAfterTheMigrations(t *testing.T) {
 	require.False(t, locked)
 }
 
+// TestResumeBeforeTheMigrationsKeepsTheDatabasesInTheBackup refuses to leave the databases
+// out of the backup of an upgrade that was killed before its migrations, and
+// changes nothing.
+func TestResumeBeforeTheMigrationsKeepsTheDatabasesInTheBackup(t *testing.T) {
+	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
+	fixture, _ := backupFixture(t)
+	c := newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+	_, err := c.upgrade(t, helmWorks, "", false)
+	require.NoError(t, err)
+	kill := slices.Index(c.events(t), "journal quiesce done") + 1
+	require.Positive(t, kill)
+	c = newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+	c.set(t, "kill", strconv.Itoa(kill))
+	_, err = c.upgrade(t, helmWorks, "", false)
+	require.Error(t, err)
+	c.revive(t)
+	c.unlock(t)
+	events, saved := c.events(t), c.journal(t)
+	require.False(t, saved.migrationsStarted())
+
+	c.skipDatabases = true
+	_, err = c.upgrade(t, helmWorks, "", true)
+
+	require.ErrorIs(t, err, ErrInvalidOption)
+	require.ErrorContains(t, err, "only after the migrations started")
+	require.Equal(t, events, c.events(t))
+	require.Equal(t, saved, c.journal(t))
+}
+
 // TestCheckMigratedRelease checks what maintenance off does after migrate up for
 // each answer of helm.
 func TestCheckMigratedRelease(t *testing.T) {

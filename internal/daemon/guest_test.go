@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nullify-platform/cli/internal/agentwire"
+	"github.com/nullify-platform/cli/internal/guestcli"
 )
 
 const guestSessionID = "01JGXK6T7Z0000000000000S01"
@@ -410,6 +411,39 @@ func TestGuestPinsTheRouteOfTheModelCalls(t *testing.T) {
 	}
 }
 
+// The agent of a guest and its commands reach the tool gateway only through a
+// loopback address of the session relay.
+func TestGuestAgentLearnsAboutTheToolGateway(t *testing.T) {
+	const relay = "http://127.0.0.1:4103"
+	tests := []struct {
+		name, mode, gateway, wantMCP string
+		wantEnv                      map[string]string
+		guest                        *guestSlot
+	}{
+		{name: "a guest with a gateway", guest: &guestSlot{}, mode: guestcli.ModeRelay, gateway: relay, wantMCP: relay + "/mcp",
+			wantEnv: map[string]string{guestcli.EnvGatewayMode: guestcli.ModeRelay, guestcli.EnvGatewayURL: relay}},
+		{name: "a guest with no gateway", guest: &guestSlot{}},
+		{name: "a gateway on another host", guest: &guestSlot{}, mode: guestcli.ModeRelay, gateway: "https://gateway.example"},
+		{name: "a daemon on a laptop", mode: guestcli.ModeRelay, gateway: relay,
+			wantEnv: map[string]string{guestcli.EnvGatewayMode: guestcli.ModeRelay, guestcli.EnvGatewayURL: relay}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(guestcli.EnvGatewayMode, tt.mode)
+			t.Setenv(guestcli.EnvGatewayURL, tt.gateway)
+
+			mcp, instructions := (&Server{guest: tt.guest}).guestGateway()
+			env := Guest{Start: GuestStart{SessionID: guestSessionID, Backend: "codex"}}.sessionRequest().Env
+
+			require.Equal(t, tt.wantMCP, mcp)
+			require.Equal(t, tt.wantMCP != "", instructions != "")
+			for _, name := range []string{guestcli.EnvGatewayMode, guestcli.EnvGatewayURL} {
+				require.Equal(t, tt.wantEnv[name], env[name], name)
+			}
+		})
+	}
+}
+
 func TestGuestEnvKeepsOnlyAllowedVariables(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -430,6 +464,11 @@ func TestGuestEnvKeepsOnlyAllowedVariables(t *testing.T) {
 			name:    "proxies and certificate bundles stay",
 			environ: []string{"HTTPS_PROXY=http://10.0.0.1:3128", "no_proxy=localhost,127.0.0.1", "SSL_CERT_FILE=/etc/ssl/certs/ca.pem", "NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca.pem", "GIT_SSL_CAINFO=/etc/ssl/certs/ca.pem", "REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca.pem", "SHELL=/bin/bash"},
 			want:    []string{"HTTPS_PROXY=http://10.0.0.1:3128", "no_proxy=localhost,127.0.0.1", "SSL_CERT_FILE=/etc/ssl/certs/ca.pem", "NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca.pem", "GIT_SSL_CAINFO=/etc/ssl/certs/ca.pem", "REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca.pem", "SHELL=/bin/bash"},
+		},
+		{
+			name:    "the tool gateway of the relay stays",
+			environ: []string{"NULLIFY_GATEWAY_MODE=relay", "NULLIFY_API_GATEWAY_URL=http://127.0.0.1:4103"},
+			want:    []string{"NULLIFY_GATEWAY_MODE=relay", "NULLIFY_API_GATEWAY_URL=http://127.0.0.1:4103"},
 		},
 		{
 			name:    "proxy credentials go",

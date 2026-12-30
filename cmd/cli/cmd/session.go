@@ -15,7 +15,7 @@ func init() { rootCmd.AddCommand(sessionCommand()) }
 
 func sessionCommand() *cobra.Command {
 	var server, transport, agent, directory string
-	var detach, yes, viaGateway, listJSON bool
+	var detach, yes, viaGateway, approvals, listJSON bool
 	root := &cobra.Command{
 		Use:   "session",
 		Short: "Manage native coding agent sessions locally or over SSH (daemon or tmux)",
@@ -57,6 +57,7 @@ func sessionCommand() *cobra.Command {
 			Directory:  directory,
 			Transport:  transport,
 			ViaGateway: viaGateway,
+			Approvals:  approvals,
 		}
 		if len(args) > 0 {
 			r.Name = args[0]
@@ -107,6 +108,7 @@ func sessionCommand() *cobra.Command {
 	start.Flags().StringVar(&agent, "agent", "", "native CLI to run (claude-code, codex, cursor-agent, antigravity, or gateway)")
 	start.Flags().StringVar(&directory, "dir", ".", "working directory on the execution host")
 	start.Flags().BoolVar(&detach, "detach", false, "start the session in the background")
+	start.Flags().BoolVar(&approvals, "approvals", false, "make the agent ask before it acts (daemon transport; with tmux the agent uses its own settings)")
 	start.Flags().BoolVar(&viaGateway, "via-gateway", false, "route agent model requests through the Nullify AI Gateway")
 
 	stop := &cobra.Command{Use: "stop <name>", Short: "Terminate a session and its running work", Args: cobra.ExactArgs(1), RunE: run}

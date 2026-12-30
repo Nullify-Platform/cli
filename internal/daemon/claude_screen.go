@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"regexp"
 	"slices"
 	"strconv"
@@ -16,9 +17,13 @@ const (
 )
 
 // claudeScreen is what a terminal shows. It follows the output of Claude Code,
-// which moves the cursor and draws only the characters that change. It has no
-// size: a line does not wrap and the text does not scroll.
+// which moves the cursor and draws only the characters that change. Claude
+// counts on the size of the terminal: it clears the lines of the terminal, and
+// expects that the lines above them scrolled away. A screen with no size has
+// the largest one.
 type claudeScreen struct {
+	cols, height int
+
 	rows     [][]rune
 	row, col int
 	held     []byte
@@ -31,6 +36,21 @@ var (
 	screenEscape  = regexp.MustCompile(`^\x1b[ -/]*[0-Z\\^-~]`)
 	screenPartial = regexp.MustCompile(`^\x1b(?:\[[0-9;:?<>=]*[ -/]*|[\]PX^_][^\x07\x1b]*\x1b?|[ -/]*)$`)
 )
+
+func (c *claudeScreen) size() (cols, height int) {
+	return min(cmp.Or(c.cols, maxScreenCols), maxScreenCols), min(cmp.Or(c.height, maxScreenRows), maxScreenRows)
+}
+
+// resize sets the size of the terminal. The first lines scroll away when the
+// line of the cursor does not fit.
+func (c *claudeScreen) resize(cols, height int) {
+	c.cols, c.height = cols, height
+	_, height = c.size()
+	if gone := c.row - height + 1; gone > 0 {
+		c.rows, c.row = c.rows[min(len(c.rows), gone):], c.row-gone
+	}
+	c.rows = c.rows[:min(len(c.rows), height)]
+}
 
 // write draws the next part of the output.
 func (c *claudeScreen) write(p []byte) {
@@ -75,6 +95,8 @@ func (c *claudeScreen) escape(p []byte) int {
 func (c *claudeScreen) control(args string, final byte) {
 	first, second, _ := strings.Cut(args, ";")
 	n, m := screenNumber(first), screenNumber(second)
+	cols, height := c.size()
+	c.col = min(c.col, cols-1)
 	switch final {
 	case 'A':
 		c.row -= max(n, 1)
@@ -99,7 +121,7 @@ func (c *claudeScreen) control(args string, final byte) {
 	case 'K':
 		c.eraseLine(n)
 	case 'X':
-		for i := range min(max(n, 1), maxScreenCols) {
+		for i := range min(max(n, 1), cols-c.col) {
 			c.set(c.row, c.col+i, ' ')
 		}
 	case 'h', 'l':
@@ -107,7 +129,7 @@ func (c *claudeScreen) control(args string, final byte) {
 			c.rows, c.row, c.col = nil, 0, 0
 		}
 	}
-	c.row, c.col = min(max(c.row, 0), maxScreenRows-1), min(max(c.col, 0), maxScreenCols-1)
+	c.row, c.col = min(max(c.row, 0), height-1), min(max(c.col, 0), cols-1)
 }
 
 func screenNumber(arg string) int {
@@ -155,26 +177,33 @@ func (c *claudeScreen) put(r rune) {
 	case '\r':
 		c.col = 0
 	case '\n':
-		c.row++
-		if c.row == maxScreenRows {
-			c.row--
-			c.rows = c.rows[min(len(c.rows), 1):]
-		}
+		c.lineFeed()
 	case '\b':
 		c.col = max(c.col-1, 0)
 	default:
 		if r < ' ' || r == 0x7f {
 			return
 		}
+		if cols, _ := c.size(); c.col >= cols {
+			c.col = 0
+			c.lineFeed()
+		}
 		c.set(c.row, c.col, r)
-		c.col = min(c.col+1, maxScreenCols-1)
+		c.col++
+	}
+}
+
+// lineFeed goes to the next line. At the last line of the terminal, the first
+// line scrolls away.
+func (c *claudeScreen) lineFeed() {
+	c.row++
+	if _, height := c.size(); c.row == height {
+		c.row--
+		c.rows = c.rows[min(len(c.rows), 1):]
 	}
 }
 
 func (c *claudeScreen) set(row, col int, r rune) {
-	if col >= maxScreenCols {
-		return
-	}
 	for len(c.rows) <= row {
 		c.rows = append(c.rows, nil)
 	}

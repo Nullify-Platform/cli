@@ -37,7 +37,7 @@ func TestProcessHostProcess(t *testing.T) {
 		os.Exit(0)
 	case "process-run":
 		os.Exit(RunInProcessHost(args[1], args[3:]))
-	case "detach":
+	case "detach", "supervise":
 		child := exec.Command(os.Args[0], "-test.run=^TestProcessHostProcess$", "--", "listen")
 		child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		out, err := child.StdoutPipe()
@@ -46,6 +46,9 @@ func TestProcessHostProcess(t *testing.T) {
 		}
 		line, _ := bufio.NewReader(out).ReadString('\n')
 		fmt.Print(line)
+		if args[0] == "supervise" {
+			_ = child.Wait()
+		}
 		os.Exit(0)
 	case "listen":
 		ln, err := net.Listen("tcp", "127.0.0.1:0")

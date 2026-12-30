@@ -2,10 +2,7 @@
 
 package daemon
 
-import (
-	"os"
-	"os/exec"
-)
+import "os"
 
 func openPTY(_, _ uint16) (*os.File, *os.File, error) {
 	return nil, nil, ErrUnsupportedPlatform
@@ -14,5 +11,3 @@ func openPTY(_, _ uint16) (*os.File, *os.File, error) {
 func resizePTY(_ *os.File, _, _ uint16) error {
 	return ErrUnsupportedPlatform
 }
-
-func configurePTYCommand(_ *exec.Cmd, _ *os.File) {}

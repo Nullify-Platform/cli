@@ -18,6 +18,7 @@ import (
 	"github.com/nullify-platform/cli/internal/agentlink"
 	"github.com/nullify-platform/cli/internal/agentwire"
 	"github.com/nullify-platform/cli/internal/childenv"
+	"github.com/nullify-platform/cli/internal/guestcli"
 )
 
 // Environment of the daemon in a sandbox guest. The guest server sets it
@@ -54,7 +55,7 @@ const guestLinkInstance = "sandbox-guest"
 var guestEnvNames = childenv.New(runtime.GOOS,
 	"NO_PROXY", "no_proxy",
 	"SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
-	GuestLinkURLEnv, GuestSessionFileEnv, GuestWorkspaceEnv,
+	GuestLinkURLEnv, GuestSessionFileEnv, GuestWorkspaceEnv, guestcli.EnvGatewayMode, guestcli.EnvGatewayURL,
 )
 
 // guestProxyNames are the proxy URL variables a guest daemon keeps, with
@@ -260,6 +261,8 @@ func (g Guest) sessionRequest() CreateSessionRequest {
 			"GOOGLE_API_KEY":          "",
 		},
 	}
+	maps.Copy(req.Env, guestProxyEnv(os.Getenv))
+	maps.Copy(req.Env, guestcli.SessionEnv(os.Getenv))
 	if req.Agent == "codex" {
 		req.Env["OPENAI_BASE_URL"] = strings.TrimRight(g.ModelURLs[ProviderOpenAI], "/") + "/v1"
 		req.Env["OPENAI_API_KEY"] = guestRelayToken
@@ -273,9 +276,26 @@ func (g Guest) sessionRequest() CreateSessionRequest {
 		req.Env["CLAUDE_CODE_USE_VERTEX"] = ""
 		req.Env["CLAUDE_CODE_USE_FOUNDRY"] = ""
 		req.Env["CLAUDE_CODE_ENABLE_TELEMETRY"] = ""
-		maps.Copy(req.Env, guestProxyEnv(os.Getenv))
 	}
 	return req
+}
+
+// gatewayMCPName is the MCP server of the tool gateway in the settings of an
+// agent.
+const gatewayMCPName = "nullify"
+
+// guestGateway returns the MCP address of the tool gateway and the text that
+// tells an agent about it. Both are empty outside a sandbox guest and in a
+// guest with no gateway.
+func (s *Server) guestGateway() (mcpURL, instructions string) {
+	if s.guest == nil {
+		return "", ""
+	}
+	mcpURL, err := guestcli.MCPURL(os.Getenv)
+	if err != nil {
+		return "", ""
+	}
+	return mcpURL, guestcli.AgentInstructions()
 }
 
 func (g Guest) config() (agentlink.Config, error) {

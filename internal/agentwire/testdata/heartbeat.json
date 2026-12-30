@@ -14,7 +14,8 @@
           "port",
           "pty",
           "takeover"
-        ]
+        ],
+        "skipPermissions": false
       }
     ]
   }

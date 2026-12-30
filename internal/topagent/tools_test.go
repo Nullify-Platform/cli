@@ -347,6 +347,11 @@ func TestOperatorPlatformAndDaemonTools(t *testing.T) {
 	require.Len(t, fakeDaemon.created, 1)
 	require.Equal(t, "/tmp/proj", fakeDaemon.created[0].WorkDir)
 	require.Equal(t, daemon.AgentNullify, fakeDaemon.created[0].Agent)
+	require.True(t, fakeDaemon.created[0].SkipPermissions)
+
+	_, err = reg.Execute(context.Background(), "start_local_session", json.RawMessage(`{"prompt":"fix lint","approvals":true}`))
+	require.NoError(t, err)
+	require.False(t, fakeDaemon.created[1].SkipPermissions)
 
 	// When daemon is stopped, list_local_sessions returns running=false cleanly.
 	fakeDaemon.notRunning = true

@@ -84,15 +84,17 @@ var StreamFrameTypes = []string{StreamFrameData, StreamFrameInput, StreamFrameRe
 // StreamGrantRenewal later, which opens the next epoch.
 //
 // A receiver applies the frames of each sender (the host for data, each
-// sender id for input and resize) in the order they arrive. It applies a
-// frame whose seq is above the last seq it applied from that sender and
-// drops a frame at or below it, which is a frame sent again. It never waits
-// for a missing seq: Nullify refuses some frames (over a cap, after a grant
-// ended, of an old epoch), so a seq can be missing for good. The first frame
-// it gets from a sender sets the start, so a viewer that reconnects, or
-// input that crosses into a new epoch, is applied at once. For data frames
-// the last seq starts again at each epoch. A close takes effect after the
-// frames of its sender that arrived before it.
+// sender id for input and resize) in seq order. Nullify can deliver frames out
+// of order, so a receiver that finds a seq missing holds the later frames for
+// at most StreamReorderWait. Then it goes on without the missing one: Nullify
+// refuses some frames (over a cap, after a grant ended, of an old epoch), so a
+// seq can be missing for good. It drops a frame at or below the last seq that
+// it applied, which is a frame sent again. A host that lost its connection
+// sends its last data frames again with the same seq on the next one, and a
+// viewer that got host_gone for a frame sends that frame and the later ones
+// again with the same seq. A sender's seq goes on when input crosses into a new
+// epoch. For data frames the last seq starts again at each epoch. A close takes
+// effect after the frames of its sender that arrived before it.
 type StreamFrame struct {
 	Action   string `json:"action"`
 	Type     string `json:"type"`

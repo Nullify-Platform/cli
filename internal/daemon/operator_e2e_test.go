@@ -142,7 +142,7 @@ func TestResourceAdmissionReturnsResourceSaturated(t *testing.T) {
 	require.Equal(t, agentlink.AckResourceSaturated, code)
 }
 
-func TestHeadlessViaGatewayModelAndAntigravityStdin(t *testing.T) {
+func TestHeadlessAgentsRunThroughTheGateway(t *testing.T) {
 	srv, err := NewServer(ServerOptions{BaseDir: shortTempDir(t), NullifyBin: "/usr/local/bin/nullify"})
 	require.NoError(t, err)
 
@@ -152,31 +152,10 @@ func TestHeadlessViaGatewayModelAndAntigravityStdin(t *testing.T) {
 	cx := codexDrv.(*codexDriver)
 	require.Equal(t, []string{"/usr/local/bin/nullify", "gateway", "exec", "--provider", "openai", "--", "codex", "app-server"}, cx.argv)
 
-	// Print driver passes model, ViaGateway, and does not send stdin for antigravity.
-	for _, agent := range []string{"cursor-agent", "antigravity", "devin"} {
-		argv, useStdin, err := printArgs(agent, "/work", "claude-sonnet-4", "conv-1", "hello world")
-		require.NoError(t, err)
-		require.Contains(t, argv, "--model")
-		require.Contains(t, argv, "claude-sonnet-4")
-		if agent == "antigravity" {
-			require.False(t, useStdin, "antigravity must not double-pass prompt on stdin")
-			require.Contains(t, argv, "--print=hello world")
-		} else {
-			require.True(t, useStdin)
-		}
-	}
-
-	printDrv, err := srv.newPrintDriver(CreateSessionRequest{
-		Agent:      "devin",
-		WorkDir:    t.TempDir(),
-		Model:      "devin-2",
-		ViaGateway: true,
-	}, "s-devin")
+	devin, err := srv.newACPDriver(CreateSessionRequest{Agent: "devin", WorkDir: t.TempDir(), Model: "devin-2", ViaGateway: true}, "s-devin")
 	require.NoError(t, err)
-	pd := printDrv.(*printDriver)
-	require.True(t, pd.viaGateway)
-	require.Equal(t, "devin-2", pd.model)
-	require.Equal(t, "/usr/local/bin/nullify", pd.nullifyBin)
+	require.Equal(t, "devin-2", devin.(*acpDriver).model)
+	require.Contains(t, devin.(*acpDriver).spec.argv, "/usr/local/bin/nullify")
 }
 
 func TestClaudeProviderHomeResolvedForDaemonSession(t *testing.T) {
@@ -225,6 +204,7 @@ func (r *captureUpdateReport) Output(string)                                {}
 func (r *captureUpdateReport) Ask(agentwire.Request, Answerer)              {}
 func (r *captureUpdateReport) AnsweredAtHost(string, agentlink.AnswerValue) {}
 func (r *captureUpdateReport) Withdraw(string)                              {}
+func (r *captureUpdateReport) Turn(func() bool)                             {}
 
 func TestClaudeSubagentHooksRegisteredAndPopulateParentToolCallID(t *testing.T) {
 	settings := claudeHookSettings("/usr/local/bin/nullify")

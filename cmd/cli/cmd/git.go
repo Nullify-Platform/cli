@@ -206,9 +206,7 @@ func checkGitPush(ctx context.Context, cmd *cobra.Command, destination string) e
 		return nil
 	}
 	folder := gitfirewall.LocalPath(destination)
-	if folder {
-		ctx = gitfirewall.WithFolderPush(ctx)
-	}
+	ctx = gitfirewall.WithDestination(ctx, destination)
 	if hook && !managedPush() {
 		handled, err := tryPersonalGitPushPolicy(ctx, cmd, gitfirewall.Repository(destination), updates)
 		if handled {

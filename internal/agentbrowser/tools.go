@@ -320,7 +320,7 @@ func selectTab(ctx context.Context, r *instance, raw json.RawMessage) (Result, e
 	if err := decode(raw, &in); err != nil {
 		return Result{}, err
 	}
-	pages, err := r.conn.Pages(ctx)
+	pages, err := r.agentPages(ctx)
 	if err != nil {
 		return Result{}, err
 	}

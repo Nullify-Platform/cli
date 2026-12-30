@@ -1,0 +1,52 @@
+]0;◐ Claude Code[1D[5B[H[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[H[38;5;174m ▐[48;5;16m▛███▛█[12G[39m[49m[1mClaude[19GCode[24G[22m[38;5;246mv2.1.330[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀[12G[38;5;246mclaude-example[27G·[29GAPI[33GUsage[39GBilling[39m
+[38;5;174m ▝▝[7G▝▝[12G[38;5;246m~/repo[39m
+
+[38;5;220m⚠[3GModel[9G"claude-example"[26Gisn't[32Grecognized[38;5;246m ·[45Gcontext[53Gassumed[61Gto[64Gbe[67G1m[70Gtokens[77G·[39m
+[3G[38;5;246mupdate[10GClaude[17GCode,[23Gor[26Gsee[30G]8;id=6mdv8p;https://code.claude.com/docs/en/model-config#correct-the-window-for-a-gateway-or-custom-model-idhttps://code.claude.com/docs/en/model-config[39m]8;;
+
+[2m▎[3G[22m[38;5;220m--dangerously-load-development-channels[43Gignored[51G(server:nullify_agent)[39m
+[2m▎[3G[22m[38;5;246mChannels[12Gare[16Gnot[20Gcurrently[30Gavailable[39m
+
+[48;5;237m[38;5;246m❯ [38;5;231mRUNTOOL please[39m                                                                [49m
+
+[38;5;246m●[3G[39m[1mBash[22m(touch[14Gapproved.txt)
+[38;5;246m [3G⎿[5G Running…[39m
+
+[38;5;174m*[3GUnraveling…[15G[38;5;246m(0s[19G·[21G↓[23G9[25Gtokens)[39m
+
+[38;5;244m────────────────────────────────────────────────────────────────────────────────[39m
+[38;5;246m❯ [39m[7m [27m
+[38;5;244m────────────────────────────────────────────────────────────────────────────────[39m
+[3G[38;5;246m⏸[5Gmanual[12Gmode[17Gon[44G[38;5;220mchannels[53Garen't[60Gavailable[70Gright[76Gnow[39m
+[2C[3A[2D[3B[18C[1A[38;5;246m · esc to interrupt · ← for agents[39m[K
+[44G[38;5;220mchannels[53Garen't[60Gavailable[70Gright[76Gnow[39m
+[2C[4A[2D[4B[15C[7A[38;5;246mrunning PostToolUse hook · 0s · ↓[50G9 tokens)[39m
+
+
+
+
+
+
+[2C[4A[2D[4B[7A[38;5;174m✢[39m
+
+
+
+
+
+
+[2C[4A[2D[4B[10A[38;5;114m●[5C[1B[38;5;246mDo[9Ge[39m[K[1B[38;5;246m  ⎿  Allowed by [1mPermissionRequest[22m hook[1B[39m[K[1B[38;5;174m✢[3GUnraveling… [38;5;246m(0s · ↓[23G9 tokens)[1B[39m[K[1B[38;5;244m────────────────────────────────────────────────────────────────────────────────[1B[38;5;246m❯ [39m[7m [27m[K[1B[38;5;244m────────────────────────────────────────────────────────────────────────────────[2C[1B[38;5;246m⏸ manual mode on · esc to interrupt · ← for agents[39m[K
+[44G[38;5;220mchannels[53Garen't[60Gavailable[70Gright[76Gnow[39m
+[2C[4A[2D[4B[7A[38;5;231m●[3G[39mcanned reply of the[23Gmodel[K[2B[38;5;174m✢[39m [38;5;174mUnraveling… [38;5;246m(running Stop hook · 0s · ↓[39m [38;5;246m9 tokens)[39m[K[1B[K[2B[38;5;246m❯ [39m[7m [27m[K[1B[38;5;244m────────────────────────────────────────────────────────────────────────────────[39m
+[3G[38;5;246m⏸[5Gmanual[12Gmode[17Gon[20G·[22Gesc[26Gto[29Ginterrupt[39G·[41G←[43Gfor[47Gagents[39m
+[44G[38;5;220mchannels[53Garen't[60Gavailable[70Gright[76Gnow[39m
+[2C[4A[2D[4B[2C[7A[38;5;180mUnraveling…[43G[38;5;246m11 tokens)[39m
+
+
+
+
+
+
+[2C[4A]0;✳ Claude Code[2D[4B[7A[38;5;246m✻[3GCogitated for 0s · done 1:57 PM[39m[K[3B❯ [21C[2B[38;5;246m? for shortcuts · ← for agents[39m[K
+
+[2C[4A

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -42,9 +43,12 @@ type nullifyDriver struct {
 	done  chan struct{}
 
 	mu      sync.Mutex
+	model   string
 	texts   map[string]string
 	actions map[string]bool
 	stopped bool
+	// working holds the request id of each message that the agent works on.
+	working map[string]bool
 	err     error
 }
 
@@ -70,12 +74,14 @@ func newNullifyChat(open NullifyAgentFactory, start NullifyStart, host *processH
 	return &nullifyDriver{
 		open:    open,
 		start:   start,
+		model:   start.Model,
 		host:    host,
 		ctx:     ctx,
 		cancel:  cancel,
 		done:    make(chan struct{}),
 		texts:   map[string]string{},
 		actions: map[string]bool{},
+		working: map[string]bool{},
 	}
 }
 
@@ -111,19 +117,56 @@ func (d *nullifyDriver) notices(texts []string) {
 
 // Send sends text to the agent after the UserPromptSubmit hooks. A hook can
 // add to the text or block it.
-func (d *nullifyDriver) Send(ctx context.Context, text string) error {
+func (d *nullifyDriver) Send(ctx context.Context, text, model string) error {
+	d.mu.Lock()
+	d.model = cmp.Or(model, d.model)
+	model = d.model
+	d.mu.Unlock()
 	d.r.Update(agentwire.SessionUpdate{SessionUpdate: agentwire.UpdateUserMessage, Content: &agentwire.ContentBlock{Type: "text", Text: text}})
 	d.r.Output("\n> " + text + "\n")
+	requestID := ulid.Make().String()
+	d.work(requestID)
 	if d.hooks != nil {
 		sent, notices, err := d.hooks.Submit(ctx, text)
 		d.notices(notices)
 		if err != nil {
 			d.notice(ReasonNotice, chat.Sentence(err.Error()))
+			d.rest(requestID)
 			return err
 		}
 		text = sent
 	}
-	return d.agent.SendMessage(ctx, chat.Message{RequestID: ulid.Make().String(), Text: text, ModelID: d.start.Model})
+	if err := d.agent.SendMessage(ctx, chat.Message{RequestID: requestID, Text: text, ModelID: model}); err != nil {
+		d.rest(requestID)
+		return err
+	}
+	return nil
+}
+
+// work records that the agent works on the message requestID.
+func (d *nullifyDriver) work(requestID string) {
+	d.mu.Lock()
+	d.working[requestID] = true
+	d.mu.Unlock()
+	d.r.Turn(d.waits)
+}
+
+// rest records that the agent ended the message requestID. Nullify sends some
+// failures with no id, and these end each message.
+func (d *nullifyDriver) rest(requestID string) {
+	d.mu.Lock()
+	delete(d.working, requestID)
+	if requestID == "" {
+		clear(d.working)
+	}
+	d.mu.Unlock()
+	d.r.Turn(d.waits)
+}
+
+func (d *nullifyDriver) waits() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.working) == 0
 }
 
 // PID is the pid of the process host that runs the agent's commands, or 0
@@ -149,6 +192,7 @@ func (d *nullifyDriver) Stop(_ bool) error {
 
 func (d *nullifyDriver) loop() {
 	defer close(d.done)
+	defer d.host.Wait()
 	defer d.host.Stop()
 	defer d.cancel()
 	for ev := range d.agent.Events() {
@@ -244,9 +288,11 @@ func (d *nullifyDriver) response(fr chat.ResponseFrame) {
 		d.r.Update(agentwire.SessionUpdate{SessionUpdate: agentwire.UpdateAgentMessage, Content: &agentwire.ContentBlock{Type: "text", Text: delta}})
 		d.r.Output(delta)
 	}
-	if fr.Status != chat.StatusInProgress {
-		d.endTurn(fr.RequestID)
+	if fr.Status == chat.StatusInProgress {
+		d.work(fr.RequestID)
+		return
 	}
+	d.endTurn(fr.RequestID)
 }
 
 // endTurn ends the reply to requestID and runs the Stop hooks.
@@ -258,6 +304,7 @@ func (d *nullifyDriver) endTurn(requestID string) {
 	if d.hooks != nil {
 		d.notices(d.hooks.Stop(d.ctx))
 	}
+	d.rest(requestID)
 }
 
 func (d *nullifyDriver) pendingAction(fr chat.PendingActionFrame) {

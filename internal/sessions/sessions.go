@@ -74,6 +74,8 @@ type Request struct {
 	Directory  string
 	Transport  string
 	ViaGateway bool
+	// Approvals makes an agent ask before it acts.
+	Approvals bool
 }
 
 // Client connects the terminal to a local process, local/remote daemon, or OpenSSH tmux.
@@ -325,6 +327,8 @@ func (c Client) doDaemon(ctx context.Context, r Request) error {
 			WorkDir:    r.Directory,
 			Env:        c.Env,
 			ViaGateway: r.ViaGateway,
+
+			SkipPermissions: !r.Approvals && daemon.MaySkipApprovals(r.Agent, ""),
 		})
 		if err != nil {
 			return err

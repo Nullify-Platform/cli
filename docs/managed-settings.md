@@ -411,7 +411,7 @@ configuration, a live enforcement canary and public registry reachability.
 Use `nullify-pkg status` to investigate a refusal.
 
 The deny setting covers unavailable or missing policies, unsupported ecosystems,
-unreadable inputs and install inputs over 4 MiB. The package manager launcher
+unreadable inputs, install inputs over 4 MiB and lockfiles over 64 MiB. The package manager launcher
 checks larger installs in batches of up to 50 packages. All batches share
 the same 20-second deadline. Missing decisions stop the launcher even when
 earlier batches passed. Interactive and hook checks retain the 50-package limit.

@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -176,6 +177,47 @@ func TestShellsLeaveNoProcessAfterTheSession(t *testing.T) {
 	require.ErrorIs(t, err, errShellsClosed)
 }
 
+// The end of a terminal ends what runs in it, and nothing that left it before.
+func TestTheEndOfAShellEndsItsProcesses(t *testing.T) {
+	tests := []struct {
+		name, line string
+		end        func(t *testing.T, src agentlink.EndableSource)
+		wantRuns   bool
+	}{
+		{name: "a job in the background", line: "nohup {self} listen > port 2>/dev/null &", end: endShell},
+		{name: "a job in the background after the shell exits", line: "nohup {self} listen > port 2>/dev/null &", end: exitShell},
+		{name: "a process with its own session under a command that runs", line: "{self} supervise > port", end: endShell},
+		{name: "a daemon", line: "{self} detach > left; mv left port", end: endShell, wantRuns: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, dir := testShells(t)
+			view, src := openShell(t, s, "user-1", "1")
+			typeIn(t, src, strings.ReplaceAll(tt.line, "{self}", os.Args[0]+" -test.run='^TestProcessHostProcess$' --"))
+			var port int
+			require.Eventually(t, func() bool {
+				raw, err := os.ReadFile(filepath.Join(dir, "port"))
+				_, scanErr := fmt.Sscanln(string(raw), &port)
+				return err == nil && scanErr == nil
+			}, 10*time.Second, 10*time.Millisecond)
+
+			tt.end(t, src)
+			view.waitForEnd(t)
+
+			runs := func() bool {
+				conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+				return err == nil && conn.Close() == nil
+			}
+			require.Eventually(t, func() bool { return runs() == tt.wantRuns }, 5*time.Second, 20*time.Millisecond)
+			require.Never(t, func() bool { return runs() != tt.wantRuns }, 500*time.Millisecond, 50*time.Millisecond)
+		})
+	}
+}
+
+func endShell(_ *testing.T, src agentlink.EndableSource) { src.End() }
+
+func exitShell(t *testing.T, src agentlink.EndableSource) { typeIn(t, src, "exit; exit") }
+
 func TestShellsAreCapped(t *testing.T) {
 	s, _ := testShells(t)
 	open := func(userID string, n int) error {
@@ -202,6 +244,23 @@ func TestShellsAreCapped(t *testing.T) {
 			require.ErrorIs(t, open(tt.userID, tt.n), tt.wantErr)
 		})
 	}
+}
+
+func TestShellsKeepTheOrderInWhichTheyOpened(t *testing.T) {
+	s, _ := testShells(t)
+	want := []string{"3", "1", "2"}
+	for _, n := range want {
+		view := &screen{}
+		_, err := s.Open(shellKey{userID: "user-1", n: n}, view.emit, view.end)
+		require.NoError(t, err)
+	}
+
+	got := []string{}
+	for _, tab := range s.List("user-1") {
+		got = append(got, tab.Target)
+	}
+
+	require.Equal(t, want, got)
 }
 
 // Only a sandbox host opens a shell or the files of a session, whatever the

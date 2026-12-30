@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,12 +20,15 @@ type framedAgent struct {
 	events chan chat.Event
 	mu     sync.Mutex
 	calls  []string
+	// sent holds the request id of each message.
+	sent []string
 }
 
 func (a *framedAgent) Events() <-chan chat.Event { return a.events }
 
 func (a *framedAgent) SendMessage(_ context.Context, m chat.Message) error {
 	a.record("send " + m.Text)
+	a.sent = append(a.sent, m.RequestID)
 	return nil
 }
 
@@ -46,9 +50,11 @@ func (a *framedAgent) record(c string) {
 	a.calls = append(a.calls, c)
 }
 
-func chatFrame(t *testing.T, name string) chat.Event {
+// chatFrame returns a recorded frame that belongs to the message requestID.
+func chatFrame(t *testing.T, name, requestID string) chat.Event {
 	data, err := os.ReadFile("../chat/testdata/frames/" + name + ".json")
 	require.ErrorIs(t, err, nil)
+	data = bytes.ReplaceAll(data, []byte("01JREQ"), []byte(requestID))
 	var env chat.Envelope
 	require.ErrorIs(t, json.Unmarshal(data, &env), nil)
 	f, err := chat.Decode(env)
@@ -67,6 +73,7 @@ func TestNullifyDriverMapsRecordedFrames(t *testing.T) {
 		answer     string
 		wantEvents []string
 		wantCalls  []string
+		wantTurns  []bool
 		wantErr    error
 	}{
 		{
@@ -79,6 +86,7 @@ func TestNullifyDriverMapsRecordedFrames(t *testing.T) {
 				"agent_message_chunk  findings.",
 			},
 			wantCalls: []string{"send hello"},
+			wantTurns: []bool{false, true},
 		},
 		{
 			name:   "pending action asks and the approve answer approves it",
@@ -89,6 +97,7 @@ func TestNullifyDriverMapsRecordedFrames(t *testing.T) {
 				"ask nx_act-1 Nullify wants to create ticket: Open a Jira ticket for the SQL injection (severity: medium) [allow_once,reject_once]",
 			},
 			wantCalls: []string{"send hello", "approve act-1"},
+			wantTurns: []bool{false},
 		},
 		{
 			name:   "pending action denied",
@@ -99,6 +108,7 @@ func TestNullifyDriverMapsRecordedFrames(t *testing.T) {
 				"ask nx_act-1 Nullify wants to create ticket: Open a Jira ticket for the SQL injection (severity: medium) [allow_once,reject_once]",
 			},
 			wantCalls: []string{"send hello", "deny act-1"},
+			wantTurns: []bool{false},
 		},
 		{
 			name: "a local change that the approval cuts offers only Deny",
@@ -111,6 +121,7 @@ func TestNullifyDriverMapsRecordedFrames(t *testing.T) {
 				"ask nx_act-2 Nullify wants to create(makefile): Makefile\n50 more lines are not shown, so this request offers only Deny. [reject_once]",
 			},
 			wantCalls: []string{"send hello", "deny act-2"},
+			wantTurns: []bool{false},
 		},
 		{
 			name:   "an unanswered action is withdrawn when the agent stops with an error",
@@ -123,6 +134,7 @@ func TestNullifyDriverMapsRecordedFrames(t *testing.T) {
 				"withdraw nx_act-1",
 			},
 			wantCalls: []string{"send hello"},
+			wantTurns: []bool{false},
 			wantErr:   errSocketGone,
 		},
 	}
@@ -135,9 +147,9 @@ func TestNullifyDriverMapsRecordedFrames(t *testing.T) {
 			r := &recordedReport{answer: tt.answer}
 
 			require.ErrorIs(t, drv.Start(context.Background(), r), nil)
-			require.ErrorIs(t, drv.Send(context.Background(), "hello"), nil)
+			require.ErrorIs(t, drv.Send(context.Background(), "hello", ""), nil)
 			for _, name := range tt.frames {
-				agent.events <- chatFrame(t, name)
+				agent.events <- chatFrame(t, name, agent.sent[0])
 			}
 			for _, e := range tt.local {
 				agent.events <- e
@@ -148,6 +160,64 @@ func TestNullifyDriverMapsRecordedFrames(t *testing.T) {
 			require.ErrorIs(t, drv.Wait(), tt.wantErr)
 			require.Equal(t, tt.wantEvents, r.events)
 			require.Equal(t, tt.wantCalls, agent.calls)
+			require.Equal(t, tt.wantTurns, r.turns)
+		})
+	}
+}
+
+// lateHooks sends more messages while its Stop hook runs.
+type lateHooks struct {
+	scriptedHooks
+	send func()
+}
+
+func (h lateHooks) Stop(context.Context) []string {
+	h.send()
+	return nil
+}
+
+func TestNullifyDriverWaitsOnlyWithNoMessageLeft(t *testing.T) {
+	first := func(t *testing.T, sent []string) chat.Event { return chatFrame(t, "response_finished", sent[0]) }
+	second := func(t *testing.T, sent []string) chat.Event { return chatFrame(t, "response_finished", sent[1]) }
+	unnamed := func(*testing.T, []string) chat.Event {
+		return chat.FrameEvent{Frame: chat.ErrorFrame{Message: "no model"}}
+	}
+	tests := []struct {
+		name   string
+		sent   []string
+		late   []string
+		frames []func(*testing.T, []string) chat.Event
+		want   []bool
+	}{
+		{name: "the answer to one of two messages ends", sent: []string{"one", "two"}, frames: []func(*testing.T, []string) chat.Event{first}, want: []bool{false}},
+		{name: "both answers end", sent: []string{"one", "two"}, frames: []func(*testing.T, []string) chat.Event{second, first}, want: []bool{false, true}},
+		{name: "a message comes while the Stop hooks run", sent: []string{"one"}, late: []string{"two"}, frames: []func(*testing.T, []string) chat.Event{first}, want: []bool{false}},
+		{name: "a failure that names no message", sent: []string{"one", "two"}, frames: []func(*testing.T, []string) chat.Event{unnamed}, want: []bool{false, true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			agent := &framedAgent{events: make(chan chat.Event, len(tt.frames))}
+			var drv *nullifyDriver
+			send := func(texts []string) {
+				for _, text := range texts {
+					require.ErrorIs(t, drv.Send(t.Context(), text, ""), nil)
+				}
+			}
+			hooks := lateHooks{send: func() { send(tt.late) }}
+			drv = newNullifyChat(func(context.Context, NullifyStart) (NullifySetup, error) {
+				return NullifySetup{Agent: agent, Hooks: hooks}, nil
+			}, NullifyStart{WorkDir: "/work/demo"}, newProcessHost(nil))
+			r := &recordedReport{}
+			require.ErrorIs(t, drv.Start(t.Context(), r), nil)
+
+			send(tt.sent)
+			for _, frame := range tt.frames {
+				agent.events <- frame(t, agent.sent[:len(tt.sent)])
+			}
+			close(agent.events)
+
+			require.ErrorIs(t, drv.Wait(), nil)
+			require.Equal(t, tt.want, r.turns)
 		})
 	}
 }
@@ -216,9 +286,9 @@ func TestNullifyDriverShowsItsSetupAndRunsPromptHooks(t *testing.T) {
 			r := &recordedReport{}
 
 			require.ErrorIs(t, drv.Start(context.Background(), r), nil)
-			require.ErrorIs(t, drv.Send(context.Background(), "hello"), tt.wantSend)
+			require.ErrorIs(t, drv.Send(context.Background(), "hello", ""), tt.wantSend)
 			for _, name := range tt.frames {
-				agent.events <- chatFrame(t, name)
+				agent.events <- chatFrame(t, name, agent.sent[0])
 			}
 			close(agent.events)
 

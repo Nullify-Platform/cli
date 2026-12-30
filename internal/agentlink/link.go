@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -40,14 +41,18 @@ const (
 	defaultBackoffCap       = 30 * time.Second
 	defaultHelloTimeout     = 10 * time.Second
 	defaultUnsupportedRetry = time.Hour
-	defaultPingInterval     = 15 * time.Second
-	defaultPongTimeout      = 20 * time.Second
+	defaultPingInterval     = 10 * time.Second
+	defaultPongTimeout      = 10 * time.Second
 	defaultMaxConnAge       = 105 * time.Minute
+	defaultHandoverRetry    = time.Minute
 	writeTimeout            = 10 * time.Second
 	stopWriteTimeout        = time.Second // of a write once its connection stops
 	readLimit               = 256 << 10
 	pumpInterval            = 2 * time.Second
 	eventAckTimeout         = 15 * time.Second
+	maxEventResends         = 4
+	commandQueue            = 256
+	typesKept               = 256
 	renewInterval           = 5 * time.Minute
 	maxLinkStateBytes       = 2 << 20
 	// handledKeep is how long the link remembers a command it handled, so a
@@ -63,10 +68,6 @@ const (
 // errNoHelloOK means the server took the connection but never answered
 // hello: it does not speak the agent link.
 var errNoHelloOK = errors.New("the server did not answer hello")
-
-// errProactiveReconnect signals a clean scheduled reconnect before APIGW's
-// 2-hour idle/connection cutoff.
-var errProactiveReconnect = errors.New("proactive reconnect")
 
 // State is what the link reports to `nullify agent status` and Desktop.
 type State struct {
@@ -120,6 +121,20 @@ type Link struct {
 	handled      map[string]*handledCommand
 	order        []string
 	sentRequests map[string]bool
+	syncLevel    string
+	locals       map[string]string
+
+	// life ends when Run returns.
+	life context.Context
+	e    Enrolment
+	live liveConn
+	// last is the newest connection that went live. Run alone uses it.
+	last     *conn
+	grace    *time.Timer
+	acks     ackLog
+	token    LinkToken
+	streams  *streamMux
+	commands chan pushFrame
 }
 
 // handledCommand is a command that the link runs or ran. ack is nil while
@@ -185,7 +200,13 @@ func New(opts Options) *Link {
 		state:        State{Phase: PhaseConnecting, Instance: e.Instance, HostID: e.HostID, Kind: e.Kind},
 		handled:      map[string]*handledCommand{},
 		sentRequests: map[string]bool{},
+		locals:       map[string]string{},
+		life:         context.Background(),
+		e:            e,
+		live:         liveConn{changed: make(chan struct{})},
+		commands:     make(chan pushFrame, commandQueue),
 	}
+	l.streams = newStreamMux(l)
 	if opts.Local != nil {
 		for _, s := range opts.Local.Sessions() {
 			if s.RemoteID == "" {
@@ -333,60 +354,6 @@ func (l *Link) logf(format string, args ...any) {
 	}
 }
 
-// Run keeps the link up until ctx ends. It returns ErrRevoked or ErrExpired
-// when Nullify refuses the host for good; local sessions keep running.
-func (l *Link) Run(ctx context.Context) error {
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	go l.renewLoop(runCtx)
-
-	attempt := 0
-	for {
-		connected, err := l.connect(runCtx)
-		if runCtx.Err() != nil {
-			l.setPhase(PhaseStopped, nil)
-			return nil
-		}
-		switch {
-		case errors.Is(err, ErrRevoked):
-			l.setPhase(PhaseRevoked, err)
-			l.logf("agent link stopped: %v", err)
-			return ErrRevoked
-		case errors.Is(err, ErrExpired):
-			l.setPhase(PhaseExpired, err)
-			l.logf("agent link stopped: %v", err)
-			return ErrExpired
-		case errors.Is(err, errProactiveReconnect):
-			attempt = 0
-			continue
-		case errors.Is(err, ErrUnsupported) || errors.Is(err, errNoHelloOK) || errors.Is(err, ErrUnsupportedVersion):
-			reason := ErrUnsupported
-			if errors.Is(err, ErrUnsupportedVersion) {
-				reason = ErrUnsupportedVersion
-			}
-			l.setPhase(PhaseUnsupported, reason)
-			l.logf("agent link: %v; local sessions keep running, next check in %s", reason, l.opts.UnsupportedRetry)
-			if !sleep(runCtx, l.opts.UnsupportedRetry) {
-				l.setPhase(PhaseStopped, nil)
-				return nil
-			}
-			attempt = 0
-			continue
-		}
-		if connected {
-			attempt = 0
-		}
-		wait := fullJitter(l.opts.BackoffBase, l.opts.BackoffCap, attempt)
-		l.setPhase(PhaseBackoff, err)
-		l.logf("agent link dropped: %v; reconnecting in %s", err, wait.Round(time.Millisecond))
-		attempt++
-		if !sleep(runCtx, wait) {
-			l.setPhase(PhaseStopped, nil)
-			return nil
-		}
-	}
-}
-
 func (l *Link) renewLoop(ctx context.Context) {
 	t := time.NewTicker(renewInterval)
 	defer t.Stop()
@@ -422,42 +389,14 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// connect runs one connection. connected reports whether hello succeeded.
-func (l *Link) connect(ctx context.Context) (bool, error) {
-	l.setPhase(PhaseConnecting, nil)
-	tok, err := l.opts.Creds.LinkToken(ctx)
-	if tok.Token == "" && err != nil {
-		return false, err
-	}
-	if err != nil {
-		l.logf("agent link: %v", err)
-	}
-
-	e := l.opts.Creds.Enrolment()
-	header := http.Header{}
-	if tok.Token != "" {
-		header.Set("Authorization", "Bearer "+tok.Token)
-	}
-	dialCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	ws, _, err := websocket.Dial(dialCtx, l.opts.URL(e.Instance, tok), &websocket.DialOptions{
-		HTTPClient: l.opts.HTTPClient,
-		HTTPHeader: header,
-	})
-	cancel()
-	if err != nil {
-		return false, fmt.Errorf("dial agent link: %w", err)
-	}
-	ws.SetReadLimit(readLimit)
-	defer func() { _ = ws.CloseNow() }()
-
-	c := newConn(l, ws, e)
-	return c.run(ctx)
-}
-
+// flight is an events message that waits for its ack. raw goes out again when
+// the ack is late.
 type flight struct {
-	envID  string
-	sentAt time.Time
-	bytes  int
+	envID   string
+	raw     []byte
+	from    int64
+	sentAt  time.Time
+	resends int
 }
 
 type pendingKind int
@@ -483,13 +422,24 @@ type conn struct {
 	ws *websocket.Conn
 	e  Enrolment
 
-	// life ends when the connection starts to stop. run sets it.
-	life    context.Context
+	// life ends when the connection starts to stop.
+	life context.Context
+	end  context.CancelFunc
+	// reading ends when the connection closes.
+	reading context.Context
+	shut    context.CancelFunc
 	writeMu sync.Mutex
+	readErr chan error
+	pingErr chan error
+	// aliveAt is the start of the last ping that Nullify answered, in unix
+	// nanoseconds: what the link sent before it arrived.
+	aliveAt atomic.Int64
+	// lostAt is the time from which Nullify may not have got what this
+	// connection sent, in unix nanoseconds. It is set when the link leaves it.
+	lostAt atomic.Int64
 
 	mu            sync.Mutex
 	limits        agentwire.LinkLimits
-	syncLevel     string
 	sent          map[string]int64
 	sentEpoch     map[string]string
 	inflight      map[string]flight
@@ -499,43 +449,46 @@ type conn struct {
 	opening       map[string]string
 	sentRequests  map[string]string
 	sentCancels   map[string]string
-	remoteToLocal map[string]string
+	// sentTypes names the type of each recent message, for the log of a refusal.
+	sentTypes  map[string]string
+	typesOrder []string
 	// refused holds the sessions that hello named and Nullify did not take:
 	// deleted in Nullify, or on another enrolment of this machine.
 	refused map[string]bool
-	// reported holds the capabilities of the last heartbeat (capabilitiesOf).
+	// reported holds what the last heartbeat said (reportOf).
 	reported map[string]string
-	streams  *streamMux
 	acked    chan struct{}
 	helloOK  chan agentwire.HelloOK
-	commands chan pushFrame
 }
 
 func newConn(l *Link, ws *websocket.Conn, e Enrolment) *conn {
 	c := &conn{
-		l:             l,
-		ws:            ws,
-		e:             e,
-		sent:          map[string]int64{},
-		sentEpoch:     map[string]string{},
-		inflight:      map[string]flight{},
-		pending:       map[string]pendingRef{},
-		sentTerminal:  map[string]string{},
-		opening:       map[string]string{},
-		sentRequests:  map[string]string{},
-		sentCancels:   map[string]string{},
-		remoteToLocal: map[string]string{},
-		refused:       map[string]bool{},
-		acked:         make(chan struct{}, 1),
-		helloOK:       make(chan agentwire.HelloOK, 1),
-		commands:      make(chan pushFrame, 64),
+		l:            l,
+		ws:           ws,
+		e:            e,
+		sent:         map[string]int64{},
+		sentEpoch:    map[string]string{},
+		inflight:     map[string]flight{},
+		pending:      map[string]pendingRef{},
+		sentTerminal: map[string]string{},
+		opening:      map[string]string{},
+		sentRequests: map[string]string{},
+		sentCancels:  map[string]string{},
+		sentTypes:    map[string]string{},
+		refused:      map[string]bool{},
+		acked:        make(chan struct{}, 1),
+		helloOK:      make(chan agentwire.HelloOK, 1),
+		readErr:      make(chan error, 1),
+		pingErr:      make(chan error, 1),
 	}
-	c.streams = newStreamMux(c)
+	c.life, c.end = context.WithCancel(context.Background())
+	c.reading, c.shut = context.WithCancel(context.Background())
+	c.aliveAt.Store(time.Now().UnixNano())
 	return c
 }
 
-func (c *conn) currentConfig() Config {
-	cfg, err := c.l.opts.Config()
+func (l *Link) currentConfig() Config {
+	cfg, err := l.opts.Config()
 	if err != nil {
 		return Config{}
 	}
@@ -561,10 +514,18 @@ func (c *conn) markRefusedLocked(remoteID string) {
 
 func (c *conn) clearBatchLocked(remoteID string) {
 	if batch, ok := c.inflight[remoteID]; ok {
-		c.inflightBytes -= batch.bytes
+		c.inflightBytes -= len(batch.raw)
 		delete(c.pending, batch.envID)
 		delete(c.inflight, remoteID)
 	}
+}
+
+// forgetRequest drops a request that got its answer.
+func (c *conn) forgetRequest(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.pending, c.sentRequests[key])
+	delete(c.sentRequests, key)
 }
 
 func (c *conn) takePending(envID string) (pendingRef, bool) {
@@ -578,97 +539,6 @@ func (c *conn) takePending(envID string) (pendingRef, bool) {
 	return ref, ok
 }
 
-func (c *conn) run(ctx context.Context) (bool, error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	c.life = ctx
-	defer c.streams.closeAll()
-
-	readErr := make(chan error, 1)
-	go func() { readErr <- c.readLoop(ctx) }()
-
-	if err := c.hello(ctx); err != nil {
-		return false, err
-	}
-	var ok agentwire.HelloOK
-	timer := time.NewTimer(c.l.opts.HelloTimeout)
-	select {
-	case ok = <-c.helloOK:
-		timer.Stop()
-	case err := <-readErr:
-		timer.Stop()
-		return false, fmt.Errorf("read hello reply: %w", err)
-	case <-timer.C:
-		return false, errNoHelloOK
-	case <-ctx.Done():
-		timer.Stop()
-		return false, ctx.Err()
-	}
-	if err := c.applyHelloOK(ok); err != nil {
-		return false, err
-	}
-	if err := c.subscribe(ctx); err != nil {
-		return true, err
-	}
-	c.l.setPhase(PhaseConnected, nil)
-	c.l.logf("agent link connected as host %s (sync %s)", c.e.HostID, c.syncLevel)
-
-	commandsDone := make(chan struct{})
-	go func() {
-		defer close(commandsDone)
-		c.commandLoop(ctx)
-	}()
-	defer func() {
-		cancel()
-		<-commandsDone
-	}()
-
-	pingErr := make(chan error, 1)
-	go func() { pingErr <- c.pingLoop(ctx) }()
-
-	maxAge := time.NewTimer(c.l.opts.MaxConnAge)
-	defer maxAge.Stop()
-
-	heartbeat := time.NewTicker(c.l.opts.Heartbeat)
-	defer heartbeat.Stop()
-	pump := time.NewTicker(pumpInterval)
-	defer pump.Stop()
-
-	if err := c.pump(ctx); err != nil {
-		return true, err
-	}
-	if err := c.reportCapabilities(ctx); err != nil {
-		return true, err
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			return true, ctx.Err()
-		case err := <-readErr:
-			return true, err
-		case err := <-pingErr:
-			return true, err
-		case <-maxAge.C:
-			c.l.logf("agent link: proactive reconnect after %s", c.l.opts.MaxConnAge)
-			_ = c.ws.Close(websocket.StatusNormalClosure, "proactive reconnect")
-			return true, errProactiveReconnect
-		case <-heartbeat.C:
-			if err := c.heartbeat(ctx); err != nil {
-				return true, err
-			}
-		case <-c.l.wake:
-		case <-c.acked:
-		case <-pump.C:
-		}
-		if err := c.pump(ctx); err != nil {
-			return true, err
-		}
-		if err := c.reportCapabilities(ctx); err != nil {
-			return true, err
-		}
-	}
-}
-
 func (c *conn) pingLoop(ctx context.Context) error {
 	t := time.NewTicker(c.l.opts.PingInterval)
 	defer t.Stop()
@@ -677,6 +547,7 @@ func (c *conn) pingLoop(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-t.C:
+			sentAt := time.Now().UnixNano()
 			pctx, cancel := context.WithTimeout(ctx, c.l.opts.PongTimeout)
 			err := c.ws.Ping(pctx)
 			cancel()
@@ -686,6 +557,7 @@ func (c *conn) pingLoop(ctx context.Context) error {
 				}
 				return fmt.Errorf("agent link ping failed: %w", err)
 			}
+			c.aliveAt.Store(sentAt)
 		}
 	}
 }
@@ -752,7 +624,35 @@ func (c *conn) sendEnvelope(ctx context.Context, sessionID string, body agentwir
 	if err != nil {
 		return "", 0, err
 	}
+	c.noteType(id, body.MessageType())
 	return id, len(raw), c.send(ctx, raw)
+}
+
+// noteType remembers the type of a sent message.
+func (c *conn) noteType(id, typ string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sentTypes[id] = typ
+	c.typesOrder = append(c.typesOrder, id)
+	if len(c.typesOrder) > typesKept {
+		delete(c.sentTypes, c.typesOrder[0])
+		c.typesOrder = c.typesOrder[1:]
+	}
+}
+
+// describe names the message that an error of Nullify is about.
+func (c *conn) describe(id string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ref := c.pending[id]
+	out := cmp.Or(c.sentTypes[id], "unknown message") + " " + cmp.Or(id, "without an id")
+	if ref.remoteID != "" {
+		out += " of session " + ref.remoteID
+	}
+	if ref.requestID != "" {
+		out += ", request " + ref.requestID
+	}
+	return out
 }
 
 func (c *conn) hello(ctx context.Context) error {
@@ -800,10 +700,10 @@ func (c *conn) applyHelloOK(ok agentwire.HelloOK) error {
 	}
 	c.mu.Lock()
 	c.limits = ok.Limits
-	c.syncLevel = effectiveSync(ok.Limits.SyncLevel, cfg.SyncLevel)
 	c.mu.Unlock()
 	c.l.mu.Lock()
-	c.l.state.SyncLevel = c.syncLevel
+	c.l.syncLevel = effectiveSync(ok.Limits.SyncLevel, cfg.SyncLevel)
+	c.l.state.SyncLevel = c.l.syncLevel
 	c.l.mu.Unlock()
 
 	local := map[string]Session{}
@@ -811,7 +711,7 @@ func (c *conn) applyHelloOK(ok agentwire.HelloOK) error {
 	for _, s := range c.l.opts.Local.Sessions() {
 		if s.RemoteID != "" {
 			local[s.RemoteID] = s
-			c.remoteToLocal[s.RemoteID] = s.LocalID
+			c.l.setLocal(s.RemoteID, s.LocalID)
 			c.sent[s.RemoteID] = s.Acked.Seq
 			c.sentEpoch[s.RemoteID] = s.Acked.Epoch
 		}
@@ -868,16 +768,16 @@ func (c *conn) sendHeartbeat(ctx context.Context, live []agentwire.HeartbeatSess
 	if _, _, err := c.sendEnvelope(ctx, "", hb); err != nil {
 		return err
 	}
-	c.reported = capabilitiesOf(live)
+	c.reported = reportOf(live)
 	return nil
 }
 
-// reportCapabilities sends a heartbeat at once when the capabilities of a
-// session are not those of the last heartbeat, so a person does not wait a
-// heartbeat interval for the terminal of a new session.
-func (c *conn) reportCapabilities(ctx context.Context) error {
+// reportChanges sends a heartbeat at once when a session is not as in the last
+// heartbeat, so a person does not wait a heartbeat interval for the terminal of
+// a new session or for the end of an answer.
+func (c *conn) reportChanges(ctx context.Context) error {
 	live := c.liveSessions()
-	if maps.Equal(capabilitiesOf(live), c.reported) {
+	if maps.Equal(reportOf(live), c.reported) {
 		return nil
 	}
 	return c.sendHeartbeat(ctx, live)
@@ -889,18 +789,20 @@ func (c *conn) liveSessions() []agentwire.HeartbeatSession {
 	live := []agentwire.HeartbeatSession{}
 	for _, s := range c.l.opts.Local.Sessions() {
 		if s.RemoteID != "" && s.Status != "" && !c.isRefused(s.RemoteID) {
-			live = append(live, agentwire.HeartbeatSession{SessionID: s.RemoteID, Status: s.Status, Capabilities: c.capabilities(s)})
+			live = append(live, agentwire.HeartbeatSession{SessionID: s.RemoteID, Status: s.Status, Capabilities: c.capabilities(s), SkipPermissions: &s.SkipPermissions, AwaitsMessage: s.AwaitsMessage})
 		}
 	}
 	return live
 }
 
-// capabilitiesOf maps each session that offers something to its list.
-func capabilitiesOf(sessions []agentwire.HeartbeatSession) map[string]string {
+// reportOf maps each session that offers something to its list and to whether
+// its agent waits for a message.
+func reportOf(sessions []agentwire.HeartbeatSession) map[string]string {
 	out := map[string]string{}
 	for _, s := range sessions {
 		if len(s.Capabilities) > 0 {
-			out[s.SessionID] = strings.Join(s.Capabilities, ",")
+			awaits := s.AwaitsMessage != nil && *s.AwaitsMessage
+			out[s.SessionID] = fmt.Sprintf("%s %t", strings.Join(s.Capabilities, ","), awaits)
 		}
 	}
 	return out
@@ -917,7 +819,7 @@ func (c *conn) capabilities(s Session) []string {
 		out = append(out, agentwire.CommandPause)
 	}
 	out = append(out, agentwire.CommandTakeover)
-	if c.metadataOnly() {
+	if c.l.metadataOnly() {
 		return out
 	}
 	if s.Terminal {
@@ -930,11 +832,17 @@ func (c *conn) capabilities(s Session) []string {
 	}
 	if browsers := c.l.opts.CDP; browsers != nil {
 		if s.Browser {
-			out = append(out, agentwire.StreamCDP)
+			out = append(out, agentwire.StreamCDP, agentwire.StreamBrowser)
 		}
 		if s.Processes && browsers.CanOpenPort() {
 			out = append(out, agentwire.StreamPort)
 		}
+	}
+	if slices.Contains(out, agentwire.StreamShell) || slices.Contains(out, agentwire.StreamBrowser) {
+		out = append(out, agentwire.StreamTabs)
+	}
+	if s.Model {
+		out = append(out, agentwire.CapabilityModel)
 	}
 	return out
 }
@@ -952,26 +860,48 @@ func (c *conn) maxUnacked() (int, int) {
 	return items, bytes
 }
 
-func (c *conn) metadataOnly() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.syncLevel != agentwire.SyncFull
+func (l *Link) metadataOnly() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.syncLevel != agentwire.SyncFull
 }
 
 // pump sends what the host has that Nullify lacks: session opens, requests,
 // request cancels and journaled events, within the backpressure caps.
 func (c *conn) pump(ctx context.Context) error {
-	now := c.l.opts.Now()
-	c.mu.Lock()
-	for remote, batch := range c.inflight {
-		if now.Sub(batch.sentAt) >= eventAckTimeout {
-			c.mu.Unlock()
-			return fmt.Errorf("agent link: event acknowledgement timed out for %s", remote)
-		}
+	if err := c.resendEvents(ctx); err != nil {
+		return err
 	}
-	c.mu.Unlock()
 	for _, s := range c.l.opts.Local.Sessions() {
 		if err := c.pumpSession(ctx, s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// resendEvents sends each events message again whose ack is late. Nullify
+// stores an event once, so a copy is safe. A session whose messages get no ack
+// at all ends the connection.
+func (c *conn) resendEvents(ctx context.Context) error {
+	now := c.l.opts.Now()
+	var late [][]byte
+	c.mu.Lock()
+	for remote, batch := range c.inflight {
+		if now.Sub(batch.sentAt) < eventAckTimeout {
+			continue
+		}
+		if batch.resends >= maxEventResends {
+			c.mu.Unlock()
+			return fmt.Errorf("agent link: no acknowledgement of the events of %s after %d tries", remote, maxEventResends+1)
+		}
+		batch.resends, batch.sentAt = batch.resends+1, now
+		c.inflight[remote] = batch
+		late = append(late, batch.raw)
+	}
+	c.mu.Unlock()
+	for _, raw := range late {
+		if err := c.send(ctx, raw); err != nil {
 			return err
 		}
 	}
@@ -985,8 +915,8 @@ func (c *conn) pumpSession(ctx context.Context, s Session) error {
 	if s.RemoteID == "" {
 		return c.open(ctx, s)
 	}
+	c.l.setLocal(s.RemoteID, s.LocalID)
 	c.mu.Lock()
-	c.remoteToLocal[s.RemoteID] = s.LocalID
 	if _, ok := c.sent[s.RemoteID]; !ok {
 		c.sent[s.RemoteID] = s.Acked.Seq
 		c.sentEpoch[s.RemoteID] = s.Acked.Epoch
@@ -1001,14 +931,19 @@ func (c *conn) pumpSession(ctx context.Context, s Session) error {
 		if done {
 			continue
 		}
-		if c.metadataOnly() {
+		if c.l.metadataOnly() {
 			r = stripRequest(r)
 		}
 		envID, raw, err := encodeEnvelope(s.RemoteID, r)
 		if err != nil {
-			return err
+			c.l.logf("ERROR agent link: request %s of session %s cannot go to Nullify, answer it on this machine: %v", r.RequestID, s.LocalID, err)
+			c.mu.Lock()
+			c.sentRequests[key] = ""
+			c.mu.Unlock()
+			continue
 		}
 		c.l.markRequestSent(key)
+		c.noteType(envID, r.MessageType())
 		c.mu.Lock()
 		c.sentRequests[key] = envID
 		c.pending[envID] = pendingRef{kind: pendingRequest, remoteID: s.RemoteID, localID: s.LocalID, requestID: r.RequestID}
@@ -1040,6 +975,7 @@ func (c *conn) pumpSession(ctx context.Context, s Session) error {
 		if err != nil {
 			return err
 		}
+		c.noteType(envID, rc.MessageType())
 		c.mu.Lock()
 		c.sentCancels[key] = envID
 		c.pending[envID] = pendingRef{kind: pendingCancel, remoteID: s.RemoteID, localID: s.LocalID, requestID: rc.RequestID}
@@ -1090,7 +1026,7 @@ func (c *conn) open(ctx context.Context, s Session) error {
 		return nil
 	}
 	o := s.Open
-	if c.metadataOnly() {
+	if c.l.metadataOnly() {
 		o = stripOpen(o)
 	}
 	envID, _, err := c.sendEnvelope(ctx, "", o)
@@ -1127,12 +1063,13 @@ func (c *conn) pumpEvents(ctx context.Context, s Session) error {
 	}
 
 	sentAt := c.l.opts.Now()
+	c.noteType(envID, batch.MessageType())
 	c.mu.Lock()
 	if c.refused[s.RemoteID] || (c.inflightBytes > 0 && c.inflightBytes+len(raw) > maxBytes) {
 		c.mu.Unlock()
 		return nil
 	}
-	c.inflight[s.RemoteID] = flight{envID: envID, bytes: len(raw), sentAt: sentAt}
+	c.inflight[s.RemoteID] = flight{envID: envID, raw: raw, from: batch.FromSeq, sentAt: sentAt}
 	c.inflightBytes += len(raw)
 	c.sent[s.RemoteID] = batch.Items[len(batch.Items)-1].Seq
 	c.sentEpoch[s.RemoteID] = batch.Epoch
@@ -1153,7 +1090,7 @@ func (c *conn) pumpEvents(ctx context.Context, s Session) error {
 // that fits MaxMessageBytes. If a single item still exceeds MaxMessageBytes
 // after stripping, it is progressively summarized so the loop always terminates.
 func (c *conn) buildBatch(remoteID string, items []Item) (string, agentwire.Events, []byte, error) {
-	metadata := c.metadataOnly()
+	metadata := c.l.metadataOnly()
 	epoch := items[0].Epoch
 	batch := agentwire.Events{Epoch: epoch, FromSeq: items[0].Seq}
 	for _, it := range items {
@@ -1281,7 +1218,7 @@ func (c *conn) readLoop(ctx context.Context) error {
 				c.l.logf("agent link: drop stream frame: %v", err)
 				continue
 			}
-			c.streams.handle(f)
+			c.l.streams.handle(f)
 		case probe.Topic != "":
 			if err := c.push(raw); err != nil {
 				return err
@@ -1322,9 +1259,9 @@ func (c *conn) reply(raw []byte) error {
 			delete(c.pending, envID)
 			delete(c.opening, o.LocalID)
 		}
-		c.remoteToLocal[o.SessionID] = o.LocalID
 		c.sent[o.SessionID] = 0
 		c.mu.Unlock()
+		c.l.setLocal(o.SessionID, o.LocalID)
 		if err := c.l.opts.Local.Opened(o.LocalID, o.SessionID); err != nil {
 			c.l.logf("agent link: record session %s: %v", o.LocalID, err)
 		}
@@ -1356,7 +1293,7 @@ func (c *conn) reply(raw []byte) error {
 			delete(c.pending, envID)
 		}
 		c.mu.Unlock()
-		if local := c.localOf(a.SessionID); local != "" {
+		if local := c.l.localOf(a.SessionID); local != "" {
 			if err := c.l.opts.Local.RequestAcked(local, a.RequestID); err != nil {
 				c.l.logf("agent link: record ack of request %s: %v", a.RequestID, err)
 			}
@@ -1374,7 +1311,7 @@ func (c *conn) reply(raw []byte) error {
 		if envID == "" {
 			return nil
 		}
-		if local := c.localOf(a.SessionID); local != "" {
+		if local := c.l.localOf(a.SessionID); local != "" {
 			if err := c.l.opts.Local.CancelSent(local, a.RequestID); err != nil {
 				return fmt.Errorf("record cancel of %s: %w", a.RequestID, err)
 			}
@@ -1391,6 +1328,7 @@ func (c *conn) reply(raw []byte) error {
 		if err != nil {
 			return err
 		}
+		named := c.describe(e.RefID)
 		switch e.Code {
 		case agentwire.ErrorCodeRevoked:
 			return fmt.Errorf("%w: %s", ErrRevoked, e.Message)
@@ -1404,19 +1342,22 @@ func (c *conn) reply(raw []byte) error {
 			c.mu.Lock()
 			pending := c.pending[e.RefID]
 			c.mu.Unlock()
-			if pending.kind == pendingEvents {
-				return fmt.Errorf("agent link: server refused events of %s (%s)", pending.remoteID, e.Code)
+			if pending.kind == pendingEvents && e.Code != agentwire.ErrorCodeInvalid {
+				c.l.logf("agent link: Nullify did not store %s (%s: %s); it goes out again", c.describe(e.RefID), e.Code, e.Message)
+				return nil
 			}
 			if e.Code == agentwire.ErrorCodeInvalid {
+				c.l.logf("ERROR agent link: Nullify refused %s: %s: %s", c.describe(e.RefID), e.Code, e.Message)
 				c.handleRefError(e)
+				return nil
 			}
 		}
 		if e.Code == agentwire.ErrorCodeRateLimited {
-			wait := c.streams.rateLimited(c.l.opts.Now())
+			wait := c.l.streams.rateLimited(c.l.opts.Now())
 			c.l.logf("agent link: over a stream rate limit; streams wait %s", wait)
 			return nil
 		}
-		c.l.logf("agent link: server error %s: %s (message %s)", e.Code, e.Message, e.RefID)
+		c.l.logf("agent link: server error %s: %s (%s)", e.Code, e.Message, named)
 	default:
 		c.l.logf("agent link: ignore reply %q", env.Type)
 	}
@@ -1468,21 +1409,26 @@ func (c *conn) handleRefError(e agentwire.Error) {
 	}
 }
 
+// ack records that Nullify stored the events of a session up to a.Seq. When
+// Nullify misses events before the batch, the ack names the last one that it
+// holds, and the host goes on from there. The ack of a batch that went out
+// again can come after the next batch started, and says nothing new.
 func (c *conn) ack(a agentwire.Ack) error {
 	c.mu.Lock()
-	if _, ok := c.inflight[a.SessionID]; !ok {
+	batch, ok := c.inflight[a.SessionID]
+	if !ok || a.Seq == batch.from-1 {
 		c.mu.Unlock()
 		return nil
 	}
-	local := c.remoteToLocal[a.SessionID]
-	if a.Epoch != c.sentEpoch[a.SessionID] || a.Seq != c.sent[a.SessionID] {
+	if a.Epoch != c.sentEpoch[a.SessionID] || a.Seq > c.sent[a.SessionID] {
 		c.mu.Unlock()
 		return fmt.Errorf("agent link: event cursor mismatch for %s at %d", a.SessionID, a.Seq)
 	}
+	c.sent[a.SessionID] = a.Seq
 	c.clearBatchLocked(a.SessionID)
 	c.mu.Unlock()
 
-	if local != "" {
+	if local := c.l.localOf(a.SessionID); local != "" {
 		if err := c.l.opts.Local.Acked(local, agentwire.Cursor{Epoch: a.Epoch, Seq: a.Seq}); err != nil {
 			c.l.logf("agent link: save cursor of %s: %v", local, err)
 		}
@@ -1510,31 +1456,37 @@ func (c *conn) push(raw []byte) error {
 // queue hands a server-to-host message to the command worker.
 func (c *conn) queue(p pushFrame) error {
 	select {
-	case c.commands <- p:
+	case c.l.commands <- p:
 		return nil
 	default:
 		return errors.New("command queue is full; reconnecting to replay from the cursor")
 	}
 }
 
-func (c *conn) commandLoop(ctx context.Context) {
+// commandLoop runs what Nullify asks for, in order, on whichever connection it
+// came. A command that comes on two connections runs once.
+func (l *Link) commandLoop(ctx context.Context) {
+	if _, err := l.live.wait(ctx); err != nil {
+		return
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case p := <-c.commands:
-			c.handlePush(ctx, p)
-			if p.ID != "" {
-				c.l.mu.Lock()
-				c.l.sinceID = p.ID
-				c.l.mu.Unlock()
-				c.l.saveState()
+		case p := <-l.commands:
+			l.handlePush(ctx, p)
+			if p.ID == "" {
+				continue
 			}
+			l.mu.Lock()
+			l.sinceID = max(l.sinceID, p.ID)
+			l.mu.Unlock()
+			l.saveState()
 		}
 	}
 }
 
-func (c *conn) handlePush(ctx context.Context, p pushFrame) {
+func (l *Link) handlePush(ctx context.Context, p pushFrame) {
 	env := agentwire.Envelope{Action: agentwire.ActionAgent, V: agentwire.Version, Type: p.Type, ID: p.ID, Body: p.Data}
 	var inner agentwire.Envelope
 	if json.Unmarshal(p.Data, &inner) == nil && inner.Action == agentwire.ActionAgent {
@@ -1544,136 +1496,135 @@ func (c *conn) handlePush(ctx context.Context, p pushFrame) {
 	case agentwire.TypeCommand:
 		cmd, err := decodeBody[agentwire.Command](env)
 		if err != nil {
-			c.refuse(ctx, env, err)
+			l.refuse(ctx, env, err)
 			return
 		}
-		c.command(ctx, cmd)
+		l.command(ctx, cmd)
 	case agentwire.TypeAnswer:
 		a, err := decodeBody[agentwire.Answer](env)
 		if err != nil {
-			c.refuse(ctx, env, err)
+			l.refuse(ctx, env, err)
 			return
 		}
-		c.answer(ctx, a)
+		l.answer(ctx, a)
 	case agentwire.TypeSessionStart:
 		s, err := decodeBody[agentwire.SessionStart](env)
 		if err != nil {
-			c.refuse(ctx, env, err)
+			l.refuse(ctx, env, err)
 			return
 		}
-		c.start(ctx, s)
+		l.start(ctx, s)
 	case agentwire.TypeStreamOpen:
 		o, err := decodeBody[agentwire.StreamOpen](env)
 		if err != nil {
-			c.refuse(ctx, env, err)
+			l.refuse(ctx, env, err)
 			return
 		}
-		c.streams.open(ctx, o)
+		l.streams.open(ctx, o)
 	default:
-		c.refuse(ctx, env, fmt.Errorf("%w: %q", agentwire.ErrUnknownType, env.Type))
+		l.refuse(ctx, env, fmt.Errorf("%w: %q", agentwire.ErrUnknownType, env.Type))
 	}
 }
 
-func (c *conn) localOf(remoteID string) string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if local, ok := c.remoteToLocal[remoteID]; ok {
+// localOf returns the local id of a session, or "" for one that this host does
+// not run.
+func (l *Link) localOf(remoteID string) string {
+	l.mu.Lock()
+	local := l.locals[remoteID]
+	l.mu.Unlock()
+	if local != "" {
 		return local
 	}
-	for _, s := range c.l.opts.Local.Sessions() {
+	for _, s := range l.opts.Local.Sessions() {
 		if s.RemoteID == remoteID {
-			c.remoteToLocal[remoteID] = s.LocalID
+			l.setLocal(remoteID, s.LocalID)
 			return s.LocalID
 		}
 	}
 	return ""
 }
 
-func (c *conn) command(ctx context.Context, cmd agentwire.Command) {
-	if !c.reserve(ctx, cmd.ControlID) {
+func (l *Link) setLocal(remoteID, localID string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.locals[remoteID] = localID
+}
+
+func (l *Link) command(ctx context.Context, cmd agentwire.Command) {
+	if !l.reserve(ctx, cmd.ControlID) {
 		return
 	}
 	code := ""
-	local := c.localOf(cmd.SessionID)
-	now := c.l.opts.Now()
+	local := l.localOf(cmd.SessionID)
+	now := l.opts.Now()
 	switch {
 	case cmd.Expired(now):
 		code = AckExpired
 	case cmd.IssuedAt.After(now.Add(commandSkew)):
-		c.l.logf("agent link: refuse command %s: it is stamped %s in the future; check the clock of this host", cmd.ControlID, cmd.IssuedAt.Sub(now).Round(time.Second))
+		l.logf("agent link: refuse command %s: it is stamped %s in the future; check the clock of this host", cmd.ControlID, cmd.IssuedAt.Sub(now).Round(time.Second))
 		code = agentwire.ErrorCodeInvalid
 	case local == "":
 		code = AckNotFound
 	case cmd.Kind == agentwire.CommandAnswer:
 		code = AckUnsupported
-	case cmd.Kind == actMessage && c.e.Kind == KindLaptop && cmd.Actor.UserID != c.e.OwnerUserID && !slices.ContainsFunc(c.l.opts.Local.Sessions(), func(s Session) bool {
+	case cmd.Kind == actMessage && l.e.Kind == KindLaptop && cmd.Actor.UserID != l.e.OwnerUserID && !slices.ContainsFunc(l.opts.Local.Sessions(), func(s Session) bool {
 		return s.LocalID == local && s.RemoteID == cmd.SessionID && !s.SkipPermissions
 	}):
 		code = AckUnauthorized
 	default:
-		code = authorize(c.e, c.currentConfig(), cmd.Kind, cmd.Actor)
+		code = authorize(l.e, l.currentConfig(), cmd.Kind, cmd.Actor)
 	}
+	reason := ""
 	if code == "" {
-		code = c.l.opts.Local.Command(ctx, local, cmd)
+		code, reason = l.opts.Local.Command(ctx, local, cmd)
 	}
-	ack := agentwire.CommandAck{ControlID: cmd.ControlID, SessionID: cmd.SessionID, OK: code == "", Error: code}
-	c.l.remember(ack)
-	c.sendAck(ctx, ack)
-	c.l.Wake()
+	ack := agentwire.CommandAck{ControlID: cmd.ControlID, SessionID: cmd.SessionID, OK: code == "", Error: code, Reason: truncateReason(reason)}
+	l.remember(ack)
+	l.sendAck(ctx, ack)
+	l.Wake()
 }
 
-func (c *conn) sendAck(ctx context.Context, ack agentwire.CommandAck) {
-	if _, _, err := c.sendEnvelope(ctx, ack.SessionID, ack); err != nil {
-		c.l.logf("agent link: send ack of %s: %v", ack.ControlID, err)
-	}
-}
-
-func (c *conn) answer(ctx context.Context, a agentwire.Answer) {
-	local := c.localOf(a.SessionID)
+func (l *Link) answer(ctx context.Context, a agentwire.Answer) {
+	local := l.localOf(a.SessionID)
 	if local == "" {
-		c.l.logf("agent link: answer %s names unknown session %s", a.RequestID, a.SessionID)
+		l.logf("agent link: answer %s names unknown session %s", a.RequestID, a.SessionID)
 		return
 	}
-	if code := authorize(c.e, c.currentConfig(), actAnswer, agentwire.Actor{UserID: a.By}); code != "" {
-		c.l.logf("agent link: refuse answer %s: %s", a.RequestID, code)
+	if code := authorize(l.e, l.currentConfig(), actAnswer, agentwire.Actor{UserID: a.By}); code != "" {
+		l.logf("agent link: refuse answer %s: %s", a.RequestID, code)
 		return
 	}
-	if err := c.l.opts.Local.Answer(ctx, local, a); err != nil {
-		c.l.logf("agent link: answer %s: %v", a.RequestID, err)
+	if err := l.opts.Local.Answer(ctx, local, a); err != nil {
+		l.logf("agent link: answer %s: %v", a.RequestID, err)
 	}
 	key := a.SessionID + "/" + a.RequestID
-	c.l.forgetRequestSent(key)
-	c.mu.Lock()
-	if envID := c.sentRequests[key]; envID != "" {
-		delete(c.pending, envID)
+	l.forgetRequestSent(key)
+	if c := l.live.current(); c != nil {
+		c.forgetRequest(key)
 	}
-	delete(c.sentRequests, key)
-	c.mu.Unlock()
-	c.l.Wake()
+	l.Wake()
 }
 
-func (c *conn) start(ctx context.Context, s agentwire.SessionStart) {
+func (l *Link) start(ctx context.Context, s agentwire.SessionStart) {
 	controlID := s.AckID()
-	if !c.reserve(ctx, controlID) {
+	if !l.reserve(ctx, controlID) {
 		return
 	}
-	code := authorize(c.e, c.currentConfig(), actStart, s.Actor)
+	code := authorize(l.e, l.currentConfig(), actStart, s.Actor)
 	if code == "" {
 		var local string
-		local, code = c.l.opts.Local.Start(ctx, s)
+		local, code = l.opts.Local.Start(ctx, s)
 		if code == "" {
-			c.mu.Lock()
-			c.remoteToLocal[s.SessionID] = local
-			c.mu.Unlock()
+			l.setLocal(s.SessionID, local)
 		}
 	}
 	ack := agentwire.CommandAck{ControlID: controlID, SessionID: s.SessionID, OK: code == "", Error: code}
 	if code == AckUnsupported {
 		ack.Reason = fmt.Sprintf("the agent %q is not installed on this host", s.Backend)
 	}
-	c.l.remember(ack)
-	c.sendAck(ctx, ack)
-	c.l.Wake()
+	l.remember(ack)
+	l.sendAck(ctx, ack)
+	l.Wake()
 }
 
 // refuse acks a message of the host topic that this CLI cannot decode, so
@@ -1682,7 +1633,7 @@ func (c *conn) start(ctx context.Context, s agentwire.SessionStart) {
 // for a message that breaks the protocol. An answer has no controlId, so its
 // ack names the action item. A message with no session id or nothing to name
 // in the ack is only logged.
-func (c *conn) refuse(ctx context.Context, env agentwire.Envelope, cause error) {
+func (l *Link) refuse(ctx context.Context, env agentwire.Envelope, cause error) {
 	var ref struct {
 		SessionID    string `json:"sessionId"`
 		ControlID    string `json:"controlId"`
@@ -1694,10 +1645,10 @@ func (c *conn) refuse(ctx context.Context, env agentwire.Envelope, cause error) 
 		controlID = cmp.Or(ref.ControlID, ref.SessionID)
 	}
 	if ref.SessionID == "" || controlID == "" {
-		c.l.logf("agent link: drop %s: %v", env.Type, cause)
+		l.logf("agent link: drop %s: %v", env.Type, cause)
 		return
 	}
-	if !c.reserve(ctx, controlID) {
+	if !l.reserve(ctx, controlID) {
 		return
 	}
 
@@ -1705,15 +1656,15 @@ func (c *conn) refuse(ctx context.Context, env agentwire.Envelope, cause error) 
 	if errors.Is(cause, agentwire.ErrUnsupported) {
 		code = agentwire.ErrorCodeUnsupported
 		advice := "update the nullify CLI on this host: "
-		if c.e.Kind == KindSandbox {
+		if l.e.Kind == KindSandbox {
 			advice = "the nullify CLI in this sandbox does not support it: "
 		}
 		reason = advice + strings.TrimPrefix(cause.Error(), agentwire.ErrUnsupported.Error()+": ")
 	}
-	c.l.logf("agent link: refuse %s %s of session %s: %s", env.Type, controlID, ref.SessionID, reason)
+	l.logf("agent link: refuse %s %s of session %s: %s", env.Type, controlID, ref.SessionID, reason)
 	ack := agentwire.CommandAck{ControlID: controlID, SessionID: ref.SessionID, Error: code, Reason: truncateReason(reason)}
-	c.l.remember(ack)
-	c.sendAck(ctx, ack)
+	l.remember(ack)
+	l.sendAck(ctx, ack)
 }
 
 const maxAckReasonBytes = 200
@@ -1728,20 +1679,20 @@ func truncateReason(reason string) string {
 // reserve claims a controlId before its command runs. It returns false
 // when the link already ran the command, after it sends the ack again, or
 // while the command still runs, whose own ack answers Nullify.
-func (c *conn) reserve(ctx context.Context, controlID string) bool {
-	prev, running, fresh := c.l.reserve(controlID)
+func (l *Link) reserve(ctx context.Context, controlID string) bool {
+	prev, running, fresh := l.claim(controlID)
 	switch {
 	case fresh:
 		return true
 	case running:
-		c.l.logf("agent link: command %s already runs; drop the copy", controlID)
+		l.logf("agent link: command %s already runs; drop the copy", controlID)
 	default:
-		c.sendAck(ctx, prev)
+		l.sendAck(ctx, prev)
 	}
 	return false
 }
 
-func (l *Link) reserve(controlID string) (ack agentwire.CommandAck, running, fresh bool) {
+func (l *Link) claim(controlID string) (ack agentwire.CommandAck, running, fresh bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.opts.Now()

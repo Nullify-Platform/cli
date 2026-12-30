@@ -3,8 +3,6 @@ package daemon
 import (
 	"fmt"
 	"os"
-	"os/exec"
-	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -49,14 +47,4 @@ func resizePTY(f *os.File, cols, rows uint16) error {
 		Row: rows,
 		Col: cols,
 	})
-}
-
-func configurePTYCommand(cmd *exec.Cmd, slave *os.File) {
-	cmd.Stdin = slave
-	cmd.Stdout = slave
-	cmd.Stderr = slave
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Setsid:  true,
-		Setctty: true,
-	}
 }

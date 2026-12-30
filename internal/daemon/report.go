@@ -30,18 +30,25 @@ type Report interface {
 	AnsweredAtHost(requestID string, value agentlink.AnswerValue)
 	// Withdraw records that a request is no longer needed.
 	Withdraw(requestID string)
+	// Turn records whether the agent ended its answer and waits for the next
+	// message of a person. waits reads the state of the agent now, so the last
+	// of the calls that run at once records the last state.
+	Turn(waits func() bool)
 }
 
 // Answerer delivers an answer to the backend in its native form.
 type Answerer func(ctx context.Context, value agentlink.AnswerValue) error
 
 // Driver runs a backend that is not a plain terminal process: a headless
-// JSON-RPC server, a print-mode CLI or the in-process Nullify agent.
+// JSON-RPC server, an Agent Client Protocol server or the in-process Nullify
+// agent.
 type Driver interface {
 	// Start starts the backend. It returns when the backend runs.
 	Start(ctx context.Context, r Report) error
-	// Send gives the backend a user message.
-	Send(ctx context.Context, text string) error
+	// Send gives the backend a user message. A model that is not empty applies
+	// from this message on. It returns a ModelRefused when the backend
+	// cannot change to it.
+	Send(ctx context.Context, text, model string) error
 	// PID is the process to pause and resume, or 0.
 	PID() int
 	// Wait blocks until the backend ends.
@@ -72,12 +79,37 @@ type reporter struct {
 
 func (r reporter) Update(u agentwire.SessionUpdate) {
 	u = redactUpdate(u)
+	r.sess.turnMu.Lock()
+	r.sess.saying = u.SessionUpdate == agentwire.UpdateAgentMessage && (u.Meta == nil || !u.Meta.Nullify.Complete)
+	r.sess.turnMu.Unlock()
+	r.record(u)
+}
+
+func (r reporter) record(u agentwire.SessionUpdate) {
 	raw, err := json.Marshal(truncateUpdate(u, agentwire.MaxUpdateBytes))
 	if err != nil {
 		r.s.logf("encode session update: %v", err)
 		return
 	}
 	r.s.recordACP(r.sess, acpKindUpdate, raw)
+}
+
+func (r reporter) Turn(waits func() bool) {
+	r.sess.turnMu.Lock()
+	defer r.sess.turnMu.Unlock()
+	now := waits()
+	if before := r.sess.journal.Info().AwaitsMessage; before != nil && *before == now {
+		return
+	}
+	if now && r.sess.saying {
+		r.sess.saying = false
+		r.record(agentwire.SessionUpdate{SessionUpdate: agentwire.UpdateAgentMessage, Content: &agentwire.ContentBlock{Type: "text"},
+			Meta: &agentwire.UpdateMeta{Nullify: agentwire.UpdateNullify{Complete: true}}})
+	}
+	if err := r.sess.journal.UpdateInfo(func(si *SessionInfo) { si.AwaitsMessage = &now }); err != nil {
+		r.s.logf("save the end of a turn: %v", err)
+	}
+	r.s.changed(r.sess)
 }
 
 func (r reporter) Output(text string) {
