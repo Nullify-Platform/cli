@@ -333,3 +333,28 @@ func TestFactoryContractsAndSecurityFixes(t *testing.T) {
 		require.False(t, validSnapshotURL(parse("http://example.com/snap.tar.gz"), true))
 	})
 }
+
+func TestBudgetAmountUnits(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{name: "cents only", body: `{"dailySpentCents":400,"dailyLimitCents":5000,"monthlySpentCents":900,"bySource":[{"source":"cli_chat","dailyCents":400,"monthlyCents":900}]}`,
+			want: "Personal AI Budget\n  Daily:   [##------------------]   8%  $4.00 / $50.00\n  Monthly: [--------------------]   n/a  $9.00 / unlimited\n  Status:  OK\n  By source:\n    cli_chat        daily $4.00 · monthly $9.00"},
+		{name: "no credit prices", body: `{"creditPricingAvailable":false,"dailySpentCents":400,"dailySpentMicrocredits":0,"monthlySpentCents":900,"hardBlocked":true}`,
+			want: "Personal AI Budget\n  Daily:   unavailable\n  Monthly: unavailable\n  Status:  BLOCKED"},
+		{name: "not measured", body: `{"dailySpentCents":0,"personalUsage":{"measured":false}}`,
+			want: "This installation does not measure AI use per person. See Settings > Budgets in the web app."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeAPI{routes: []route{ok("GET", "/admin/ai-limits/me", tt.body)}}
+
+			got, err := f.service("acme/api", "").Budget(t.Context(), "")
+
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got.Text)
+		})
+	}
+}

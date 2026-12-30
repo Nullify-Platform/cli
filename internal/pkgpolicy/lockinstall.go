@@ -31,10 +31,10 @@ var (
 		`(?:^|[^a-z])lockfile[-_]?dir|git[-_]?branch[-_]?lockfile`)
 	// legacyPeers matches the npm setting that installs no peer dependencies.
 	legacyPeers = regexp.MustCompile(`(?im)--legacy-peer-deps(?:=true|\s*$|\s+[^\sf])|legacy[-_]peer[-_]deps\s*=\s*["']?true`)
-	// gemRemote matches the addresses of Gemfile.lock.
 	// gemOtherSource matches the sections of Gemfile.lock that hold gems from outside a registry.
 	gemOtherSource = regexp.MustCompile(`(?m)^(?:GIT|PLUGIN SOURCE)\r?$`)
-	gemRemote      = regexp.MustCompile(`(?m)^  remote: (\S*://\S*)`)
+	// gemRemote matches the addresses of Gemfile.lock.
+	gemRemote = regexp.MustCompile(`(?m)^  remote: (\S*://\S*)`)
 
 	npmConfigFiles = []string{".npmrc", ".yarnrc", ".yarnrc.yml", "pnpm-workspace.yaml", "bunfig.toml"}
 	homeConfigs    = []string{".npmrc", ".yarnrc", ".yarnrc.yml", ".bunfig.toml", ".config/pnpm/rc", "Library/Preferences/pnpm/rc"}
@@ -313,7 +313,7 @@ func (s *scan) npmInputs(root *os.Root, rel string, in install, script string) [
 
 	data, ok := s.readInput(root, filepath.Join(rel, lockfile), maxLockfileBytes)
 	if !ok {
-		return unknown
+		return append(s.declared(root, rel, p, lockfile, "", nil), unknown...)
 	}
 	if in.tool != "npm" {
 		if why := p.thawed(in, data, config); why != "" || updateVerbs[in.verb] {
@@ -322,7 +322,7 @@ func (s *scan) npmInputs(root *os.Root, rel string, in install, script string) [
 	}
 	locked, err := p.readLock(in.tool, data)
 	if err != nil {
-		return unknown
+		return append(s.declared(root, rel, p, lockfile, "", nil), unknown...)
 	}
 	loose := locked.stale || !readable || updateVerbs[in.verb] || lockOff.MatchString(config) ||
 		inWorkspace(in.tool, filepath.Join(s.root, rel))

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/nullify-platform/cli/internal/findings"
 	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/nullify-platform/cli/internal/output"
 	"github.com/spf13/cobra"
@@ -19,7 +21,7 @@ import (
 var securityStatusCmd = &cobra.Command{
 	Use:   "status",
 	Short: "Show security posture overview",
-	Long:  "Display a summary of your security posture across all scanner types. Quick morning check-in command.",
+	Long:  "Display a summary of your security posture across all scanner types. Quick morning check-in command. " + findings.PushScopeDescription,
 	Example: `  nullify status
   nullify status -o table`,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -34,7 +36,7 @@ var securityStatusCmd = &cobra.Command{
 
 		// Fetch metrics overview
 		qs := lib.BuildQueryString(queryParams)
-		overviewBody, err := lib.DoPostJSON(ctx, nullifyClient.HttpClient, nullifyClient.BaseURL, "/admin/metrics/overview"+qs, strings.NewReader(`{"query":{}}`))
+		overviewBody, err := fetchStatusOverview(ctx, nullifyClient.HttpClient, nullifyClient.BaseURL, qs)
 
 		if err != nil {
 			return reportError(
@@ -105,6 +107,11 @@ var securityStatusCmd = &cobra.Command{
 
 func init() {
 	rootCmd.AddCommand(securityStatusCmd)
+}
+
+// fetchStatusOverview reads the metrics overview with the scope of the dashboard Overview.
+func fetchStatusOverview(ctx context.Context, httpClient lib.Doer, baseURL, queryString string) (string, error) {
+	return lib.DoPostJSON(ctx, httpClient, baseURL, "/admin/metrics/overview"+queryString, strings.NewReader(`{"query":{"isPushWorkflow":true}}`))
 }
 
 // summarizeFindingsResponse extracts a human-readable summary from a findings

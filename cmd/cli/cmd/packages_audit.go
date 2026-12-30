@@ -186,7 +186,7 @@ func runPackagesAudit(
 		}
 	}
 
-	report := checker.Check(ctx, allPkgs)
+	report := checker.CheckBatch(ctx, allPkgs)
 	verdictByPkg := make(map[auditPkgKey]pkgpolicy.Verdict, len(report.Verdicts))
 	for _, v := range report.Verdicts {
 		verdictByPkg[makeAuditPkgKey(v.Package)] = v

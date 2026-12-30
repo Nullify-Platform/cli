@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -203,6 +204,63 @@ func TestUsageNotMeasured(t *testing.T) {
 			require.NoError(t, cmd.Execute())
 			require.Equal(t, output.PersonalUsageNotMeasured+"\n", buf.String())
 		})
+	}
+}
+
+func TestUsageAmountUnits(t *testing.T) {
+	const (
+		cents   = `"dailySpentCents":400,"dailyLimitCents":5000,"monthlySpentCents":900,"monthlyLimitCents":100000`
+		credits = `"dailySpentMicrocredits":4000000,"dailyLimitMicrocredits":50000000,"monthlySpentMicrocredits":9000000,"monthlyLimitMicrocredits":1000000000`
+		sources = `"bySource":[{"source":"cli_chat","dailyCents":400,"monthlyCents":900,"dailyMicrocredits":4000000,"monthlyMicrocredits":9000000}]`
+	)
+	servers := []struct {
+		name    string
+		amounts string
+		want    map[string][]string
+	}{
+		{name: "cents only", amounts: cents, want: map[string][]string{
+			"status":   {"8%  $4.00 / $50.00", "1%  $9.00 / $1,000.00", "cli_chat  $4.00  $9.00"},
+			"defaults": {"Daily limit:   $50.00", "Monthly limit: $1,000.00"},
+			"users":    {"$4.00 / $50.00", "$9.00 / $1,000.00"},
+		}},
+		{name: "credits", amounts: `"creditPricingAvailable":true,` + cents + "," + credits, want: map[string][]string{
+			"status":   {"8%  4 credits / 50 credits", "1%  9 credits / 1,000 credits", "cli_chat  4 credits  9 credits"},
+			"defaults": {"Daily limit:   50 credits", "Monthly limit: 1,000 credits"},
+			"users":    {"4 credits / 50 credits", "9 credits / 1,000 credits"},
+		}},
+		{name: "no credit prices", amounts: `"creditPricingAvailable":false,` + cents + `,"dailySpentMicrocredits":0,"monthlySpentMicrocredits":0`, want: map[string][]string{
+			"status":   {"Daily:       unavailable\n", "Monthly:     unavailable\n", "cli_chat  unavailable  unavailable"},
+			"defaults": {"Daily limit:   unavailable", "Monthly limit: unavailable"},
+			"users":    {"unavailable / unavailable"},
+		}},
+	}
+
+	for _, server := range servers {
+		body := fmt.Sprintf(`{%[1]s,%[2]s,"defaults":{"enabled":true,%[1]s},"users":[{"userId":"u-1",%[1]s}]}`, server.amounts, sources)
+		for command, want := range server.want {
+			t.Run(server.name+" "+command, func(t *testing.T) {
+				origFactory := usageClientFactory
+				t.Cleanup(func() { usageClientFactory = origFactory })
+				usageClientFactory = func(context.Context) (*api.Client, error) {
+					return api.NewClient("acme.nullify.ai", "tok", nil, api.WithHTTPClient(&http.Client{
+						Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+							return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+						}),
+					})), nil
+				}
+				cmd := newUsageCmd()
+				attachOutputFlag(cmd)
+				var buf bytes.Buffer
+				cmd.SetOut(&buf)
+				cmd.SetArgs([]string{command, "-o", "table"})
+
+				require.NoError(t, cmd.Execute())
+
+				for _, text := range want {
+					require.Contains(t, buf.String(), text)
+				}
+			})
+		}
 	}
 }
 

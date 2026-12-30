@@ -163,6 +163,7 @@ func TestInstallChecksTheLockedVersions(t *testing.T) {
 	}
 	const yarnRoot = `{"name":"fixture","workspaces":["a"],"dependencies":{"lodash":"^4.17.20"}`
 	unreadable := []string{manifestName + " : " + problemInputs}
+	unreadableLock := append(slices.Clone(unreadable), "lodash ^4.17.20", "mkdirp ^0.5.1")
 	for _, tc := range []struct {
 		name, project, command string
 		files                  map[string]string
@@ -235,11 +236,11 @@ func TestInstallChecksTheLockedVersions(t *testing.T) {
 			files: map[string]string{"package-lock.json": `{"packages":{"":{"dependencies":{"lodash":"^4.17.20"}},"a":{"name":"a","version":"1.0.0","dependencies":{"mkdirp":"^0.5.1"}},"node_modules/lodash":{"version":"4.17.20"},"node_modules/mkdirp":{"version":"0.5.6","dependencies":{"minimist":"^1.2.6"}}}}`},
 			want:  []string{"lodash 4.17.20", "mkdirp 0.5.6", "minimist ^1.2.6"}},
 		{name: "a second address in other letters", project: "npm", command: "npm ci",
-			files: map[string]string{"package-lock.json": `{"packages":{"node_modules/lodash":{"version":"4.17.20","resolved":"https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz","Resolved":"https://registry.npmjs.org/lodash/-/lodash-4.17.20.tgz"}}}`}, want: unreadable},
+			files: map[string]string{"package-lock.json": `{"packages":{"node_modules/lodash":{"version":"4.17.20","resolved":"https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz","Resolved":"https://registry.npmjs.org/lodash/-/lodash-4.17.20.tgz"}}}`}, want: unreadableLock},
 		{name: "a second list of packages", project: "npm", command: "npm install",
-			files: map[string]string{"package-lock.json": `{"packages":{"node_modules/lodash":{"version":"4.17.21"}},"Packages":{"node_modules/lodash":{"version":"4.17.20"}}}`}, want: unreadable},
+			files: map[string]string{"package-lock.json": `{"packages":{"node_modules/lodash":{"version":"4.17.21"}},"Packages":{"node_modules/lodash":{"version":"4.17.20"}}}`}, want: unreadableLock},
 		{name: "a repeated list of packages", project: "npm", command: "npm ci",
-			files: map[string]string{"package-lock.json": `{"packages":{"node_modules/lodash":{"version":"4.17.21"}},"packages":{"node_modules/mkdirp":{"version":"0.5.6"}}}`}, want: unreadable},
+			files: map[string]string{"package-lock.json": `{"packages":{"node_modules/lodash":{"version":"4.17.21"}},"packages":{"node_modules/mkdirp":{"version":"0.5.6"}}}`}, want: unreadableLock},
 		{name: "a second list of dependencies in other letters", project: "npm", command: "npm install",
 			files: map[string]string{"package.json": `{"dependencies":{"lodash":"^5.0.0"},"Dependencies":{"lodash":"^4.17.20"}}`}, want: unreadable},
 		{name: "dependencies whose names differ in case", project: "npm", command: "npm install",
@@ -296,7 +297,7 @@ func TestInstallChecksWhatTheManagerResolvesItself(t *testing.T) {
 		yarnMS    = "# yarn lockfile v1\nms@^2.0.0:\n  version \"2.0.0\"\n  resolved \"https://registry.yarnpkg.com/ms/-/ms-2.0.0.tgz\"\n"
 		isNumber  = "https://registry.yarnpkg.com/is-number/-/is-number-7.0.0.tgz"
 	)
-	unreadable := []string{manifestName + " : " + problemInputs}
+	unreadable := []string{"ms ^2.0.0", manifestName + " : " + problemInputs}
 	yarnWith := func(lines string) map[string]string {
 		return map[string]string{"package.json": yarnRoot, "yarn.lock": yarnMS + lines}
 	}
@@ -420,9 +421,10 @@ func TestInstallChecksEachPackageOfALargeLockfile(t *testing.T) {
 	var calls atomic.Int32
 	fw := newFirewall(t, decisions, nil, &calls)
 
-	rep, ok := NewChecker(Config{Explainer: explainerFor(fw), DenyUnchecked: true}).CheckCommand(t.Context(), "npm ci", dir)
-
+	pkgs, ok := InstallPackages("npm ci", dir, false)
 	require.True(t, ok)
+	rep := NewChecker(Config{Explainer: explainerFor(fw), DenyUnchecked: true}).CheckManager(t.Context(), pkgs, "npm")
+
 	require.Equal(t, int32(120), calls.Load())
 	require.Len(t, rep.Verdicts, 120)
 	require.Equal(t, "dep-119", rep.Verdicts[0].Package.Name)

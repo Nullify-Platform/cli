@@ -15,6 +15,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/nullify-platform/cli/internal/ailimits"
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/api/models"
 	"github.com/nullify-platform/cli/internal/output"
@@ -965,29 +966,25 @@ func (s *Service) Recipe(ctx context.Context, line string) (Result, error) {
 }
 
 type aiLimitsMe struct {
-	UserID                   string   `json:"userId"`
-	DailySpentMicrocredits   int64    `json:"dailySpentMicrocredits"`
-	DailyLimitMicrocredits   int64    `json:"dailyLimitMicrocredits"`
-	MonthlySpentMicrocredits int64    `json:"monthlySpentMicrocredits"`
-	MonthlyLimitMicrocredits int64    `json:"monthlyLimitMicrocredits"`
-	SoftWarningPct           int      `json:"softWarningPct"`
-	EnforcementMode          string   `json:"enforcementMode"`
-	SoftWarningActive        bool     `json:"softWarningActive"`
-	HardBlocked              bool     `json:"hardBlocked"`
-	IsBlocked                bool     `json:"isBlocked"`
-	AllowedModels            []string `json:"allowedModels"`
-	HasOverride              bool     `json:"hasOverride"`
-	OverrideUntil            string   `json:"overrideUntil"`
-	DailyResetAt             string   `json:"dailyResetAt"`
-	MonthlyResetAt           string   `json:"monthlyResetAt"`
-	BySource                 []struct {
-		Source              string `json:"source"`
-		DailyMicrocredits   int64  `json:"dailyMicrocredits"`
-		MonthlyMicrocredits int64  `json:"monthlyMicrocredits"`
+	ailimits.Amounts
+
+	UserID            string   `json:"userId"`
+	SoftWarningPct    int      `json:"softWarningPct"`
+	EnforcementMode   string   `json:"enforcementMode"`
+	SoftWarningActive bool     `json:"softWarningActive"`
+	HardBlocked       bool     `json:"hardBlocked"`
+	IsBlocked         bool     `json:"isBlocked"`
+	AllowedModels     []string `json:"allowedModels"`
+	HasOverride       bool     `json:"hasOverride"`
+	OverrideUntil     string   `json:"overrideUntil"`
+	DailyResetAt      string   `json:"dailyResetAt"`
+	MonthlyResetAt    string   `json:"monthlyResetAt"`
+	BySource          []struct {
+		ailimits.SourceAmounts
+
+		Source string `json:"source"`
 	} `json:"bySource"`
-	PersonalUsage struct {
-		Measured bool `json:"measured"`
-	} `json:"personalUsage"`
+	PersonalUsage ailimits.PersonalUsage `json:"personalUsage"`
 }
 
 // Budget shows the personal AI usage and limits from GET /admin/ai-limits/me.
@@ -1010,14 +1007,14 @@ func (s *Service) Budget(ctx context.Context, line string) (Result, error) {
 		return Result{}, fmt.Errorf("%w: %w", ErrUnreadableResponse, err)
 	}
 
-	if !lim.PersonalUsage.Measured {
+	if lim.PersonalUsage.NotMeasured() {
 		return Result{Text: output.PersonalUsageNotMeasured}, nil
 	}
 
 	var b strings.Builder
 	b.WriteString("Personal AI Budget\n")
-	fmt.Fprintf(&b, "  Daily:   %s  %s / %s\n", progressBar(lim.DailySpentMicrocredits, lim.DailyLimitMicrocredits, 20), output.Credits(lim.DailySpentMicrocredits), formatCap(lim.DailyLimitMicrocredits))
-	fmt.Fprintf(&b, "  Monthly: %s  %s / %s\n", progressBar(lim.MonthlySpentMicrocredits, lim.MonthlyLimitMicrocredits, 20), output.Credits(lim.MonthlySpentMicrocredits), formatCap(lim.MonthlyLimitMicrocredits))
+	fmt.Fprintf(&b, "  Daily:   %s\n", budgetPeriod(lim.Daily()))
+	fmt.Fprintf(&b, "  Monthly: %s\n", budgetPeriod(lim.Monthly()))
 
 	status := "OK"
 	switch {
@@ -1044,7 +1041,8 @@ func (s *Service) Budget(ctx context.Context, line string) (Result, error) {
 	if len(lim.BySource) > 0 {
 		b.WriteString("  By source:\n")
 		for _, src := range lim.BySource {
-			fmt.Fprintf(&b, "    %-15s daily %s · monthly %s\n", safeCell(src.Source, 24), output.Credits(src.DailyMicrocredits), output.Credits(src.MonthlyMicrocredits))
+			daily, monthly := src.Format(lim.Unit())
+			fmt.Fprintf(&b, "    %-15s daily %s · monthly %s\n", safeCell(src.Source, 24), daily, monthly)
 		}
 	}
 	return Result{Text: strings.TrimRight(b.String(), "\n")}, nil
@@ -1503,11 +1501,16 @@ func safeListOrNone(items []string) string {
 	return listOrNone(out)
 }
 
-func formatCap(microcredits int64) string {
-	if microcredits <= 0 {
-		return "unlimited"
+func budgetPeriod(p ailimits.Period) string {
+	if p.Unit == ailimits.Unavailable {
+		return p.SpentText()
 	}
-	return output.Credits(microcredits)
+
+	var limit int64
+	if p.Limit != nil {
+		limit = *p.Limit
+	}
+	return fmt.Sprintf("%s  %s / %s", progressBar(p.Spent, limit, 20), p.SpentText(), p.LimitText())
 }
 
 func progressBar(spent, limit int64, width int) string {

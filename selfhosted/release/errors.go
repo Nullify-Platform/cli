@@ -13,6 +13,20 @@ func (e *OutdatedCLIError) Error() string { return e.err.Error() }
 
 func (e *OutdatedCLIError) Unwrap() error { return e.err }
 
+// TooNewCLIError is returned when this CLI no longer reads the facts schema of an older release. It wraps
+// ErrUnsupportedSchema.
+type TooNewCLIError struct {
+	// Version is the release.
+	Version string
+	// CLIVersion is a CLI version that operates the release. It is empty when the release names none.
+	CLIVersion string
+	err        error
+}
+
+func (e *TooNewCLIError) Error() string { return e.err.Error() }
+
+func (e *TooNewCLIError) Unwrap() error { return e.err }
+
 var (
 	// ErrKeyMismatch is returned when release.json names a signing key that is not the key that verified it.
 	ErrKeyMismatch = errors.New("release.json names a signing key other than the key that verified it")

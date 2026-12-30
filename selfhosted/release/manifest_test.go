@@ -119,7 +119,35 @@ func TestCheckFactsSchema(t *testing.T) {
 	m := &Manifest{Version: "1.5.0", FactsSchema: 2}
 
 	require.NoError(t, m.CheckFactsSchema(1, 2))
-	require.ErrorIs(t, m.CheckFactsSchema(1), ErrUnsupportedSchema)
+
+	err := m.CheckFactsSchema(1)
+	require.ErrorIs(t, err, ErrUnsupportedSchema)
+	var outdated *OutdatedCLIError
+	require.ErrorAs(t, err, &outdated)
+}
+
+func TestCheckFactsSchemaOfAnOlderRelease(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		cli  *CLIRequirement
+		want string
+	}{
+		{name: "the release names its CLI", cli: &CLIRequirement{MinVersion: "0.40.0"}, want: "0.40.0"},
+		{name: "a chart that is not from a release", cli: &CLIRequirement{}},
+		{name: "no CLI requirement"},
+		{name: "a malformed version", cli: &CLIRequirement{MinVersion: "0.40.0; ls"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := &Manifest{Version: "1.5.0", FactsSchema: 2, CLI: tt.cli}
+
+			err := m.CheckFactsSchema(3, 4)
+
+			require.ErrorIs(t, err, ErrUnsupportedSchema)
+			var tooNew *TooNewCLIError
+			require.ErrorAs(t, err, &tooNew)
+			require.Equal(t, tt.want, tooNew.CLIVersion)
+		})
+	}
 }
 
 func TestImageList(t *testing.T) {

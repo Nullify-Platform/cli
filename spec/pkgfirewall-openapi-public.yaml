@@ -7886,6 +7886,10 @@ components:
           - block_with_override
           - hard_block
           type: string
+        licenseChecks:
+          description: Check each package download against the organization's accepted
+            licenses
+          type: boolean
         managedTools:
           $ref: '#/components/schemas/PkgverdictManagedToolPolicy'
         nameRiskWindowDays:

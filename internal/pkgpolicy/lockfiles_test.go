@@ -296,7 +296,7 @@ func (e *batchTestExplainer) Explain(_ context.Context, eco Ecosystem, name, ver
 	}, nil
 }
 
-func TestCheckerCheckChunksDeduplicatesAndBoundsConcurrency(t *testing.T) {
+func TestCheckerCheckBatchChunksDeduplicatesAndBoundsConcurrency(t *testing.T) {
 	exp := &batchTestExplainer{}
 	checker := NewChecker(Config{Explainer: exp})
 
@@ -313,7 +313,7 @@ func TestCheckerCheckChunksDeduplicatesAndBoundsConcurrency(t *testing.T) {
 		pkgs = append(pkgs, pkgs[i])
 	}
 
-	rep := checker.Check(t.Context(), pkgs)
+	rep := checker.CheckBatch(t.Context(), pkgs)
 	require.Equal(t, int32(75), exp.calls.Load(), "should deduplicate and evaluate all 75 unique packages without 50-package truncation")
 	require.LessOrEqual(t, exp.maxFlight.Load(), int32(batchConcurrency))
 	require.Len(t, rep.Verdicts, 75)

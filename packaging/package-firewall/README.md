@@ -102,7 +102,8 @@ files and arguments. The helper verifies enrollment, installed registry
 settings and the live enforcement canary before the manager starts. Existing
 install input limits apply, including 4 MiB of install inputs, 64 MiB for a
 lockfile, and 50 packages and 64 KiB of helper JSON per check batch. A check
-uses as many batches as the lockfile needs.
+uses as many batches as the lockfile needs. All batches share one 20-second
+deadline.
 
 Absolute executable paths, `python -m pip`, shell functions, other package
 managers, lifecycle scripts, custom download clients and local caches can avoid

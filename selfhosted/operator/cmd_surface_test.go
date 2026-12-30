@@ -916,7 +916,7 @@ func TestUninstallPreviewAndConfirmation(t *testing.T) {
 	require.Equal(t, testConfirmation, plan.ConfirmRelease)
 	require.Contains(t, plan.Deletes[len(plan.Deletes)-1], "recipe-sandbox")
 	require.Contains(t, plan.Deletes, "the volumes of the release in this cluster (database, object store)")
-	require.Contains(t, plan.Deletes, "the task Jobs that still run")
+	require.Contains(t, plan.Deletes, "the task Jobs that release nullify still runs in namespace nullify-recipe-sandbox: running scans end")
 	require.Contains(t, plan.Keeps, "the PostgreSQL archive s3://wal/nullify, from which the databases can be made again")
 	for _, call := range loggedCalls(t, calls) {
 		require.NotContains(t, call, " uninstall ")

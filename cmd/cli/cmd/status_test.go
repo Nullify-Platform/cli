@@ -2,7 +2,10 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -52,6 +55,22 @@ func TestSummarizeFindingsResponse(t *testing.T) {
 			require.Equal(t, tt.expected, result)
 		})
 	}
+}
+
+func TestStatusOverviewCountsPushedFindingsOnly(t *testing.T) {
+	var target, sent string
+	c := testAPIClient(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		target, sent = r.URL.String(), string(body)
+		_, _ = io.WriteString(w, `{"overviewType":{}}`)
+	})
+
+	got, err := fetchStatusOverview(context.Background(), http.DefaultClient, c.BaseURL, "?githubOwnerId=42")
+
+	require.NoError(t, err)
+	require.JSONEq(t, `{"overviewType":{}}`, got)
+	require.Equal(t, "/admin/metrics/overview?githubOwnerId=42", target)
+	require.JSONEq(t, `{"query":{"isPushWorkflow":true}}`, sent)
 }
 
 func TestAllScannerEndpoints(t *testing.T) {
