@@ -259,7 +259,8 @@ func TestPackagePolicyNotFoundResponses(t *testing.T) {
 			explainer := explainerFor(server)
 			c, err := explainer.Client(t.Context())
 			require.NoError(t, err)
-			_, settingsErr := FetchPolicySettings(t.Context(), c)
+			settings, settingsErr := FetchPolicySettings(t.Context(), c)
+			require.Equal(t, TierHardBlock, settings.EnforcementTier)
 			probeErr := NewChecker(Config{Explainer: explainer}).Probe(t.Context())
 
 			for _, got := range []error{settingsErr, probeErr} {
@@ -267,6 +268,25 @@ func TestPackagePolicyNotFoundResponses(t *testing.T) {
 				require.Equal(t, errors.Is(tt.want, ErrNoPolicy), errors.Is(got, ErrNoPolicy))
 				require.Equal(t, errors.Is(tt.want, ErrNoFirewall), errors.Is(got, ErrNoFirewall))
 			}
+		})
+	}
+}
+
+func TestPackagesSlashCooldown(t *testing.T) {
+	const deadline = "2027-01-03 15:00:00 UTC"
+	for _, reason := range []string{"Published recently.", "Cooldown ends at " + deadline + "."} {
+		t.Run(reason, func(t *testing.T) {
+			var calls atomic.Int32
+			fw := newFirewall(t, map[string]string{
+				"demo@1.0.0": `{"action":"hide","rule":"cooldown","reason":"` + reason + `","retryAfter":"2027-01-03T15:00:00Z","requestable":true}`,
+			}, nil, &calls)
+			checker := NewChecker(Config{Explainer: explainerFor(fw)})
+			got, err := checker.Slash(t.Context(), "npm:demo@1.0.0")
+			require.NoError(t, err)
+			require.Equal(t, 1, strings.Count(got, "2027-01-03"))
+			require.Contains(t, got, deadline)
+			require.NotContains(t, got, "allowed after")
+			require.Contains(t, got, "nullify packages request npm:demo@1.0.0")
 		})
 	}
 }
@@ -305,25 +325,6 @@ func TestMissingPolicyRoute(t *testing.T) {
 			require.Equal(t, tt.wantOutcome, report.Outcome())
 			require.Equal(t, tt.wantGate, report.HookGate(tt.unavailable))
 			require.ErrorIs(t, probeErr, tt.wantProbeDetail)
-		})
-	}
-}
-
-func TestPackagesSlashCooldown(t *testing.T) {
-	const deadline = "2027-01-03 15:00:00 UTC"
-	for _, reason := range []string{"Published recently.", "Cooldown ends at " + deadline + "."} {
-		t.Run(reason, func(t *testing.T) {
-			var calls atomic.Int32
-			fw := newFirewall(t, map[string]string{
-				"demo@1.0.0": `{"action":"hide","rule":"cooldown","reason":"` + reason + `","retryAfter":"2027-01-03T15:00:00Z","requestable":true}`,
-			}, nil, &calls)
-			checker := NewChecker(Config{Explainer: explainerFor(fw)})
-			got, err := checker.Slash(t.Context(), "npm:demo@1.0.0")
-			require.NoError(t, err)
-			require.Equal(t, 1, strings.Count(got, "2027-01-03"))
-			require.Contains(t, got, deadline)
-			require.NotContains(t, got, "allowed after")
-			require.Contains(t, got, "nullify packages request npm:demo@1.0.0")
 		})
 	}
 }

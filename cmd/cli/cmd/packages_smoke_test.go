@@ -99,15 +99,15 @@ func TestPackageCommands(t *testing.T) {
 		input      map[string]string
 		code       int
 	}{
-		{hookClaudeCode, "Write", map[string]string{"file_path": "pnpm-lock.yaml", "content": lock}, hookBlockExit},
-		{hookCodex, "apply_patch", map[string]string{"command": "*** Begin Patch\n*** Add File: pnpm-lock.yaml\n+packages:\n+  'fixture-malware@1.0.0': {}\n*** End Patch\n"}, 0},
+		{"claude-code", "Write", map[string]string{"file_path": "pnpm-lock.yaml", "content": lock}, agenthook.BlockExit},
+		{"codex", "apply_patch", map[string]string{"command": "*** Begin Patch\n*** Add File: pnpm-lock.yaml\n+packages:\n+  'fixture-malware@1.0.0': {}\n*** End Patch\n"}, 0},
 	} {
 		payload, err := json.Marshal(map[string]any{"tool_name": tc.tool, "cwd": dir, "tool_input": tc.input})
 		require.NoError(t, err)
 		code, out := run(string(payload), "check", "--hook", tc.kind)
 		require.Equal(t, tc.code, code, out)
 		require.Contains(t, out, "rule malware")
-		if tc.kind == hookCodex {
+		if tc.kind == "codex" {
 			require.Contains(t, out, `"permissionDecision":"deny"`)
 		}
 	}
