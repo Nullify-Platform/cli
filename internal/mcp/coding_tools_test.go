@@ -357,7 +357,7 @@ func TestCheckPackage(t *testing.T) {
 			name: "a check that could not run is not allowed", routes: routes{}, args: lodash,
 			want: packageCheck{
 				Package: "npm:lodash@4.17.21", Verdict: "unknown",
-				Summary:  "npm lodash 4.17.21: could not check, the package policy could not be read: Nullify refused access (HTTP 403). Check your organisation and ask your administrator to confirm your role and firewall subscription",
+				Summary:  "npm lodash 4.17.21: could not check, the package policy could not be read: Nullify refused access (HTTP 403). Check the selected workspace and ask your administrator to verify your permissions and package firewall entitlement.",
 				NextStep: "The check did not finish, and the summary says why. Correct that and check again, or tell the user and add the package only if they agree.",
 			},
 		},
