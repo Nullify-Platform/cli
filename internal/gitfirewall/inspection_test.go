@@ -100,7 +100,7 @@ func TestBlobBudgets(t *testing.T) {
 func TestObjectStreamErrors(t *testing.T) {
 	const empty = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
 	const first = empty + " blob 0\n\n"
-	const next = "f" + empty[1:]
+	next := "f" + empty[1:]
 	for _, tail := range []string{
 		"", first, next + " missing\n", next + " tag 0\n\n",
 		next + " blob 2\na", next + " blob 1\na!", next + " blob 1\na\n",
