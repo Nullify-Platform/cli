@@ -346,7 +346,7 @@ func (s *scan) npmInputs(root *os.Root, rel string, in install, script string) [
 	for _, d := range locked.linked {
 		version, sibling := siblings[d.name]
 		dep, registry := npmDependency(d.name, d.spec)
-		if registry && !(sibling && MatchesNPMVersion(dep.Spec, version)) {
+		if registry && (!sibling || !MatchesNPMVersion(dep.Spec, version)) {
 			out = append(out, dep)
 		}
 	}
