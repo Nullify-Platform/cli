@@ -321,3 +321,9 @@ func TestCheckerCheckBatchChunksDeduplicatesAndBoundsConcurrency(t *testing.T) {
 	require.Equal(t, StatusBlocked, rep.Verdicts[0].Status)
 	require.Equal(t, "evil-pkg-74", rep.Verdicts[0].Package.Name)
 }
+
+func TestParseLegacyNPMAlias(t *testing.T) {
+	pkgs, err := ParseLockfile("package-lock.json", []byte(`{"dependencies":{"alias":{"version":"npm:@scope/real@1.0.0"}}}`))
+	require.NoError(t, err)
+	require.Equal(t, []Package{{Ecosystem: EcosystemNPM, Name: "@scope/real", Version: "1.0.0", Spec: "1.0.0"}}, pkgs)
+}

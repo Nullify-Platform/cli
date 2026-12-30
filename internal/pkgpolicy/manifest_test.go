@@ -198,7 +198,7 @@ func TestManifestChangesLockfileAliases(t *testing.T) {
 		{"pnpm", "pnpm-lock.yaml", `packages:
   "alias@npm:@scope/real@1.0.0": {}
 `},
-		{"npm", "package-lock.json", `{"dependencies":{"alias":{"version":"npm:@scope/real@1.0.0"}}}`},
+		{"npm", "package-lock.json", `{"packages":{"node_modules/alias":{"name":"@scope/real","version":"1.0.0"}}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := strings.ReplaceAll(tc.content, "@scope/real", "previous")
