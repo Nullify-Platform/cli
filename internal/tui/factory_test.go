@@ -14,6 +14,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 
+	"github.com/nullify-platform/cli/internal/ailimits"
 	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/localtools"
@@ -34,7 +35,7 @@ func TestPersonaModesWelcomeStatusHomeAndHotSwitch(t *testing.T) {
 		return auth.SelectModeIn(dir, mode)
 	}
 	opts.Budget = func(context.Context) (BudgetStatus, error) {
-		return BudgetStatus{DailySpentMicrocredits: 4_200_000, DailyLimitMicrocredits: 25_000_000, SoftWarning: true}, nil
+		return BudgetStatus{Daily: ailimits.Period{Spent: 4_200_000, Limit: new(int64(25_000_000))}, SoftWarning: true}, nil
 	}
 	opts.HomeWidgets = func(_ context.Context, mode auth.PersonaMode) ([]HomeSection, error) {
 		if mode == auth.ModeDev {
@@ -1045,5 +1046,31 @@ func TestFleetApprovalNeedsTheWholeRequestOnScreen(t *testing.T) {
 func runCommand(cmd tea.Cmd) {
 	if cmd != nil {
 		cmd()
+	}
+}
+
+func TestBudgetStatusUnits(t *testing.T) {
+	limit := new(int64(2500))
+	tests := []struct {
+		name      string
+		status    BudgetStatus
+		wantShort string
+		wantMeter string
+	}{
+		{name: "daily dollars", status: BudgetStatus{Daily: ailimits.Period{Unit: ailimits.Dollars, Spent: 420, Limit: limit}, SoftWarning: true},
+			wantShort: "AI $4.20/$25.00 (16%) !", wantMeter: "[██░░░░░░░░] $4.20/$25.00 daily (16%) · warning"},
+		{name: "monthly dollars", status: BudgetStatus{Monthly: ailimits.Period{Unit: ailimits.Dollars, Spent: 420, Limit: limit}},
+			wantShort: "AI $4.20/$25.00/mo (16%)", wantMeter: "[██░░░░░░░░] $4.20/$25.00 monthly (16%)"},
+		{name: "monthly credits", status: BudgetStatus{Monthly: ailimits.Period{Spent: 12_000_000, Limit: new(int64(50_000_000))}},
+			wantShort: "AI 12/50 credits/mo (24%)", wantMeter: "[██░░░░░░░░] 12/50 credits monthly (24%)"},
+		{name: "no limit", status: BudgetStatus{Daily: ailimits.Period{Unit: ailimits.Dollars, Spent: 420}},
+			wantShort: "AI $4.20 today", wantMeter: "AI $4.20 today"},
+		{name: "blocked without amounts", status: BudgetStatus{HardBlocked: true}, wantShort: "AI LIMIT", wantMeter: "AI LIMIT"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.wantShort, tt.status.FormatShort())
+			require.Equal(t, tt.wantMeter, tt.status.FormatMeter())
+		})
 	}
 }

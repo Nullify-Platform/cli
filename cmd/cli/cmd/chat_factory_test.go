@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/nullify-platform/cli/internal/ailimits"
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/daemon"
@@ -112,12 +113,9 @@ func TestChatBudgetFetcher(t *testing.T) {
 		got, err := fetch(context.Background())
 		require.NoError(t, err)
 		require.Equal(t, tui.BudgetStatus{
-			DailySpentMicrocredits:   4_200_000,
-			DailyLimitMicrocredits:   25_000_000,
-			MonthlySpentMicrocredits: 12_000_000,
-			MonthlyLimitMicrocredits: 50_000_000,
-			SoftWarning:              true,
-			HardBlocked:              false,
+			Daily:       ailimits.Period{Spent: 4_200_000, Limit: new(int64(25_000_000))},
+			Monthly:     ailimits.Period{Spent: 12_000_000, Limit: new(int64(50_000_000))},
+			SoftWarning: true,
 		}, got)
 	})
 
@@ -129,6 +127,12 @@ func TestChatBudgetFetcher(t *testing.T) {
 	}{
 		{name: "a server with no such route", status: http.StatusNotFound, body: `{}`},
 		{name: "an installation that does not measure personal use", status: http.StatusOK, body: `{"dailySpentMicrocredits":0,"personalUsage":{"measured":false,"reason":"not_metered"}}`},
+		{name: "amounts in cents", status: http.StatusOK, body: `{"dailySpentCents":420,"dailyLimitCents":2500,"monthlySpentCents":900}`, want: tui.BudgetStatus{
+			Daily:   ailimits.Period{Unit: ailimits.Dollars, Spent: 420, Limit: new(int64(2500))},
+			Monthly: ailimits.Period{Unit: ailimits.Dollars, Spent: 900},
+		}},
+		{name: "no credit prices", status: http.StatusOK, body: `{"creditPricingAvailable":false,"dailySpentCents":420,"dailySpentMicrocredits":0}`, want: tui.BudgetStatus{Label: "AI budget unavailable"}},
+		{name: "no credit prices for a blocked person", status: http.StatusOK, body: `{"creditPricingAvailable":false,"dailySpentCents":420,"hardBlocked":true}`, want: tui.BudgetStatus{HardBlocked: true}},
 		{name: "a read that fails", status: http.StatusInternalServerError, body: `{}`, want: tui.BudgetStatus{Label: "AI budget unavailable"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

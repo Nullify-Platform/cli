@@ -1,6 +1,7 @@
 package output
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 )
@@ -39,6 +40,12 @@ func CreditAmount(microcredits int64) string {
 		return groupThousands((microcredits + MicrocreditsPerCredit/2) / MicrocreditsPerCredit)
 	}
 	return strconv.FormatFloat(float64(hundredths)/hundredthsPerCredit, 'f', -1, 64)
+}
+
+// Dollars writes an amount of cents, such as "$4.20". A negative amount counts as 0.
+func Dollars(cents int64) string {
+	cents = max(cents, 0)
+	return fmt.Sprintf("$%s.%02d", groupThousands(cents/100), cents%100)
 }
 
 func groupThousands(n int64) string {
