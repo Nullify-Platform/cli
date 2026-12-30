@@ -60,7 +60,17 @@ func subscriptionProfiles(cfg Config, key, backend string) ([]string, error) {
 			return nil, err
 		}
 	}
-	return pools[backend], nil
+
+	names := pools[backend]
+	if cfg.SubscriptionUsageCLI != "" {
+		if slices.Contains(names, "auto") {
+			return nil, errors.New("rename the auto profile before using subscription capacity reporting")
+		}
+		if len(names) > 16 {
+			return nil, errors.New("subscription capacity reporting supports up to 16 profiles per backend")
+		}
+	}
+	return names, nil
 }
 
 // SubscriptionSelection checks the pin against the current pool, even if the pool was removed.

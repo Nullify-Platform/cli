@@ -22,7 +22,7 @@ func TestSubscriptionPoolLinkedSessions(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "ambient")
 	t.Setenv("ANTHROPIC_AUTH_TOKEN", "ambient")
 	base := filepath.Join(home, ".nullify", "subscriptions")
-	for _, dir := range []string{"claude/a", "claude/b", "codex/c"} {
+	for _, dir := range []string{"claude/a", "claude/b", "codex/c", "codex/auto"} {
 		require.NoError(t, os.MkdirAll(filepath.Join(base, dir), 0700))
 	}
 
@@ -30,7 +30,7 @@ func TestSubscriptionPoolLinkedSessions(t *testing.T) {
 	require.NoError(t, err)
 	srv, host, store := newLinkTestServer(t)
 	cfg := agentlink.Config{AllowedRoots: []string{work}, SubscriptionPools: map[string]map[string][]string{
-		testInstance: {"claude-code": {"a", "b"}, "codex": {"c"}},
+		testInstance: {"claude-code": {"a", "b"}, "codex": {"c", "auto"}},
 	}}
 	require.NoError(t, store.SaveConfig(cfg))
 	launch := func(id, backend string) (string, string) {
@@ -60,7 +60,13 @@ func TestSubscriptionPoolLinkedSessions(t *testing.T) {
 	b := "CLAUDE_CONFIG_DIR=" + filepath.Join(base, "claude", "b")
 	first := start("S1", "claude-code", a)
 	second := start("S2", "claude-code", b)
-	start("S3", "codex", "CODEX_HOME="+filepath.Join(base, "codex", "c"))
+	original := "CODEX_HOME=" + filepath.Join(base, "codex", "c")
+	codex := start("S3", "codex", original)
+	require.NoError(t, store.SetSubscriptionPin(testInstance, "codex", "auto"))
+	start("S8", "codex", "CODEX_HOME="+filepath.Join(base, "codex", "auto"))
+	start("S9", "codex", "CODEX_HOME="+filepath.Join(base, "codex", "auto"))
+	require.Contains(t, codex.drv.(*codexDriver).env, original)
+
 	require.NoError(t, srv.StopSession(second.journal.Info().ID, true))
 	start("S4", "claude-code", b)
 	require.Contains(t, first.proc.spec.env, a)

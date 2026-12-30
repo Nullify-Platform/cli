@@ -463,7 +463,7 @@ func (h *LinkHost) subscriptionPool(cfg agentlink.Config, st agentwire.SessionSt
 		chosen = selection.Selected
 	}
 	names := selection.Profiles
-	if chosen != "" && chosen != "auto" {
+	if chosen != "" && st.SubscriptionProfile != "auto" {
 		if !slices.Contains(names, chosen) {
 			return nil, errors.New("subscription is not configured")
 		}
