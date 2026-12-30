@@ -132,6 +132,11 @@ func strictestBlockingMode(modes ...Mode) Mode {
 }
 
 func (b *decisionBuilder) add(f Finding, fallback Mode) {
+	if f.Rule == referenceAudit {
+		f.Rule = "secrets"
+		b.result.AuditFindings = append(b.result.AuditFindings, f)
+		return
+	}
 	mandatory := f.Rule == mandatoryPackageBlock
 	if mandatory {
 		f.Rule = "packages"

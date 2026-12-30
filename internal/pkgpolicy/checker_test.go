@@ -106,7 +106,7 @@ func TestCheckCommand(t *testing.T) {
 		{name: "firewall unavailable asks", command: "npm install down-pkg@1.0.0", installs: true,
 			want: "npm down-pkg 1.0.0: could not check, the package policy could not be read: Nullify answered HTTP 502\n", outcome: OutcomeUnchecked},
 		{name: "firewall refuses access asks", command: "npm install denied-pkg@1.0.0", installs: true,
-			want:    "npm denied-pkg 1.0.0: could not check, the package policy could not be read: Nullify refused access (HTTP 403). Check your organisation and ask your administrator to confirm your role and firewall subscription\n",
+			want:    "npm denied-pkg 1.0.0: could not check, the package policy could not be read: Nullify refused access (HTTP 403). Check the selected workspace and ask your administrator to verify your permissions and package firewall entitlement.\n",
 			outcome: OutcomeUnchecked},
 		{name: "unknown action asks", command: "npm install strange-pkg@1.0.0", installs: true,
 			want: "npm strange-pkg 1.0.0: could not check, the package policy could not be read: unknown action \"maybe\"\n", outcome: OutcomeUnchecked},
@@ -305,6 +305,39 @@ func TestMissingPolicyRoute(t *testing.T) {
 			require.Equal(t, tt.wantOutcome, report.Outcome())
 			require.Equal(t, tt.wantGate, report.HookGate(tt.unavailable))
 			require.ErrorIs(t, probeErr, tt.wantProbeDetail)
+		})
+	}
+}
+
+func TestPackagePolicyAccessGuidance(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		status      int
+		want, avoid string
+	}{
+		{"authentication required", http.StatusUnauthorized, "nullify auth login", "HTTP 403"},
+		{"permission denied", http.StatusForbidden, "verify your permissions and package firewall entitlement", "nullify auth login"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(`{"error":"private server detail","context":{"reason":"package_firewall_disabled"}}`))
+			}))
+			t.Cleanup(server.Close)
+			explainer := explainerFor(server)
+			client, err := explainer.Client(t.Context())
+			require.NoError(t, err)
+			_, settingsErr := FetchPolicySettings(t.Context(), client)
+			probeErr := NewChecker(Config{Explainer: explainer}).Probe(t.Context())
+			for _, got := range []error{settingsErr, probeErr} {
+				require.ErrorIs(t, got, ErrFirewall)
+				require.ErrorIs(t, got, ErrAccessRefused)
+				require.NotErrorIs(t, got, ErrNoPolicy)
+				require.NotContains(t, got.Error(), "private server detail")
+				require.Contains(t, PackagePolicyProblem(got), tc.want)
+				require.NotContains(t, PackagePolicyProblem(got), tc.avoid)
+			}
 		})
 	}
 }

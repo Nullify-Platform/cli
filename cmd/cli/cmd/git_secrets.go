@@ -64,12 +64,12 @@ func classifyPushBatch(ctx context.Context, endpoint, token string, batch pushBa
 		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()
 		}
-		return nil, errors.New("cannot establish push triage session")
+		return nil, gitfirewall.ErrTriageSession
 	}
 	defer func() { _ = connection.CloseNow() }()
 	connection.SetReadLimit(24576)
 	if err := connection.Write(ctx, websocket.MessageText, payload); err != nil {
-		return nil, errors.New("cannot submit push triage")
+		return nil, gitfirewall.ErrTriageSend
 	}
 	for i := 0; i < 4; i++ {
 		kind, raw, err := connection.Read(ctx)
@@ -88,5 +88,5 @@ func classifyPushBatch(ctx context.Context, endpoint, token string, batch pushBa
 		}
 		return reply.Results, nil
 	}
-	return nil, errors.New("push triage response unavailable")
+	return nil, gitfirewall.ErrTriageReply
 }

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nullify-platform/cli/internal/gitfirewall"
 	"github.com/nullify-platform/cli/internal/localfirewall"
 	"github.com/nullify-platform/cli/internal/pkgpolicy"
 	"github.com/spf13/cobra"
@@ -397,4 +398,70 @@ func TestFirewallLauncherStartup(t *testing.T) {
 			require.NoError(t, err, string(out))
 		}
 	}
+}
+
+func TestFirewallStatusDisabled(t *testing.T) {
+	st := firewallStatusOutput{
+		GitPolicy:     &firewallGitStatus{},
+		PackagePolicy: &firewallPackageStatus{},
+	}
+	st.GitPolicy.setProblem(gitfirewall.ErrPlanDisabled)
+	st.PackagePolicy.setProblem(fmt.Errorf("settings: %w", pkgpolicy.ErrNoPolicy))
+	var out bytes.Buffer
+	require.NoError(t, writeFirewallStatus(&out, st, false))
+	require.Contains(t, out.String(), "Git firewall is disabled")
+	require.Contains(t, out.String(), "Package firewall is disabled")
+	require.NotContains(t, out.String(), "unavailable")
+	out.Reset()
+	require.NoError(t, writeFirewallStatus(&out, st, true))
+	var decoded firewallStatusOutput
+	require.NoError(t, json.Unmarshal(out.Bytes(), &decoded))
+	require.True(t, decoded.GitPolicy.Disabled)
+	require.True(t, decoded.PackagePolicy.Disabled)
+	require.False(t, decoded.GitPolicy.Available)
+	require.False(t, decoded.PackagePolicy.Available)
+
+	st.GitPolicy.setProblem(gitfirewall.ErrUnavailable)
+	require.False(t, st.GitPolicy.Disabled)
+	for _, err := range []error{pkgpolicy.ErrAccessRefused, pkgpolicy.ErrNoFirewall, errors.New("offline")} {
+		st.PackagePolicy.setProblem(err)
+		require.False(t, st.PackagePolicy.Disabled)
+		out.Reset()
+		require.NoError(t, writeFirewallStatus(&out, st, false))
+		require.Contains(t, out.String(), "Git Policy:      unavailable")
+		require.Contains(t, out.String(), "Package Policy:  unavailable")
+	}
+}
+
+func TestFirewallStatusPartialRouting(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	native := filepath.Join(home, "native")
+	require.NoError(t, os.Mkdir(native, 0o700))
+	for _, tool := range []string{"git", "npm"} {
+		require.NoError(t, os.WriteFile(filepath.Join(native, tool), []byte("#!/bin/sh\necho \"$HOME/hooks\"\n"), 0o700))
+	}
+	self, err := os.Executable()
+	require.NoError(t, err)
+	f := userFirewall{bin: localfirewall.BinDir(home), profile: filepath.Join(home, ".zshrc"), self: self}
+	require.NoError(t, localfirewall.Install(f.bin, self, []string{"git", "npm"}))
+	require.NoError(t, os.Rename(filepath.Join(f.bin, "git"), filepath.Join(f.bin, "git.disabled")))
+	t.Setenv("PATH", f.bin+":"+native)
+	st := collectFirewallStatus(t.Context(), f)
+	require.Equal(t, []string{"npm"}, st.ShimmedTools)
+	require.Contains(t, st.MissingShims, "git")
+	st.GitPolicy = &firewallGitStatus{Available: true, Revision: 3}
+	var out bytes.Buffer
+	require.NoError(t, writeFirewallStatus(&out, st, false))
+	require.Contains(t, out.String(), "Git commits and pushes may go unchecked")
+	require.Contains(t, out.String(), "Git Policy:      rev 3")
+
+	st.GitHooks["pre-push"] = "installed"
+	out.Reset()
+	require.NoError(t, writeFirewallStatus(&out, st, false))
+	require.NotContains(t, out.String(), "may go unchecked")
+	st.GitHooks = nil
+	out.Reset()
+	require.NoError(t, writeFirewallStatus(&out, st, false))
+	require.NotContains(t, out.String(), "may go unchecked")
 }

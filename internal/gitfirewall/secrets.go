@@ -26,6 +26,7 @@ import (
 
 const detectorRevision = "nullify-credentials-v1"
 const maxCandidates = 128
+const referenceAudit = "typescript-reference"
 const maxBatch = 24
 
 var compileCredentials = sync.OnceValues(func() (*engine.Ruleset, error) {
@@ -34,6 +35,16 @@ var compileCredentials = sync.OnceValues(func() (*engine.Ruleset, error) {
 
 var errSecretCoverage = errors.New("secret scan incomplete")
 var substitution = regexp.MustCompile(`^\$\{[A-Za-z_][A-Za-z0-9_]{0,127}\}$`)
+
+// ErrTriageSession means the classifier connection did not open.
+var ErrTriageSession = errors.New("cannot establish push triage session")
+
+// ErrTriageSend means the client could not send a complete request.
+var ErrTriageSend = errors.New("cannot submit push triage")
+
+// ErrTriageReply means the classifier did not return a matching response.
+var ErrTriageReply = errors.New("push triage response unavailable")
+
 var errClassification = errors.New("secret classification unavailable")
 
 // publishedExamples are the credentials that AWS prints in its own documentation. They open nothing.
@@ -107,7 +118,7 @@ func knownSecrets(ctx context.Context, ruleset *engine.Ruleset, change Change, n
 	}
 	known := make(map[string]bool, len(matches))
 	for _, match := range matches {
-		if !knownPublic(change.Path, change.Before, match) {
+		if !match.TypeScriptReference && !knownPublic(change.Path, change.Before, match) {
 			known[match.Secret] = true
 		}
 	}
@@ -188,7 +199,7 @@ func SecretCheck(scope string, classify Classifier) Check {
 		var key []byte
 		var candidates []Evidence
 		occurrences := make(map[string][]Finding)
-		var confirmed, reported []Finding
+		var confirmed, reported, references []Finding
 		for i, change := range changes {
 			if err := ctx.Err(); err != nil {
 				return append(confirmed, reported...), errSecretCoverage
@@ -202,6 +213,12 @@ func SecretCheck(scope string, classify Classifier) Check {
 			}
 			before := knownSecrets(ctx, ruleset, change, len(matches) > 0)
 			for _, match := range matches {
+				if match.TypeScriptReference {
+					if len(references) < maxCandidates {
+						references = append(references, Finding{Rule: referenceAudit, Message: fmt.Sprintf("likely TypeScript reference in commit %.12s, %s, line %d", change.Commit, change.Path, match.StartLine)})
+					}
+					continue
+				}
 				if before[match.Secret] || knownPublic(change.Path, change.After, match) {
 					continue
 				}
@@ -243,6 +260,7 @@ func SecretCheck(scope string, classify Classifier) Check {
 				}
 			}
 		}
+		reported = append(reported, references...)
 		if len(confirmed) > 0 {
 			return confirmed, nil
 		}
@@ -270,7 +288,7 @@ func SecretCheck(scope string, classify Classifier) Check {
 				findings = append(findings, occurrences[ev.ID]...)
 			}
 			if !valid {
-				findings = append(findings, Finding{Rule: "incomplete", Message: "Secret triage is unavailable. Review the reported credentials and retry."})
+				findings = append(findings, Finding{Rule: "incomplete", Message: triageFailureMessage(work, err)})
 				break
 			}
 		}
@@ -290,6 +308,23 @@ func validResults(batch []Evidence, results map[string]string) bool {
 		}
 	}
 	return true
+}
+
+func triageFailureMessage(ctx context.Context, err error) string {
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded), errors.Is(err, context.DeadlineExceeded):
+		return "Secret triage timed out. Retry the check."
+	case errors.Is(err, errClassification):
+		return "Secret triage requires workspace and repository context. Check the selected organization and repository."
+	case errors.Is(err, ErrTriageSession):
+		return "Secret triage could not connect. Check your connection and Nullify sign-in."
+	case errors.Is(err, ErrTriageSend):
+		return "The secret triage request could not be sent. Retry the check."
+	case errors.Is(err, ErrTriageReply), err == nil:
+		return "Secret triage did not return a complete matching response. Retry the check."
+	default:
+		return "Secret triage is unavailable. Review the reported credentials and retry."
+	}
 }
 
 // CheckLocalSecrets reports the secrets that the updates add. It uses the rules on this computer and no policy.
