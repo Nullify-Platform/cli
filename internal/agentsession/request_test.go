@@ -147,3 +147,43 @@ func TestRespondAnswersOnlyTheRequestThatWasRead(t *testing.T) {
 		})
 	}
 }
+
+func TestWriteRequestCommandContext(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		call string
+		want []string
+	}{
+		{name: "Codex", call: `{"command":"go test ./...","cwd":"/src","reason":"check\nresults","extra":"keep me"}`, want: []string{"Command:  go test ./...\n", "Run in:   /src\n", `Reason:   check\x0aresults`, `"extra": "keep me"`}},
+		{name: "Claude", call: `{"tool_name":"Bash","tool_input":{"command":"ls\u001b[2K","cwd":"/src\nTitle: spoofed"},"tool_use_id":"id42"}`, want: []string{`Command:  ls\x1b[2K`, `Run in:   /src\x0aTitle: spoofed`, `"tool_use_id": "id42"`}},
+		{name: "Bash input", call: `{"toolName":"Bash","input":{"command":"pwd"}}`, want: []string{"Command:  pwd\n"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			require.NoError(t, WriteRequest(&out, permission(tt.call, "Allow?")))
+			for _, want := range tt.want {
+				require.Contains(t, out.String(), want)
+			}
+			require.NotContains(t, out.String(), "\x1b")
+			require.NotContains(t, out.String(), "\nTitle: spoofed")
+			require.Less(t, strings.Index(out.String(), "Command:"), strings.Index(out.String(), "Full tool call:"))
+		})
+	}
+}
+
+func TestWriteRequestDecisionScope(t *testing.T) {
+	request := permission("", "Allow?")
+	request.AnswerSpec.Options = append(request.AnswerSpec.Options,
+		models.ActionitemanswerOption{ID: "reject_always", Label: "No, and stop the turn", Kind: optional("reject_once")},
+		models.ActionitemanswerOption{ID: "allow_always", Label: "Custom choice", Kind: optional("choice")},
+	)
+	var out bytes.Buffer
+	require.NoError(t, WriteRequest(&out, request))
+	for _, want := range []string{
+		"[Allow once] Label of a", "[Allow now and for future matches] Label of b",
+		"[Deny once] Label of c", "[Deny now and for future matches] Label of d",
+		"[Deny once] No, and stop the turn", "allow_always   Custom choice",
+	} {
+		require.Contains(t, out.String(), want)
+	}
+}

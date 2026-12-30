@@ -13,20 +13,30 @@ type Pool struct {
 	last   map[string]string
 }
 
-// Acquire selects a least-used profile, rotating ties in configuration order.
-// Release the reservation after a failed start or when the session ends.
-func (p *Pool) Acquire(agent string, names []string) (Home, func(), error) {
+// ValidatePoolNames checks a configured pool without opening provider files.
+func ValidatePoolNames(agent string, names []string) error {
 	if agent != "claude-code" && agent != "codex" || len(names) == 0 {
-		return Home{}, nil, errors.New("invalid subscription pool")
+		return errors.New("invalid subscription pool")
 	}
 
 	seen := make(map[string]bool, len(names))
-	homes := make([]Home, 0, len(names))
 	for _, name := range names {
 		if name == "default" || !validName.MatchString(name) || seen[name] {
-			return Home{}, nil, fmt.Errorf("invalid or duplicate %s subscription profile", agent)
+			return fmt.Errorf("invalid or duplicate %s subscription profile", agent)
 		}
 		seen[name] = true
+	}
+	return nil
+}
+
+// Acquire selects a least-used profile, rotating ties in configuration order.
+// Release the reservation after a failed start or when the session ends.
+func (p *Pool) Acquire(agent string, names []string) (Home, func(), error) {
+	if err := ValidatePoolNames(agent, names); err != nil {
+		return Home{}, nil, err
+	}
+	homes := make([]Home, 0, len(names))
+	for _, name := range names {
 		home, err := resolve(agent, name)
 		if err != nil {
 			return Home{}, nil, err

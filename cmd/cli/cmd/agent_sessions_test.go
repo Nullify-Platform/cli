@@ -141,6 +141,8 @@ func TestAgentSessionCommands(t *testing.T) {
 		{name: "delete", args: []string{"delete", "s1", "--yes"}, routes: map[string]string{"DELETE " + one: `{}`}, wantBody: map[string]string{"DELETE " + one: ""}},
 		{name: "attach needs a terminal", args: []string{"attach", "s1"}, wantExit: ExitUsageError, wantErr: "needs a terminal"},
 		{name: "diff", args: []string{"diff", "s1"}, routes: map[string]string{"GET " + one + "/diff": `{"patch":"+a\u001b[2K"}`}, wantOut: []string{"+a\x1b[2K\n"}},
+		{name: "diff without a report", args: []string{"diff", "s1"}, routes: map[string]string{"GET " + one + "/diff": `{"patch":""}`}, wantNote: []string{"No diff was reported. For linked sessions, check the working folder on the linked machine.\n"}},
+		{name: "diff with a summary", args: []string{"diff", "s1"}, routes: map[string]string{"GET " + one + "/diff": `{"patch":"","summary":"2 files changed"}`}, wantNote: []string{"2 files changed\n"}},
 		{name: "diff as a table is the patch", args: []string{"diff", "s1", "-o", "table"}, routes: map[string]string{"GET " + one + "/diff": `{"patch":"+a"}`}, wantOut: []string{"+a\n"}},
 		{name: "publish opens a draft with the title of the session", args: []string{"publish", "s1"}, routes: map[string]string{"GET " + one: cloudDetail, "POST " + one + "/publish-pr": `{"prNumber":7,"prUrl":"https://github.com/acme/api/pull/7"}`},
 			wantOut: []string{`"prNumber": 7`}, wantBody: map[string]string{"POST " + one + "/publish-pr": `"draft":true,"title":"Fix login"`}},
