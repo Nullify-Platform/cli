@@ -552,6 +552,7 @@ type PkgverdictPolicy struct {
 	CooldownExempt []string `json:"cooldownExempt,omitzero"`
 	Ecosystems map[string]PkgverdictEcosystemPolicy `json:"ecosystems,omitzero"`
 	EnforcementTier string `json:"enforcementTier"`
+	LicenseChecks *bool `json:"licenseChecks,omitempty"`
 	ManagedTools *PkgverdictManagedToolPolicy `json:"managedTools,omitempty"`
 	NameRiskWindowDays int `json:"nameRiskWindowDays"`
 	OverrideNotifySecurity *bool `json:"overrideNotifySecurity,omitempty"`
