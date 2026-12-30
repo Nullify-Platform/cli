@@ -240,6 +240,10 @@ func (l *ChromeLauncher) Attach(ctx context.Context, ports []int, page func() st
 type SessionBrowser interface {
 	Port(context.Context) (int, error)
 	Page() string
+	// AgentPage returns the tab of the agent, and gives the agent another one
+	// when its tab closed.
+	AgentPage(context.Context) (string, error)
+	// SelectPage gives the agent another tab. It refuses the tab of a person.
 	SelectPage(context.Context, string) error
 	// OpenPersonTab returns the DevTools port and the page of a tab of a
 	// person, which it opens when it is not open.
@@ -303,7 +307,10 @@ type screencast struct {
 	now         func() time.Time
 	interactive bool
 	// pinned means that the cast stays on its page.
-	pinned  bool
+	pinned bool
+	// owner is the person who opened the page of a pinned cast, or "". Only that
+	// person sends it input.
+	owner   string
 	cleanup func()
 	frames  chan cdp.Message
 	// inputs holds the viewer input until the page takes it: a page that
@@ -387,20 +394,25 @@ func (sc *screencast) detach() {
 	sc.conn.Close()
 }
 
-// showWanted casts the page want, or the first page when there is none.
+// showWanted casts the page want. When there is none, it casts the tab of the
+// agent, or the first page of a browser that Nullify did not start.
 func (sc *screencast) showWanted(ctx context.Context, want string) error {
 	pages, err := sc.conn.Pages(ctx)
 	if err != nil {
 		return err
 	}
-	if len(pages) == 0 {
+	switch {
+	case hasPage(pages, want):
+	case sc.browser != nil:
+		if want, err = sc.browser.AgentPage(ctx); err != nil {
+			return err
+		}
+	case len(pages) == 0:
 		return ErrNoSessionBrowser
+	default:
+		want = pages[0].ID
 	}
-	chosen := pages[0].ID
-	if slices.ContainsFunc(pages, func(p cdp.Page) bool { return p.ID == want }) {
-		chosen = want
-	}
-	return sc.show(ctx, chosen)
+	return sc.show(ctx, want)
 }
 
 // follow casts another page when the one to show changes.
@@ -627,6 +639,8 @@ var errBrowserBusy = errors.New("the page does not take input")
 type browserInput struct {
 	method string
 	params any
+	// userID is the person who sent the command.
+	userID string
 }
 
 // queue passes input on without waiting for the page. It returns the error of
@@ -745,11 +759,20 @@ func sanitizeNavigateParams(raw json.RawMessage) (json.RawMessage, error) {
 	return json.RawMessage(sanitized), nil
 }
 
+// errViewOnly means that a stream takes no input.
+var errViewOnly = errors.New("this browser stream is view only")
+
+// errOthersTab means that a tab takes no command from this person.
+var errOthersTab = errors.New("the tab belongs to another person")
+
 // Input sends one mouse, key, text or touch command from an authorized
 // viewer.
-func (sc *screencast) Input(_ agentwire.Actor, p []byte) error {
+func (sc *screencast) Input(actor agentwire.Actor, p []byte) error {
+	if sc.owner != "" && sc.owner != actor.UserID {
+		return errOthersTab
+	}
 	if !sc.interactive {
-		return errors.New("this browser stream is view only")
+		return errViewOnly
 	}
 	var in struct {
 		Method string          `json:"method"`
@@ -792,11 +815,14 @@ func (sc *screencast) Input(_ agentwire.Actor, p []byte) error {
 	} else if len(in.Params) > 0 {
 		params = in.Params
 	}
-	return sc.queue(browserInput{method: in.Method, params: params})
+	return sc.queue(browserInput{method: in.Method, params: params, userID: actor.UserID})
 }
 
 // Resize sets the page viewport in CSS pixels.
 func (sc *screencast) Resize(width, height int) error {
+	if !sc.interactive {
+		return errViewOnly
+	}
 	return sc.queue(browserInput{method: "Emulation.setDeviceMetricsOverride", params: map[string]any{"width": width, "height": height, "deviceScaleFactor": 1, "mobile": false}})
 }
 

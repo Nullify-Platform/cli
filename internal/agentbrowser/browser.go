@@ -147,7 +147,24 @@ func (b *Browser) Page() string {
 	return page
 }
 
-// SelectPage makes the tab chosen by a viewer current for the agent.
+// AgentPage returns the tab that the agent uses. It gives the agent another
+// tab when that one closed.
+func (b *Browser) AgentPage(ctx context.Context) (string, error) {
+	b.use.Lock()
+	defer b.use.Unlock()
+	run, err := b.ensure(ctx)
+	if err != nil {
+		return "", err
+	}
+	if err := run.keepTab(ctx); err != nil {
+		return "", err
+	}
+	page, _ := run.current()
+	return page, nil
+}
+
+// SelectPage makes the tab chosen by a viewer current for the agent. It refuses
+// the tab of a person.
 func (b *Browser) SelectPage(ctx context.Context, page string) error {
 	b.use.Lock()
 	defer b.use.Unlock()
@@ -157,6 +174,13 @@ func (b *Browser) SelectPage(ctx context.Context, page string) error {
 	}
 	if current, _ := run.current(); current == page {
 		return nil
+	}
+	_, people, err := run.pages(ctx)
+	if err != nil {
+		return err
+	}
+	if _, taken := people[page]; taken {
+		return ErrPersonTab
 	}
 	return run.show(ctx, page)
 }
@@ -358,10 +382,22 @@ func (r *instance) show(ctx context.Context, page string) error {
 	return nil
 }
 
+// agentPages returns the open tabs that no person opened.
+func (r *instance) agentPages(ctx context.Context) ([]cdp.Page, error) {
+	pages, people, err := r.pages(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(pages, func(p cdp.Page) bool {
+		_, taken := people[p.ID]
+		return taken
+	}), nil
+}
+
 // keepTab moves to another tab when the current one closed, and opens one
-// when none is left.
+// when only the tabs of people are left.
 func (r *instance) keepTab(ctx context.Context) error {
-	pages, err := r.conn.Pages(ctx)
+	pages, err := r.agentPages(ctx)
 	if err != nil {
 		return err
 	}
@@ -370,11 +406,8 @@ func (r *instance) keepTab(ctx context.Context) error {
 		return nil
 	}
 	r.note("The tab that you used closed, so another one is current now.")
-	people := r.adopt(pages)
-	for _, p := range pages {
-		if _, taken := people[p.ID]; !taken {
-			return r.show(ctx, p.ID)
-		}
+	if len(pages) > 0 {
+		return r.show(ctx, pages[0].ID)
 	}
 	var opened struct {
 		TargetID string `json:"targetId"`

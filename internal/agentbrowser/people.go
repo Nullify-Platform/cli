@@ -2,6 +2,8 @@ package agentbrowser
 
 import (
 	"context"
+	"errors"
+	"maps"
 	"slices"
 	"strconv"
 
@@ -11,6 +13,9 @@ import (
 
 // PersonTab names a tab of a person: tab N of UserID.
 type PersonTab struct{ UserID, N string }
+
+// ErrPersonTab means that the agent cannot use the tab of a person.
+var ErrPersonTab = errors.New("the tab belongs to a person")
 
 // Tab is an open tab. Person is empty for a tab that no person opened.
 type Tab struct {
@@ -25,11 +30,10 @@ func (b *Browser) Tabs(ctx context.Context) (tabs []Tab, agent string, running b
 	if run == nil {
 		return nil, "", false, nil
 	}
-	pages, err := run.conn.Pages(ctx)
+	pages, people, err := run.pages(ctx)
 	if err != nil {
 		return nil, "", false, err
 	}
-	people := run.adopt(pages)
 	for _, p := range pages {
 		tabs = append(tabs, Tab{Page: p, Person: people[p.ID]})
 	}
@@ -83,7 +87,9 @@ func (b *Browser) ClosePersonTab(ctx context.Context, tab PersonTab) error {
 			page = id
 		}
 	}
-	delete(run.people, page)
+	if page != "" {
+		run.people[page] = PersonTab{UserID: tab.UserID}
+	}
 	run.mu.Unlock()
 	if page == "" {
 		return nil
@@ -107,30 +113,36 @@ func (b *Browser) running() *instance {
 	}
 }
 
-// adopt returns the owner of each tab of a person. It forgets the tabs that
-// closed, and gives a tab that the page of a person opened, such as a sign-in
-// window, the next free number of that person.
+// pages returns the open tabs and the owner of each tab of a person. It waits
+// for a tab that opens now, because that one has no owner yet.
+func (r *instance) pages(ctx context.Context) ([]cdp.Page, map[string]PersonTab, error) {
+	r.opening.Lock()
+	defer r.opening.Unlock()
+	pages, err := r.conn.Pages(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pages, r.adopt(pages), nil
+}
+
+// adopt returns the owner of each tab of a person. It gives a tab that the page
+// of a person opened, such as a sign-in window, the next free number of that
+// person, or no number when none is free. It forgets the tabs that closed.
 func (r *instance) adopt(pages []cdp.Page) map[string]PersonTab {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for id := range r.people {
-		if !slices.ContainsFunc(pages, func(p cdp.Page) bool { return p.ID == id }) {
-			delete(r.people, id)
-		}
-	}
-	out := map[string]PersonTab{}
-	for _, p := range pages {
-		opener, fromPerson := r.people[p.OpenerID]
-		if _, known := r.people[p.ID]; fromPerson && !known && p.ID != r.page {
-			if n := r.freeNumber(opener.UserID); n != "" {
-				r.people[p.ID] = PersonTab{UserID: opener.UserID, N: n}
+	for range pages {
+		for _, p := range pages {
+			opener, fromPerson := r.people[p.OpenerID]
+			if _, known := r.people[p.ID]; fromPerson && !known && p.ID != r.page {
+				r.people[p.ID] = PersonTab{UserID: opener.UserID, N: r.freeNumber(opener.UserID)}
 			}
 		}
-		if owner, ok := r.people[p.ID]; ok {
-			out[p.ID] = owner
-		}
 	}
-	return out
+	maps.DeleteFunc(r.people, func(id string, _ PersonTab) bool {
+		return !slices.ContainsFunc(pages, func(p cdp.Page) bool { return p.ID == id })
+	})
+	return maps.Clone(r.people)
 }
 
 func (r *instance) freeNumber(userID string) string {

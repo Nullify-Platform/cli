@@ -52,7 +52,7 @@ func openPersonTab(ctx context.Context, b SessionBrowser, tab agentbrowser.Perso
 	if err != nil {
 		return nil, err
 	}
-	sc, err := attachPage(ctx, port, page, true, emit, ended, gone)
+	sc, err := attachPage(ctx, port, page, tab.UserID, true, emit, ended, gone)
 	if err != nil {
 		return nil, err
 	}
@@ -73,11 +73,12 @@ func (t *personTab) End() {
 	})
 }
 
-// attachPage casts one page and stays on it. closed is called when the page
-// closes, and gone when the browser ends.
-func attachPage(ctx context.Context, port int, page string, interactive bool, emit func([]byte), closed, gone func()) (*screencast, error) {
+// attachPage casts one page and stays on it. owner is the person who opened the
+// page, or "". closed is called when the page closes, and gone when the browser
+// ends.
+func attachPage(ctx context.Context, port int, page, owner string, interactive bool, emit func([]byte), closed, gone func()) (*screencast, error) {
 	sc := newScreencast(interactive, emit, time.Now)
-	sc.pinned = true
+	sc.pinned, sc.owner = true, owner
 	conn, err := cdp.Dial(ctx, port, sc.event)
 	if err != nil {
 		return nil, err

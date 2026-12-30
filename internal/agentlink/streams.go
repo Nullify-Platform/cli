@@ -408,7 +408,13 @@ func (m *streamMux) source(ctx context.Context, st *stream, o agentwire.StreamOp
 			if err != nil {
 				return nil, err
 			}
-			return attachPage(ctx, port, o.Target, o.Interactive, emit, st.drain, st.sourceGone)
+			tabs, _, _, err := browser.Tabs(ctx)
+			if err != nil {
+				return nil, err
+			}
+			owner := tabOwners(tabs)[o.Target]
+			interactive := o.Interactive && (owner == "" || owner == o.Actor.UserID)
+			return attachPage(ctx, port, o.Target, owner, interactive, emit, st.drain, st.sourceGone)
 		}
 		if browser != nil {
 			return attachSessionBrowser(ctx, browser, o.Interactive, emit, st.sourceGone)

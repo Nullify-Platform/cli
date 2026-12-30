@@ -230,7 +230,7 @@ func TestPersonTabsLeaveTheAgentAlone(t *testing.T) {
 	}, func() { close(ended) }, func() {}, t.Logf)
 	require.NoError(t, err)
 	defer src.Close()
-	require.NoError(t, src.Input(agentwire.Actor{}, mustRaw(map[string]any{"method": "Page.navigate", "params": map[string]string{"url": svc.URL}})))
+	require.NoError(t, src.Input(agentwire.Actor{UserID: "me"}, mustRaw(map[string]any{"method": "Page.navigate", "params": map[string]string{"url": svc.URL}})))
 
 	require.Eventually(t, func() bool {
 		tabs, now, running, err := browser.Tabs(ctx)
@@ -245,4 +245,115 @@ func TestPersonTabsLeaveTheAgentAlone(t *testing.T) {
 		tabs, _, _, err := browser.Tabs(ctx)
 		return err == nil && len(tabs) == 1 && tabs[0].ID == agent
 	}, 5*time.Second, 100*time.Millisecond)
+}
+
+// openPersonal returns a browser with a tab of "owner" beside the tab of the
+// agent.
+func openPersonal(t *testing.T) (ctx context.Context, browser *agentbrowser.Browser, agent, personal string) {
+	t.Helper()
+	path := os.Getenv("NULLIFY_CHROME")
+	if path == "" {
+		t.Skip("set NULLIFY_CHROME to run the browser integration test")
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 40*time.Second)
+	t.Cleanup(stop)
+	browser = agentbrowser.New(agentbrowser.Options{Path: path, Held: func() bool { return false }, Logf: func(msg string) { t.Log(msg) }})
+	t.Cleanup(browser.Close)
+	_, personal, err := browser.OpenPersonTab(ctx, agentbrowser.PersonTab{UserID: "owner", N: "1"})
+	require.ErrorIs(t, err, nil)
+	return ctx, browser, browser.Page(), personal
+}
+
+func TestOnlyThePersonOfATabDrivesIt(t *testing.T) {
+	tests := []struct {
+		name, by, wantURL string
+		wantErr, wantSize error
+	}{
+		{name: "the person who opened it", by: "owner", wantURL: "http://127.0.0.1:9/next"},
+		{name: "another driver", by: "other", wantURL: "about:blank", wantErr: errOthersTab, wantSize: errViewOnly},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, browser, _, personal := openPersonal(t)
+			mux := &streamMux{l: New(Options{Creds: Guest{SessionID: "remote-1"}, CDP: &ChromeLauncher{}, Local: localWithBrowser{fakeLocal: newFakeLocal(nil, nil), browser: browser}})}
+			src, err := mux.source(ctx, &stream{local: "work-1", chunks: make(chan chunk, 1024), drained: make(chan struct{})}, agentwire.StreamOpen{Open: agentwire.Open{Kind: agentwire.StreamCDP, Target: personal}, Interactive: true, Actor: agentwire.Actor{UserID: tt.by}})
+			require.ErrorIs(t, err, nil)
+			defer src.Close()
+
+			require.ErrorIs(t, src.Input(agentwire.Actor{UserID: tt.by}, []byte(`{"method":"Page.navigate","params":{"url":"http://127.0.0.1:9/next"}}`)), tt.wantErr)
+			require.ErrorIs(t, src.Resize(800, 600), tt.wantSize)
+
+			require.Eventually(t, func() bool {
+				tabs, _, _, err := browser.Tabs(ctx)
+				return err == nil && slices.ContainsFunc(tabs, func(tab agentbrowser.Tab) bool { return tab.ID == personal && tab.URL == tt.wantURL })
+			}, 10*time.Second, 50*time.Millisecond)
+		})
+	}
+}
+
+func TestTheAgentNeverGetsThePersonalTab(t *testing.T) {
+	const agentTab, personalTab = "agent", "personal"
+	tests := []struct {
+		name, method, tab, by string
+		wantErr               error
+		wantMoved             bool
+	}{
+		{name: "another driver activates it", method: "Target.activateTarget", tab: personalTab, by: "other", wantErr: errOthersTab},
+		{name: "its person activates it", method: "Target.activateTarget", tab: personalTab, by: "owner", wantErr: agentbrowser.ErrPersonTab},
+		{name: "another driver closes it", method: "Target.closeTarget", tab: personalTab, by: "other", wantErr: errOthersTab},
+		{name: "the tab of the agent closes", method: "Target.closeTarget", tab: agentTab, by: "other", wantMoved: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, browser, agent, personal := openPersonal(t)
+			src, err := attachSessionBrowser(ctx, browser, true, func([]byte) {}, func() {})
+			require.ErrorIs(t, err, nil)
+			defer src.Close()
+
+			err = src.(*screencast).applyInput(ctx, browserInput{method: tt.method, params: map[string]string{agentTab: agent, personalTab: personal}[tt.tab], userID: tt.by})
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.NotEqual(t, personal, browser.Page())
+			require.Equal(t, tt.wantMoved, browser.Page() != agent)
+			tabs, _, _, err := browser.Tabs(ctx)
+			require.ErrorIs(t, err, nil)
+			require.True(t, slices.ContainsFunc(tabs, func(tab agentbrowser.Tab) bool { return tab.ID == personal && tab.Person.UserID == "owner" }))
+		})
+	}
+}
+
+func TestTheAgentGetsANewTabWhenItsOwnCloses(t *testing.T) {
+	ctx, browser, agent, personal := openPersonal(t)
+	src, err := openPersonTab(ctx, browser, agentbrowser.PersonTab{UserID: "owner", N: "1"}, func([]byte) {}, func() {}, func() {}, t.Logf)
+	require.ErrorIs(t, err, nil)
+	defer src.Close()
+	sc := src.(*personTab).screencast
+	popup := `window.open("about:blank#popup", "_blank", "noopener")`
+	require.ErrorIs(t, sc.conn.Call(ctx, sc.current(), "Runtime.evaluate", map[string]any{"expression": popup, "userGesture": true}, nil), nil)
+	require.Eventually(t, func() bool {
+		tabs, _, _, err := browser.Tabs(ctx)
+		return err == nil && len(tabs) == 3
+	}, 10*time.Second, 50*time.Millisecond)
+	require.ErrorIs(t, sc.conn.Call(ctx, "", "Target.closeTarget", map[string]string{"targetId": agent}, nil), nil)
+	require.Eventually(t, func() bool {
+		tabs, _, _, err := browser.Tabs(ctx)
+		return err == nil && len(tabs) == 2
+	}, 10*time.Second, 50*time.Millisecond)
+
+	shown, err := browser.Call(ctx, "browser_snapshot", json.RawMessage(`{}`))
+
+	require.ErrorIs(t, err, nil)
+	require.Contains(t, shown.Text, "Tab 1 (current)")
+	require.NotContains(t, shown.Text, "Tab 2")
+	tabs, now, _, err := browser.Tabs(ctx)
+	require.ErrorIs(t, err, nil)
+	owners := map[string]string{}
+	for _, tab := range tabs {
+		owners[tab.ID+" "+tab.URL] = tab.Person.UserID
+	}
+	require.Len(t, owners, 3)
+	require.Equal(t, "", owners[now+" about:blank"])
+	require.Equal(t, "owner", owners[personal+" about:blank"])
+	_, err = browser.Call(ctx, "browser_select_tab", json.RawMessage(`{"tab":2}`))
+	require.ErrorIs(t, err, agentbrowser.ErrInput)
 }

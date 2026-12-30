@@ -98,7 +98,7 @@ func (r *instance) snapshot(ctx context.Context) (Result, error) {
 	if err := r.keepTab(ctx); err != nil {
 		return Result{}, err
 	}
-	pages, err := r.conn.Pages(ctx)
+	pages, err := r.agentPages(ctx)
 	if err != nil {
 		return Result{}, err
 	}
