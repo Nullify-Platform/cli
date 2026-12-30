@@ -34,7 +34,12 @@ func TestPackageCommands(t *testing.T) {
 		}
 		q := r.URL.Query()
 		action, rule := "allow", ""
-		if q.Get("name") == canary || q.Get("name") == "example.com/"+canary {
+		switch strings.TrimPrefix(q.Get("name"), "example.com/") {
+		case "fixture-malware":
+			action, rule = "block", "malware"
+		case "fixture-denied":
+			action, rule = "block", "tenant_deny"
+		case canary:
 			action, rule = "block", "canary"
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -88,7 +93,30 @@ func TestPackageCommands(t *testing.T) {
 			}
 		}
 	}
-	code, out := run("", "run", "--", "npm", "ci")
+	lock := "packages:\n  'fixture-malware@1.0.0': {}\n"
+	for _, tc := range []struct {
+		kind, tool string
+		input      map[string]string
+		code       int
+	}{
+		{"claude-code", "Write", map[string]string{"file_path": "pnpm-lock.yaml", "content": lock}, agenthook.BlockExit},
+		{"codex", "apply_patch", map[string]string{"command": "*** Begin Patch\n*** Add File: pnpm-lock.yaml\n+packages:\n+  'fixture-malware@1.0.0': {}\n*** End Patch\n"}, 0},
+	} {
+		payload, err := json.Marshal(map[string]any{"tool_name": tc.tool, "cwd": dir, "tool_input": tc.input})
+		require.NoError(t, err)
+		code, out := run(string(payload), "check", "--hook", tc.kind)
+		require.Equal(t, tc.code, code, out)
+		require.Contains(t, out, "rule malware")
+		if tc.kind == "codex" {
+			require.Contains(t, out, `"permissionDecision":"deny"`)
+		}
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "pnpm-lock.yaml"), []byte(lock), 0600))
+	code, out := run("", "check", "--manifest", "pnpm-lock.yaml")
+	require.Equal(t, 1, code, out)
+	require.Contains(t, out, "rule malware")
+
+	code, out = run("", "run", "--", "npm", "ci")
 	require.Equal(t, 1, code, out)
 	require.NotContains(t, out, "delegated")
 	require.Contains(t, out, "canary")
@@ -96,29 +124,67 @@ func TestPackageCommands(t *testing.T) {
 	require.Equal(t, 37, code, out)
 	require.Contains(t, out, "delegated install ok@1.0.0")
 
-	for _, args := range [][]string{
-		{"go", "mod", "download", "example.com/ok@v1.0.0"},
-		{"cargo", "install", "ok", "--version", "1.0.0"},
-		{"gem", "install", "ok", "-v", "1.0.0"},
-		{"bundle", "add", "ok", "--version", "1.0.0"},
-	} {
-		require.NoError(t, os.Link(filepath.Join(dir, "npm"), filepath.Join(dir, args[0])))
-		versionFlag := "--version"
-		if args[0] == "go" {
-			versionFlag = "version"
-		}
-		code, out = run("", "run", "--", args[0], versionFlag)
-		require.Equal(t, 37, code, out)
-		code, out = run("", append([]string{"run", "--"}, args...)...)
-		require.Equal(t, 37, code, out)
-		require.Contains(t, out, "delegated "+strings.Join(args[1:], " "))
-		for i, arg := range args {
-			args[i] = strings.Replace(arg, "ok", canary, 1)
-		}
-		code, out = run("", append([]string{"run", "--"}, args...)...)
-		require.Equal(t, 1, code, out)
-		require.Contains(t, out, "canary")
-		require.NotContains(t, out, "delegated")
+	installs := map[string]string{
+		"brew":       "install ok",
+		"bun":        "add ok@1.0.0",
+		"bundle":     "add ok --version 1.0.0",
+		"bundler":    "add ok --version 1.0.0",
+		"bunx":       "ok@1.0.0",
+		"cargo":      "install ok --version 1.0.0",
+		"conda":      "install ok==1.0.0",
+		"corepack":   "pnpm add ok@1.0.0",
+		"deno":       "add npm:ok@1.0.0",
+		"gem":        "install ok -v 1.0.0",
+		"go":         "mod download example.com/ok@v1.0.0",
+		"mamba":      "install ok==1.0.0",
+		"micromamba": "install ok==1.0.0",
+		"npm":        "install ok@1.0.0",
+		"npx":        "ok@1.0.0",
+		"pdm":        "add ok==1.0.0",
+		"pip":        "install ok==1.0.0",
+		"pip3":       "install ok==1.0.0",
+		"pipenv":     "install ok==1.0.0",
+		"pipx":       "install ok==1.0.0",
+		"pixi":       "add ok==1.0.0",
+		"pnpm":       "add ok@1.0.0",
+		"pnpx":       "ok@1.0.0",
+		"poetry":     "add ok==1.0.0",
+		"python":     "-m pip install ok==1.0.0",
+		"python3":    "-m pip install ok==1.0.0",
+		"ruby":       "-S gem install ok -v 1.0.0",
+		"uv":         "pip install ok==1.0.0",
+		"uvx":        "ok@1.0.0",
+		"volta":      "install ok@1.0.0",
+		"yarn":       "add ok@1.0.0",
+	}
+	require.Len(t, installs, len(packageManagers))
+	for manager := range packageManagers {
+		t.Run(manager, func(t *testing.T) {
+			require.Contains(t, installs, manager)
+			if manager != "npm" {
+				require.NoError(t, os.Link(filepath.Join(dir, "npm"), filepath.Join(dir, manager)))
+			}
+			versionFlag := "--version"
+			if manager == "go" {
+				versionFlag = "version"
+			}
+			code, out := run("", "run", "--", manager, versionFlag)
+			require.Equal(t, 37, code, out)
+
+			args := strings.Fields(installs[manager])
+			code, out = run("", append([]string{"run", "--", manager}, args...)...)
+			require.Equal(t, 37, code, out)
+			require.Contains(t, out, "delegated "+installs[manager])
+
+			for name, rule := range map[string]string{canary: "canary", "fixture-malware": "malware", "fixture-denied": "tenant_deny"} {
+				args = strings.Fields(strings.Replace(installs[manager], "ok", name, 1))
+				code, out = run("", append([]string{"run", "--", manager}, args...)...)
+				require.Equal(t, 1, code, out)
+				require.Contains(t, out, "rule "+rule)
+				require.NotContains(t, out, "delegated")
+				require.NotContains(t, out, "Request an exception")
+			}
+		})
 	}
 
 	sub := filepath.Join(dir, "sub")

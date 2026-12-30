@@ -305,3 +305,44 @@ func TestShimmedManagersIncludesBrew(t *testing.T) {
 		t.Fatalf("check brew shim: %v", err)
 	}
 }
+
+func TestCheckNativeScriptInterpreter(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix script launchers")
+	}
+	bin, self := shimPaths(t)
+	if err := Install(bin, self, []string{"pip"}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	path := shimPath(t, bin, dir)
+	interpreter := filepath.Join(dir, "missing-python")
+	native := fakeTool(t, dir, "pip")
+	for _, tc := range []struct {
+		header  string
+		missing bool
+	}{
+		{"#!" + interpreter + "\n", true},
+		{"#!  " + interpreter + " -s\n", true},
+		{"#!/bin/sh\n", false},
+		{"#!/usr/bin/env python3\n", false},
+		{"#!relative\n", false},
+		{"#!\n", false},
+		{"binary", false},
+	} {
+		if err := os.WriteFile(native, []byte(tc.header), 0700); err != nil {
+			t.Fatal(err)
+		}
+		err := Check(bin, self, "pip")
+		if tc.missing {
+			if err == nil || !strings.Contains(err.Error(), interpreter) || !strings.Contains(err.Error(), native) {
+				t.Fatalf("expected interpreter diagnostic for %q, got %v", tc.header, err)
+			}
+		} else if err != nil {
+			t.Fatalf("unexpected diagnostic for %q: %v", tc.header, err)
+		}
+		if got, err := Native(bin, self, "pip"); err != nil || got != native || os.Getenv("PATH") != path {
+			t.Fatalf("native lookup changed: %q, %v", got, err)
+		}
+	}
+}

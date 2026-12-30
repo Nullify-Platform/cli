@@ -95,7 +95,7 @@ func TestCheckCommand(t *testing.T) {
 			want: "pypi requests 2.31.0: allowed by your package policy\n", outcome: OutcomeAllowed},
 		{name: "blocked malware", command: "npm install evil-pkg@1.0.0 lodash@4.17.21", installs: true,
 			want: "npm evil-pkg 1.0.0: blocked by your package policy (rule malware: Known malware)\n" +
-				"  This rule does not take exception requests.\n" +
+				"  Malware blocks cannot be overridden. Remove this version or update the dependency that requires it.\n" +
 				"npm lodash 4.17.21: allowed by your package policy\n", outcome: OutcomeBlocked},
 		{name: "held back with an open request", command: "npm install fresh-pkg@2.0.0", installs: true,
 			want: "npm fresh-pkg 2.0.0: held back by your package policy (rule cooldown: Published 2 days ago)\n" +
@@ -171,9 +171,32 @@ func TestCheckManifestDenial(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, OutcomeBlocked, rep.Outcome())
 	require.Equal(t, "The organisation's package policy blocks this change, so it did not run.\n"+
-		"- npm evil-pkg 1.0.0: blocked by your package policy (rule malware: Known malware). This rule does not take exception requests.\n"+
-		"Do not try to install it another way. Use a version that the policy allows, or tell the user about the block and the exception request.",
+		"- npm evil-pkg 1.0.0: blocked by your package policy (rule malware: Known malware). Malware blocks cannot be overridden. Remove this version or update the dependency that requires it.\n"+
+		"Do not try to install it another way. Tell the user why the change stopped. Suggest an alternative that passes the policy check.",
 		rep.Denial())
+}
+
+func TestCheckLockfileAliasDenial(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, lock string
+	}{
+		{"Yarn Classic", "yarn.lock", "\"alias@npm:evil-pkg@^1\":\n  version \"1.0.0\"\n"},
+		{"Yarn Berry", "yarn.lock", "__metadata:\n  version: 8\n'alias@npm:evil-pkg@^1':\n  resolution: 'alias@npm:evil-pkg@1.0.0'\n"},
+		{"pnpm", "pnpm-lock.yaml", "packages:\n  'alias@npm:evil-pkg@1.0.0': {}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			fw := newFirewall(t, map[string]string{
+				"evil-pkg@1.0.0": `{"action":"block","rule":"tenant_deny","requestable":false}`,
+			}, nil, &calls)
+			checker := NewChecker(Config{Explainer: explainerFor(fw)})
+			report, ok := checker.CheckManifest(t.Context(), tc.path, nil, []byte(tc.lock))
+			require.True(t, ok)
+			require.Equal(t, OutcomeBlocked, report.Outcome())
+			require.Contains(t, report.Denial(), "npm evil-pkg 1.0.0")
+			require.Contains(t, report.Denial(), "tenant_deny")
+		})
+	}
 }
 
 func TestCheckNoPolicyCoversUncheckablePackages(t *testing.T) {
@@ -259,7 +282,8 @@ func TestPackagePolicyNotFoundResponses(t *testing.T) {
 			explainer := explainerFor(server)
 			c, err := explainer.Client(t.Context())
 			require.NoError(t, err)
-			_, settingsErr := FetchPolicySettings(t.Context(), c)
+			settings, settingsErr := FetchPolicySettings(t.Context(), c)
+			require.Equal(t, TierHardBlock, settings.EnforcementTier)
 			probeErr := NewChecker(Config{Explainer: explainer}).Probe(t.Context())
 
 			for _, got := range []error{settingsErr, probeErr} {
@@ -267,6 +291,25 @@ func TestPackagePolicyNotFoundResponses(t *testing.T) {
 				require.Equal(t, errors.Is(tt.want, ErrNoPolicy), errors.Is(got, ErrNoPolicy))
 				require.Equal(t, errors.Is(tt.want, ErrNoFirewall), errors.Is(got, ErrNoFirewall))
 			}
+		})
+	}
+}
+
+func TestPackagesSlashCooldown(t *testing.T) {
+	const deadline = "2027-01-03 15:00:00 UTC"
+	for _, reason := range []string{"Published recently.", "Cooldown ends at " + deadline + "."} {
+		t.Run(reason, func(t *testing.T) {
+			var calls atomic.Int32
+			fw := newFirewall(t, map[string]string{
+				"demo@1.0.0": `{"action":"hide","rule":"cooldown","reason":"` + reason + `","retryAfter":"2027-01-03T15:00:00Z","requestable":true}`,
+			}, nil, &calls)
+			checker := NewChecker(Config{Explainer: explainerFor(fw)})
+			got, err := checker.Slash(t.Context(), "npm:demo@1.0.0")
+			require.NoError(t, err)
+			require.Equal(t, 1, strings.Count(got, "2027-01-03"))
+			require.Contains(t, got, deadline)
+			require.NotContains(t, got, "allowed after")
+			require.Contains(t, got, "nullify packages request npm:demo@1.0.0")
 		})
 	}
 }

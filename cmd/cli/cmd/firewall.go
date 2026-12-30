@@ -407,6 +407,8 @@ func firewallCoverageChecks(ctx context.Context, f userFirewall) []routingCheck 
 	return checks
 }
 
+const packagePolicyDisabled = "Package checks are off. Ask your administrator to verify plan access and enable Developer firewall packages in Coverage & controls."
+
 func firewallPolicies(ctx context.Context) []routingCheck {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -619,6 +621,8 @@ func collectFirewallStatus(ctx context.Context, f userFirewall) firewallStatusOu
 					pkgSt.AllowLicenseOverride = settings.AllowLicenseOverride
 					pkgSt.OverrideNotify = settings.OverrideNotifySecurity
 					pkgSt.VulnBlockSeverity = settings.VulnBlockSeverity
+				} else if errors.Is(sErr, pkgpolicy.ErrNoPolicy) {
+					pkgSt.Detail = packagePolicyDisabled
 				} else if errors.Is(sErr, pkgpolicy.ErrAccessRefused) {
 					if err := newPackageChecker(pCtx, io.Discard, 0).Probe(pCtx); err != nil {
 						pkgSt.setProblem(err)

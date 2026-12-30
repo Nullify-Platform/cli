@@ -193,12 +193,12 @@ func TestFirewallDoctorReportsStaleLaunchers(t *testing.T) {
 	st := collectFirewallStatus(t.Context(), f)
 	require.Equal(t, []string{"pip"}, st.MissingShims)
 	require.Equal(t, []string{"git", "npm"}, st.ShimmedTools)
-	require.Contains(t, localFirewallSummary(), "Git + 1 package manager")
+	require.Equal(t, "Git active · Package launchers 1/2 · nullify firewall doctor", localFirewallSummary())
 
 	shadow := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(shadow, "npm"), []byte("#!/bin/sh\nexit 0\n"), 0o700))
 	t.Setenv("PATH", shadow+":"+f.bin+":"+native)
-	require.Contains(t, localFirewallSummary(), "Git shim active")
+	require.Equal(t, "Git active · Package launchers 0/2 · nullify firewall doctor", localFirewallSummary())
 	failed = nil
 	for _, check := range runFirewallCanaryChecks(t.Context(), f) {
 		if !check.OK && (check.Name == "npm" || check.Name == "pip") {

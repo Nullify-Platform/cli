@@ -739,22 +739,29 @@ func localFirewallSummary() string {
 	}
 	bin := localfirewall.BinDir(home)
 	gitOK := localfirewall.Check(bin, self, "git") == nil
-	pkgShims := 0
+	active, broken := 0, 0
 	for name := range packageManagers {
-		if localfirewall.LauncherPresent(bin, name) && localfirewall.Check(bin, self, name) == nil {
-			pkgShims++
+		if !localfirewall.LauncherPresent(bin, name) {
+			continue
+		}
+		if localfirewall.Check(bin, self, name) == nil {
+			active++
+		} else {
+			broken++
 		}
 	}
-	switch {
-	case gitOK && pkgShims > 0:
-		return fmt.Sprintf("Git + %d package manager shims active on PATH", pkgShims)
-	case gitOK:
-		return "Git shim active · run 'nullify firewall doctor'"
-	case pkgShims > 0:
-		return fmt.Sprintf("%d package shims active · git shim inactive", pkgShims)
-	default:
-		return "Not configured · run 'nullify firewall setup'"
+	if !gitOK && active == 0 && broken == 0 && !localfirewall.LauncherPresent(bin, "git") {
+		return "Not configured · nullify firewall setup"
 	}
+	git := "Git inactive"
+	if gitOK {
+		git = "Git active"
+	}
+	summary := fmt.Sprintf("%s · Package launchers %d/%d", git, active, active+broken)
+	if broken > 0 || active == 0 || !gitOK {
+		return summary + " · nullify firewall doctor"
+	}
+	return summary
 }
 
 func remoteFirewallPolicySummary(ctx context.Context, clientFn func(context.Context) (*api.Client, error)) string {
@@ -789,7 +796,7 @@ func remoteFirewallPolicySummary(ctx context.Context, clientFn func(context.Cont
 			return
 		}
 		if settings.EnforcementTier != "" {
-			pkgPart = "Pkg " + string(settings.EnforcementTier)
+			pkgPart = "Packages · " + strings.ReplaceAll(string(settings.EnforcementTier), "_", " ")
 		}
 	}()
 	wg.Wait()

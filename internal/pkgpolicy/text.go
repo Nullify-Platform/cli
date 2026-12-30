@@ -58,15 +58,30 @@ func (v Verdict) blockText() string {
 	case v.Reason != "":
 		text += " (" + strings.TrimSuffix(v.Reason, ".") + ")"
 	}
-	if v.RetryAfter != nil {
-		text += ". It is allowed after " + v.RetryAfter.UTC().Format(time.RFC3339)
+	if deadline := v.CooldownDeadline(); deadline != "" {
+		text += ". Check again at " + deadline
 	}
 	return text
+}
+
+// CooldownDeadline returns the UTC deadline if the explanation does not already include it.
+func (v Verdict) CooldownDeadline() string {
+	if v.RetryAfter == nil {
+		return ""
+	}
+	at := v.RetryAfter.UTC()
+	deadline := at.Format("2006-01-02 15:04:05 UTC")
+	if strings.Contains(v.Reason, deadline) || strings.Contains(v.Reason, at.Format(time.RFC3339)) {
+		return ""
+	}
+	return deadline
 }
 
 // exceptionText says how to get an exception for a blocked package.
 func (v Verdict) exceptionText() string {
 	switch {
+	case v.Rule == "malware":
+		return "Malware blocks cannot be overridden. Remove this version or update the dependency that requires it."
 	case v.OpenRequest != nil && v.OpenRequest.URL != "":
 		return fmt.Sprintf("Your exception request is %s: %s", v.OpenRequest.State, v.OpenRequest.URL)
 	case v.OpenRequest != nil:
@@ -110,7 +125,7 @@ func (r Report) Text() string {
 	return b.String()
 }
 
-// Denial returns the text that tells the model which packages the policy blocks, why, and how to get an exception.
+// Denial tells the model why the policy stopped the change and which actions it can suggest.
 func (r Report) Denial() string {
 	var b strings.Builder
 	b.WriteString("The organisation's package policy blocks this change, so it did not run.")
@@ -122,8 +137,7 @@ func (r Report) Denial() string {
 			b.WriteString("\n- " + v.Line() + ". Your organisation does not allow a package that cannot be checked.")
 		}
 	}
-	b.WriteString("\nDo not try to install it another way. Use a version that the policy allows, or tell the user " +
-		"about the block and the exception request.")
+	b.WriteString("\nDo not try to install it another way. Tell the user why the change stopped. Suggest an alternative that passes the policy check.")
 	return b.String()
 }
 

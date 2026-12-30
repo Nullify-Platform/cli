@@ -1,6 +1,7 @@
 package localfirewall
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -356,6 +357,39 @@ func Check(bin, self, name string) error {
 	if !IsShim(bin, self, first) {
 		return fmt.Errorf("%s shadows the firewall launcher. Put %s first on PATH", first, bin)
 	}
-	_, err = Native(bin, self, name)
-	return err
+	native, err := Native(bin, self, name)
+	if err != nil || runtime.GOOS == "windows" {
+		return err
+	}
+	return checkInterpreter(native)
+}
+
+func checkInterpreter(native string) error {
+	file, err := os.Open(native)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = file.Close() }()
+
+	var header [4096]byte
+	n, err := file.Read(header[:])
+	if err != nil || !bytes.HasPrefix(header[:n], []byte("#!")) {
+		return nil
+	}
+	line, _, complete := bytes.Cut(header[2:n], []byte{'\n'})
+	if !complete && n == len(header) {
+		return nil
+	}
+	fields := bytes.Fields(line)
+	if len(fields) == 0 {
+		return nil
+	}
+	interpreter := string(fields[0])
+	if !filepath.IsAbs(interpreter) {
+		return nil
+	}
+	if _, err := os.Stat(interpreter); errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("native tool %q uses a missing interpreter %q. Reinstall the tool or restore the interpreter", native, interpreter)
+	}
+	return nil
 }
