@@ -42,8 +42,9 @@ type resource struct {
 	// so a write over a newer change is refused.
 	expected map[string]string
 
-	// complete adds the request fields that follow from the other ones.
-	complete func(body map[string]any)
+	// complete adds the request fields that follow from the stored fields and the
+	// other request fields.
+	complete func(stored, body map[string]any)
 
 	// nested marks an API that holds each value and its lock under the field.
 	nested bool
@@ -119,7 +120,7 @@ func (r resource) requests(document map[string]any, changes []Change) ([]Request
 		fields[change.Key] = change.value
 	}
 	if r.complete != nil {
-		r.complete(fields)
+		r.complete(stored, fields)
 	}
 
 	body := fields

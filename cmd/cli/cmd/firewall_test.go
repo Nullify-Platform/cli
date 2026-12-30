@@ -390,10 +390,13 @@ func TestFirewallLauncherStartup(t *testing.T) {
 	require.NoError(t, err)
 	tools := []string{"git", "npm"}
 	require.NoError(t, localfirewall.Install(bin, self, tools))
-	for _, tool := range tools {
-		child := exec.CommandContext(t.Context(), filepath.Join(bin, tool), "-test.run=^TestFirewallLauncherStartup$")
-		out, err := child.CombinedOutput()
-		require.NoError(t, err, string(out))
+	for _, childHome := range []string{home, t.TempDir()} {
+		for _, tool := range tools {
+			child := exec.CommandContext(t.Context(), filepath.Join(bin, tool), "-test.run=^TestFirewallLauncherStartup$")
+			child.Env = append(os.Environ(), "HOME="+childHome)
+			out, err := child.CombinedOutput()
+			require.NoError(t, err, string(out))
+		}
 	}
 }
 

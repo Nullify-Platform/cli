@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nullify-platform/cli/internal/agenthook"
 	"github.com/stretchr/testify/require"
 )
 
@@ -69,19 +70,19 @@ func TestPackageCommands(t *testing.T) {
 		}
 		return 0, output.String()
 	}
-	for _, kind := range []string{hookClaudeCode, hookCodex, hookCursor} {
+	for _, kind := range []string{"claude-code", "codex", "cursor"} {
 		for _, command := range []string{"npm install " + canary + "@1.0.0", "npm ci", "pip install -r requirements.txt"} {
 			payload, err := json.Marshal(map[string]any{"tool_name": "Bash", "cwd": dir, "command": command, "tool_input": map[string]string{"command": command}})
 			require.NoError(t, err)
 			code, out := run(string(payload), "check", "--hook", kind)
 			require.Contains(t, out, "canary", kind+" "+command)
 			switch kind {
-			case hookClaudeCode:
-				require.Equal(t, hookBlockExit, code, out)
-			case hookCodex:
+			case "claude-code":
+				require.Equal(t, agenthook.BlockExit, code, out)
+			case "codex":
 				require.Equal(t, 0, code, out)
 				require.Contains(t, out, `"permissionDecision":"deny"`)
-			case hookCursor:
+			case "cursor":
 				require.Equal(t, 0, code, out)
 				require.Contains(t, out, `"permission":"deny"`)
 			}

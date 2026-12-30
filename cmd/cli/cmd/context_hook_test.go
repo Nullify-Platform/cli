@@ -7,10 +7,12 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nullify-platform/cli/internal/agenthook"
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
@@ -151,6 +153,72 @@ func TestSessionStartHookCLIEnvelopesAndAttach(t *testing.T) {
 			require.Contains(t, envelope.HookSpecificOutput.AdditionalContext, "Use structured logging")
 		})
 	}
+}
+
+func TestSessionStartHookReadsTheProjectOfTheCall(t *testing.T) {
+	origClient, origDetect := sessionStartClientFactory, sessionStartRepoDetector
+	t.Cleanup(func() { sessionStartClientFactory, sessionStartRepoDetector = origClient, origDetect })
+	sessionStartClientFactory = func(context.Context) (*api.Client, error) { return nil, nil }
+	here := t.TempDir()
+	t.Chdir(here)
+	here, err := os.Getwd()
+	require.NoError(t, err)
+
+	tests := []struct {
+		name, agent, input string
+		args               []string
+		want               string
+	}{
+		{name: "cursor", agent: "cursor", input: `{"workspace_roots":["/work/api"]}`, want: "/work/api"},
+		{name: "antigravity", agent: "antigravity", input: `{"workspacePaths":["/work/api"]}`, want: "/work/api"},
+		{name: "claude code", agent: "claude-code", input: `{"cwd":"/work/api"}`, want: "/work/api"},
+		{name: "the flag wins", agent: "cursor", input: `{"workspace_roots":["/work/api"]}`, args: []string{"--dir", "/work/web"}, want: "/work/web"},
+		{name: "a call with no project", agent: "cursor", input: `{}`, want: here},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got string
+			sessionStartRepoDetector = func(_ context.Context, dir string) string { got = dir; return "" }
+			cmd := newContextHookCmd()
+			cmd.SetIn(strings.NewReader(tt.input))
+			cmd.SetArgs(append([]string{"--hook", tt.agent}, tt.args...))
+
+			require.NoError(t, cmd.Execute())
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestHooksDoNotWaitForAnOpenStdin(t *testing.T) {
+	origClient := sessionStartClientFactory
+	t.Cleanup(func() { sessionStartClientFactory = origClient })
+	sessionStartClientFactory = func(context.Context) (*api.Client, error) { return nil, nil }
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	in, out := io.Pipe()
+	t.Cleanup(func() { _ = out.Close() })
+
+	start := time.Now()
+	session := newContextHookCmd()
+	session.SetIn(in)
+	session.SetErr(io.Discard)
+	session.SetArgs([]string{"--hook", "cursor"})
+	require.NoError(t, session.Execute())
+	require.Less(t, time.Since(start), 5*time.Second)
+
+	callIn, callOut := io.Pipe()
+	t.Cleanup(func() { _ = callOut.Close() })
+	go func() { _, _ = io.WriteString(callOut, `{"cwd":"/work/api"}`) }()
+	open := &cobra.Command{}
+	open.SetIn(callIn)
+	call, err := readHookCall(t.Context(), open, agenthook.ClaudeCode)
+	require.NoError(t, err)
+	require.Equal(t, "/work/api", call.Cwd)
+
+	stop := &cobra.Command{}
+	stop.SetIn(in)
+	_, err = readHookCall(ended, stop, agenthook.Cursor)
+	require.ErrorIs(t, err, context.Canceled)
 }
 
 func TestTruncateBytesAndCanceledRepositoryDetection(t *testing.T) {

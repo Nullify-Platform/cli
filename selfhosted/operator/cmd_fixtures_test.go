@@ -278,13 +278,21 @@ func infraArchiveName(version string) string {
 // publishInfra signs release.json of version again with the Terraform module archive, and serves the archive.
 func (f *releaseFixture) publishInfra(t *testing.T, version string, archive []byte) {
 	t.Helper()
+	f.editManifest(t, version, func(m *release.Manifest) {
+		m.Infra = &release.File{File: infraArchiveName(version), SHA256: sha256Text(archive)}
+	})
+	f.files[version+"/"+infraArchiveName(version)] = archive
+}
+
+// editManifest changes release.json of version, and signs it and the index again.
+func (f *releaseFixture) editManifest(t *testing.T, version string, edit func(*release.Manifest)) {
+	t.Helper()
 	var m release.Manifest
 	require.NoError(t, json.Unmarshal(f.files[version+"/"+release.ManifestFile], &m))
-	m.Infra = &release.File{File: infraArchiveName(version), SHA256: sha256Text(archive)}
+	edit(&m)
 	raw := mustJSON(t, m)
 	f.files[version+"/"+release.ManifestFile] = raw
 	f.files[version+"/"+release.ManifestSignatureFile] = f.signer.sign(t, raw)
-	f.files[version+"/"+infraArchiveName(version)] = archive
 
 	var index release.Index
 	require.NoError(t, json.Unmarshal(f.index, &index))

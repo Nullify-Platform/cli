@@ -20,6 +20,12 @@
         "command": "& 'C:\\Program Files\\Nullify\\bin\\nullify.exe' secrets scan-file --hook cursor",
         "timeout": 30
       }
+    ],
+    "stop": [
+      {
+        "command": "& 'C:\\Program Files\\Nullify\\bin\\nullify.exe' hooks stop --hook cursor",
+        "timeout": 30
+      }
     ]
   }
 }

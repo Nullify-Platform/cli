@@ -1,14 +1,18 @@
 package gitfirewall
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/nullify-platform/cli/internal/secretscan/engine"
+	"github.com/stretchr/testify/require"
 )
 
 func TestGitEvidenceBoundToScope(t *testing.T) {
@@ -33,34 +37,66 @@ func TestGitEvidenceBoundToScope(t *testing.T) {
 }
 
 func TestGitSecretCheck(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("HOME", dir)
-	t.Setenv("USERPROFILE", dir)
-	value := "ghp_" + strings.Repeat("Ab93CdEf8Za7Tp4Qz2", 2)
-	change := Change{Commit: strings.Repeat("c", 40), NewOID: strings.Repeat("d", 40), Path: "private-name.txt", After: []byte("github_token = \"" + value + "\"\n")}
-	calls := 0
-	scan := SecretCheck("tenant/repo", func(_ context.Context, batch []Evidence) (map[string]string, error) {
-		calls++
-		res := map[string]string{}
-		for _, ev := range batch {
-			res[ev.ID] = "example"
-		}
-		return res, nil
-	})
-	findings, err := scan(t.Context(), []Change{change, change})
-	if err != nil || len(findings) == 0 || calls != 1 {
-		t.Fatalf("expected redacted batch and findings, got %d calls, %d findings, %v", calls, len(findings), err)
+	token := "ghp_" + strings.Repeat("Ab93CdEf8Za7Tp4Qz2", 2)
+	awsKey := "AKIA" + "Z7QX5RTWPLM2VN4K"
+	awsExample := "AKIA" + "IOSFODNN7EXAMPLE"
+	tests := []struct {
+		name    string
+		file    string
+		before  string
+		content string
+		want    []string
+	}{
+		{name: "a token is reported without its value", content: token, want: []string{"possible github credential in commit cccccccccccc, app.yml, line 1"}},
+		{name: "an AWS key is reported", content: "id = " + awsKey, want: []string{"possible aws credential in commit cccccccccccc, app.yml, line 1"}},
+		{name: "a real key next to a published example is reported", content: awsExample + "\n" + awsKey, want: []string{"possible aws credential in commit cccccccccccc, app.yml, line 2"}},
+		{name: "a secret that the file already held passes", before: "id = " + awsKey, content: "# moved\nid = " + awsKey},
+		{name: "a new secret in a file that held another is reported", before: token, content: token + "\n" + awsKey, want: []string{"possible aws credential in commit cccccccccccc, app.yml, line 2"}},
+		{name: "a published example key passes", content: "AWS_ACCESS_KEY_ID=" + awsExample},
+		{name: "a published example secret passes", content: "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/" + "bPxRfiCYEXAMPLEKEY"},
+		{name: "a default password on localhost passes", content: "postgres://postgres:postgres@localhost:5432/app"},
+		{name: "a default password on a Compose service passes", content: "postgres://postgres:postgres@db/app"},
+		{name: "a default password on another host is reported", content: "postgres://postgres:postgres@db.example.com/app", want: []string{"possible other credential in commit cccccccccccc, app.yml, line 1"}},
+		{name: "a host that only starts with localhost is reported", content: "postgres://postgres:postgres@localhost.example.com/app", want: []string{"possible other credential in commit cccccccccccc, app.yml, line 1"}},
+		{name: "one remote use reports a repeated local URL", content: "postgres://root:root@db/a\npostgres://root:root@db.example.com/a", want: []string{"possible other credential in commit cccccccccccc, app.yml, line 1", "possible other credential in commit cccccccccccc, app.yml, line 2"}},
+		{name: "a list with a remote host is reported", content: "mongodb://root:root@mongo:27017,mongo2.example.com:27017/db", want: []string{"possible other credential in commit cccccccccccc, app.yml, line 1"}},
+		{name: "a numeric public address is reported", content: "postgres://postgres:postgres@134744072:5432/db", want: []string{"possible other credential in commit cccccccccccc, app.yml, line 1"}},
+		{name: "a host parameter is reported", content: "postgres://postgres:postgres@localhost/db?host=db.example.com", want: []string{"possible other credential in commit cccccccccccc, app.yml, line 1"}},
+		{name: "a local URL that moves to a remote host is reported", before: "postgres://postgres:postgres@localhost/db", content: "postgres://postgres:postgres@db.example.com/db", want: []string{"possible other credential in commit cccccccccccc, app.yml, line 1"}},
+		{name: "a member expression in code passes", file: "app.go", content: "token := login.creds.RefreshToken"},
+		{name: "a member expression argument in code passes", file: "app.ts", content: "{ secret: values.facts.PostgresPasswords }"},
+		{name: "a dotted password in a settings file is reported", content: "DB_PASSWORD=purple.monkey.dishwasher.quantum", want: []string{"possible generic credential in commit cccccccccccc, app.yml, line 1"}},
+		{name: "a private field in code passes", file: "app.ts", content: "#accessToken = environment.auth.defaultAccessToken;"},
+		{name: "a pointer assignment in code passes", file: "app.go", content: "*token = login.creds.RefreshToken"},
+		{name: "a dotted password in a block comment is reported", file: "app.go", content: " * password: purple.monkey.dishwasher.quantum", want: []string{"possible generic credential in commit cccccccccccc, app.go, line 1"}},
+		{name: "a dotted password in a comment is reported", file: "app.py", content: "# password: purple.monkey.dishwasher.quantum", want: []string{"possible generic credential in commit cccccccccccc, app.py, line 1"}},
+		{name: "a quoted dotted value in code is reported", file: "app.go", content: `password = "values.facts.PostgresPasswords"`, want: []string{"possible generic credential in commit cccccccccccc, app.go, line 1"}},
+		{name: "a secret in a URL parameter in code is reported", file: "app.go", content: "https://auth.example.com/t?client_secret=8f3kd93Lq7Zx02mVb5Rt&audience=api.example.com", want: []string{"possible generic credential in commit cccccccccccc, app.go, line 1"}},
+		{name: "a token with a dotted suffix in code is reported", file: "app.go", content: "API_TOKEN=Zx81kQpL09vTn3Ws:acme.prod", want: []string{"possible generic credential in commit cccccccccccc, app.go, line 1"}},
+		{name: "another password on localhost is reported", content: "postgres://app:S3cr3tPr0dPw9x@localhost/app", want: []string{"possible other credential in commit cccccccccccc, app.yml, line 1"}},
 	}
-	output := fmt.Sprint(findings)
-	if strings.Contains(output, value) {
-		t.Fatal("leaked raw secret material")
-	}
-	if !strings.Contains(output, change.Path) {
-		t.Fatalf("expected finding message to include file path %q, got %q", change.Path, output)
-	}
-	missing, err := SecretCheck("tenant/repo", nil)(t.Context(), []Change{change})
-	if err != nil || len(missing) < 2 || missing[len(missing)-1].Rule != "incomplete" {
-		t.Fatal("missing triage suppressed candidate")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("HOME", dir)
+			t.Setenv("USERPROFILE", dir)
+			calls := 0
+			scan := SecretCheck("tenant/repo", func(context.Context, []Evidence) (map[string]string, error) {
+				calls++
+				return nil, errClassification
+			})
+
+			findings, err := scan(t.Context(), []Change{{Commit: strings.Repeat("c", 40), NewOID: strings.Repeat("d", 40), Path: cmp.Or(tt.file, "app.yml"), Before: []byte(tt.before), After: []byte(tt.content)}})
+
+			require.NoError(t, err)
+			require.Zero(t, calls)
+			var got []string
+			for _, f := range findings {
+				require.Equal(t, "secrets", f.Rule)
+				got = append(got, f.Message)
+			}
+			require.Equal(t, tt.want, got)
+		})
 	}
 }
 
@@ -69,26 +105,64 @@ func TestSecretCheckInspectsEncodedContentAndIgnoresInlineSuppressions(t *testin
 	t.Setenv("HOME", dir)
 	t.Setenv("USERPROFILE", dir)
 	raw := "github_token = " + "ghp_" + strings.Repeat("Ab93CdEf8Za7Tp4Qz2", 2)
-	for _, tc := range []struct {
-		content string
-		encoded bool
+	for _, content := range []string{raw + " # nullify:allow", base64.StdEncoding.EncodeToString([]byte(raw))} {
+		change := Change{NewOID: strings.Repeat("d", 40), Path: "vendor/example.txt", After: []byte(content)}
+		findings, err := SecretCheck("tenant/repo", nil)(t.Context(), []Change{change})
+		require.NoError(t, err)
+		require.NotEmpty(t, findings)
+		require.Contains(t, findings[0].Message, "github credential")
+	}
+}
+
+func TestSecretIsReportedWhenTheHomeCannotBeWritten(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(home, nil, 0o600))
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	result := CheckLocalMessage(t.Context(), []byte("AKIA"+"Z7QX5RTWPLM2VN4K"))
+
+	require.Len(t, result.Findings, 1)
+	require.Equal(t, "secrets", result.Findings[0].Rule)
+}
+
+func TestLocalFolderPushDoesNotHideCommitsFromAServerPush(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	git := func(args ...string) string {
+		out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...).CombinedOutput()
+		require.NoError(t, err, string(out))
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-q")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.py"), []byte("AKIA"+"Z7QX5RTWPLM2VN4K"), 0o600))
+	git("add", "a.py")
+	git("commit", "-qm", "add")
+	tip := git("rev-parse", "HEAD")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "mirrors", "app.git"), 0o700))
+	tests := []struct {
+		name   string
+		remote string
+		ctx    context.Context
+		want   int
 	}{
-		{raw + " # nullify:allow", false},
-		{base64.StdEncoding.EncodeToString([]byte(raw)), true},
-	} {
-		change := Change{NewOID: strings.Repeat("d", 40), Path: "vendor/example.txt", After: []byte(tc.content)}
-		seen := false
-		findings, err := SecretCheck("tenant/repo", func(_ context.Context, batch []Evidence) (map[string]string, error) {
-			results := map[string]string{}
-			for _, e := range batch {
-				seen = seen || (e.Family == "github" && e.Encoded == tc.encoded)
-				results[e.ID] = "block"
-			}
-			return results, nil
-		})(t.Context(), []Change{change})
-		if err != nil || !seen || len(findings) == 0 {
-			t.Fatalf("missing GitHub finding (encoded=%t) err=%v", tc.encoded, err)
-		}
+		{name: "a folder has the commit and the push goes to a server", remote: "/srv/app.git", ctx: t.Context(), want: 1},
+		{name: "a folder has the commit and the push goes to a folder", remote: "/srv/app.git", ctx: WithFolderPush(t.Context())},
+		{name: "a relative folder has the commit and the push goes to a server", remote: "mirrors/app.git", ctx: t.Context(), want: 1},
+		{name: "a file URL has the commit and the push goes to a server", remote: "file://localhost/srv/app.git", ctx: t.Context(), want: 1},
+		{name: "an upstream with a disabled push has the commit", remote: "no_push", ctx: t.Context()},
+		{name: "an SSH server has the commit", remote: "git@git.example.com:acme/app.git", ctx: t.Context()},
+		{name: "a server has the commit", remote: "https://git.example.com/acme/app.git", ctx: t.Context()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			git("config", "remote.other.url", tt.remote)
+			git("update-ref", "refs/remotes/other/main", tip)
+
+			result := CheckLocalSecrets(tt.ctx, dir, []Update{{New: tip, Old: strings.Repeat("0", len(tip)), Ref: "refs/heads/x"}})
+
+			require.Len(t, result.Findings, tt.want)
+		})
 	}
 }
 

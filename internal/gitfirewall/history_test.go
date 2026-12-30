@@ -263,4 +263,15 @@ func TestGitHistoryNewBranchExcludesRemoteCommits(t *testing.T) {
 	}})
 	require.NoError(t, err)
 	require.Equal(t, []string{feat2, feat1}, commits)
+
+	git("remote", "add", "origin", "/srv/app.git")
+	_, err = r.commits(t.Context(), []Update{{Old: strings.Repeat("0", len(feat2)), New: feat2, Ref: "refs/heads/feat/new-branch"}})
+	require.ErrorIs(t, err, errLimit)
+	require.ErrorContains(t, err, "git fetch")
+
+	git("remote", "add", "server", "https://git.example.com/acme/app.git")
+	git("update-ref", "refs/remotes/server/main", parent)
+	commits, err = r.commits(t.Context(), []Update{{Old: strings.Repeat("0", len(feat2)), New: feat2, Ref: "refs/heads/feat/new-branch"}})
+	require.NoError(t, err)
+	require.Equal(t, []string{feat2, feat1}, commits)
 }

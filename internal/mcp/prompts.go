@@ -188,11 +188,43 @@ func registerPrompts(s *server.MCPServer) {
 			Description: "Find and fix all critical severity findings.",
 		},
 		func(ctx context.Context, request mcplib.GetPromptRequest) (*mcplib.GetPromptResult, error) {
+			fixStep := "This server has no tool that starts a fix. If the finding is in the code that is open here, fix it in the code: call " + fileContextTool + " before you edit a file and " + scanDiffTool + " after it. " +
+				"For any other finding, tell the user to run 'nullify fix <finding-id> --type <type>', or to start this server with --tools findings-write."
+			if s.GetTool("nullify_fix_finding") != nil {
+				fixStep = "Ask the user which findings to fix. For each one that supports autofix (such as sast or sca_dependencies), call nullify_fix_finding, which opens a pull request, and then nullify_get_fix_status until it has ended."
+			}
 			return promptResult(
 				"Fix critical findings",
-				"Search for all critical severity findings using nullify_search_findings with severity=critical. "+
-					"For each finding that supports autofix (e.g. sast, sca_dependencies), call nullify_fix_finding to start a fix, then follow it with nullify_get_fix_status until it has ended. "+
-					"Report the results: which findings were fixed, which PRs were created, and which findings need manual attention.",
+				"Find and fix the critical findings. First call nullify_search_findings with severity=critical and status=open. "+
+					"For each finding, call nullify_get_finding and nullify_get_finding_triage, and leave out a finding that the triage calls a false positive. "+
+					fixStep+" "+
+					"Report which findings are fixed, which pull requests exist, and which findings need a person.",
+			), nil
+		},
+	)
+
+	s.AddPrompt(
+		mcplib.Prompt{
+			Name:        "review-local-change",
+			Description: "Review the uncommitted change in this repository for security problems before you commit it.",
+			Arguments: []mcplib.PromptArgument{
+				{Name: "staged", Description: "true reviews only the staged changes"},
+			},
+		},
+		func(ctx context.Context, request mcplib.GetPromptRequest) (*mcplib.GetPromptResult, error) {
+			diff, scan := "git diff HEAD and git status", scanDiffTool
+			if request.Params.Arguments["staged"] == "true" {
+				diff, scan = "git diff --cached", scanDiffTool+" with staged=true"
+			}
+			return promptResult(
+				"Local change review",
+				"Review my local change for security problems before I commit it.\n"+
+					"1. Read the change with "+diff+". Read new files too.\n"+
+					"2. Call "+scan+".\n"+
+					"3. For each changed source file, call "+fileContextTool+". Check the change against the rules, the memories and the open findings in the answer.\n"+
+					"4. For each package that the change adds or upgrades, call "+checkPackageTool+" with its exact version.\n"+
+					"5. Report only problems that this change adds. For each one give the file and line, what can happen, and the fix. Never print the value of a secret.\n"+
+					"6. Say which checks did not run or did not finish, and which tools this server does not have. If there is no problem, say so in one line.",
 			), nil
 		},
 	)

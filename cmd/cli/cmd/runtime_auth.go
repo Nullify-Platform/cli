@@ -45,6 +45,8 @@ func (c *commandAuthContext) APIClient() *api.Client {
 	return api.NewClient(c.DataHost, c.Token, c.QueryParams)
 }
 
+var errNotAuthenticated = errors.New("not authenticated")
+
 // coverTenant is auth.CoverTenant, a var so tests need no router.
 var coverTenant = auth.CoverTenant
 
@@ -56,12 +58,18 @@ func resolveCommandAuth(ctx context.Context) (*commandAuthContext, error) {
 }
 
 func resolveScopedAuth(ctx context.Context, interactive bool) (*commandAuthContext, error) {
+	return resolveOwnerAuth(ctx, lib.DetectOwnerFromGit(), interactive)
+}
+
+// resolveOwnerAuth is resolveScopedAuth for the repositories of gitOwner instead of the one in the working directory.
+func resolveOwnerAuth(ctx context.Context, gitOwner string, interactive bool) (*commandAuthContext, error) {
 	authCtx, err := resolveCommandToken(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	in := orgInputsFor(authCtx.DataHost, orgFlag, "--org")
+	in.GitOwner = gitOwner
 	in.AnyHost = authCtx.OnRouter
 	scope, err := resolveOrgScope(ctx, authCtx.DataHost, authCtx.Token, in, interactive)
 	if err != nil {
@@ -89,7 +97,7 @@ func resolveCommandToken(ctx context.Context) (*commandAuthContext, error) {
 	authCtx.Token, err = lib.GetNullifyToken(ctx, authCtx.AuthHost, nullifyToken, githubToken)
 	if err != nil {
 		if errors.Is(err, lib.ErrNoToken) {
-			return nil, authError("not authenticated. Run 'nullify auth login' first")
+			return nil, authError("%w. Run 'nullify auth login' first", errNotAuthenticated)
 		}
 		return nil, authError("%w", err)
 	}

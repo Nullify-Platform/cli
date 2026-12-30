@@ -474,10 +474,20 @@ func previewUninstall(cmd *cobra.Command, k *kube, purge, deleteNamespace, delet
 		}
 	}
 	data := []string{"the generated Secrets (wrapping and encryption keys, and the install id that the licence names) of " + k.release, purgedVolumes(values)}
-	for _, ns := range []string{jobsNamespaceOf(cmd.Context(), k), k.namespace + "-recipe-sandbox"} {
-		switch owned, err := k.releaseNamespace(cmd.Context(), ns); {
-		case err != nil:
+	var taskNamespaces []string
+	for _, ns := range []string{values.jobsNamespace(k.namespace), k.namespace + "-recipe-sandbox"} {
+		owned, err := k.releaseNamespace(cmd.Context(), ns)
+		if err != nil {
 			return err
+		}
+		if owned != namespaceAbsent {
+			taskNamespaces = append(taskNamespaces, "namespace "+ns)
+		}
+
+		switch {
+		case owned == namespaceAbsent:
+		case !purge:
+			data = append(data, "namespace "+ns+", with its finished Jobs and the objects that are not of release "+k.release)
 		case owned == namespaceOwned:
 			data = append(data, "namespace "+ns)
 		case owned == namespaceShared:
@@ -490,7 +500,10 @@ func previewUninstall(cmd *cobra.Command, k *kube, purge, deleteNamespace, delet
 	}
 	plan := UninstallPlan{Context: k.context, ConfirmRelease: confirmation, Release: k.release, Namespace: k.namespace, Installed: installed, Purge: purge, Deletes: []string{}, Keeps: []string{}}
 	if installed {
-		plan.Deletes = append(plan.Deletes, "Helm release "+k.release+" and its workloads", "the task Jobs that still run")
+		plan.Deletes = append(plan.Deletes, "Helm release "+k.release+" and its workloads")
+		if len(taskNamespaces) > 0 {
+			plan.Deletes = append(plan.Deletes, "the task Jobs that release "+k.release+" still runs in "+strings.Join(taskNamespaces, " and ")+": running scans end")
+		}
 	}
 	classes, err := priorityClassesLeft(cmd.Context(), k)
 	if err != nil {

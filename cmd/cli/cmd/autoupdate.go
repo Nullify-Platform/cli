@@ -28,6 +28,7 @@ const (
 
 var commandsWithoutAutoUpdate = map[string]bool{
 	"git":                           true,
+	"lsp":                           true,
 	"packages":                      true,
 	"update":                        true,
 	"selfhosted":                    true,

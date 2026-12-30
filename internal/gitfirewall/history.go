@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -31,6 +32,7 @@ const (
 var (
 	errHistory = errors.New("cannot read the complete outgoing Git history")
 	errLimit   = errors.New("outgoing history exceeds the scan limits")
+	errCommits = fmt.Errorf("%w: more than %d commits are new. If the server already has them, run 'git fetch' for that remote and push again", errLimit, maxCommits)
 	errInput   = errors.New("invalid Git pre-push input")
 	objectID   = regexp.MustCompile(`^(?:[a-f0-9]{40}|[a-f0-9]{64})$`)
 )
@@ -108,6 +110,46 @@ type repository struct {
 	dir     string
 	opts    []string
 	receive bool
+	// folder is set when the push goes to a folder on this computer.
+	folder bool
+}
+
+type folderPush struct{}
+
+// WithFolderPush returns a context for a push to a folder on this computer, which skips every commit that a remote has.
+// Any other push also checks the commits that only a folder on this computer has.
+func WithFolderPush(ctx context.Context) context.Context {
+	return context.WithValue(ctx, folderPush{}, true)
+}
+
+// pushedRefs are the rev-list arguments that leave out the commits that were pushed before.
+func (r repository) pushedRefs(ctx context.Context) ([]string, error) {
+	if r.folder {
+		return []string{"--not", "--remotes"}, nil
+	}
+	git := localGit{dir: r.dir}
+	names, _, err := git.read(ctx, "remote")
+	if err != nil {
+		return nil, errHistory
+	}
+	args := []string{"--not"}
+	for _, name := range strings.Fields(string(names)) {
+		urls, _, err := git.read(ctx, "remote", "get-url", "--push", "--all", "--", name)
+		if err == nil && !slices.ContainsFunc(strings.Split(strings.TrimSpace(string(urls)), "\n"), r.serverURL) {
+			args = append(args, "--exclude="+name+"/*")
+		}
+	}
+	return append(args, "--remotes"), nil
+}
+
+// serverURL reports whether the push URL of a remote is not a folder on this computer. A placeholder that disables the
+// push, such as no_push, counts as a server, because the commits of that remote came from one.
+func (r repository) serverURL(address string) bool {
+	if LocalPath(address) || strings.HasPrefix(address, "file:") {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(r.dir, address))
+	return err != nil || !info.IsDir()
 }
 
 func (r repository) git(ctx context.Context, input string, limit int, args ...string) ([]byte, error) {
@@ -137,6 +179,7 @@ func (r repository) git(ctx context.Context, input string, limit int, args ...st
 func (r repository) commits(ctx context.Context, updates []Update) ([]string, error) {
 	var commits []string
 	seen := make(map[string]bool)
+	var pushed []string
 	for _, u := range updates {
 		if u.Delete() {
 			continue
@@ -150,7 +193,13 @@ func (r repository) commits(ctx context.Context, updates []Update) ([]string, er
 		} else if r.receive {
 			args = append(args, "--not", "--all")
 		} else {
-			args = append(args, "--not", "--remotes")
+			if pushed == nil {
+				var err error
+				if pushed, err = r.pushedRefs(ctx); err != nil {
+					return nil, err
+				}
+			}
+			args = append(args, pushed...)
 		}
 		data, err := r.git(ctx, "", maxMetadata, append(args, "--")...)
 		if err != nil {
@@ -165,7 +214,7 @@ func (r repository) commits(ctx context.Context, updates []Update) ([]string, er
 				commits = append(commits, oid)
 			}
 			if len(commits) > maxCommits {
-				return nil, errLimit
+				return nil, errCommits
 			}
 		}
 	}

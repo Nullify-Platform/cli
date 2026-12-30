@@ -45,6 +45,17 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "nullify hooks stop --hook codex",
+            "timeout": 30
+          }
+        ]
+      }
     ]
   }
 }

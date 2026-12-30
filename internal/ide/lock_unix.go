@@ -41,7 +41,8 @@ func checkOwner(info fs.FileInfo, sentinel error) error {
 	return nil
 }
 
-func processAlive(pid int) (bool, error) {
+// ProcessAlive reports whether a process with the id pid runs on this machine.
+func ProcessAlive(pid int) (bool, error) {
 	if pid <= 0 {
 		return false, nil
 	}

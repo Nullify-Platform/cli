@@ -43,6 +43,7 @@ type rawFinding struct {
 	PriorityLabel     string `json:"priorityLabel"`
 	Repository        string `json:"repository"`
 	FilePath          string `json:"filePath"`
+	PackageFilePath   string `json:"packageFilePath"`
 	StartLine         int    `json:"startLine"`
 	Package           string `json:"package"`
 	Version           string `json:"version"`

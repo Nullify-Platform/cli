@@ -20,6 +20,12 @@
         "command": "/opt/nullify/bin/nullify secrets scan-file --hook cursor",
         "timeout": 30
       }
+    ],
+    "stop": [
+      {
+        "command": "/opt/nullify/bin/nullify hooks stop --hook cursor",
+        "timeout": 30
+      }
     ]
   }
 }

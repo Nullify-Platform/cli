@@ -2,7 +2,6 @@ package mcp
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 
@@ -70,7 +69,7 @@ func registerRecallMemoriesTool(s *server.MCPServer, c *api.Client, d Defaults) 
 			if inc, ok := getBoolArg(args, "include_org_wide"); ok {
 				in.IncludeOrgWide = &inc
 			}
-			return redactToolResult(wrapTyped(c.CreateContextMemoriesSearch(ctx, in)))
+			return wrapTyped(c.CreateContextMemoriesSearch(ctx, in))
 		},
 	)
 }
@@ -112,33 +111,11 @@ func registerMemoryReadTools(s *server.MCPServer, c *api.Client, d Defaults) {
 			if tier := getIntArg(args, "min_trust_tier", 0); tier > 0 {
 				in.MinTrustTier = &tier
 			}
-			return redactToolResult(wrapTyped(c.CreateContextMemoriesGrep(ctx, in)))
+			return wrapTyped(c.CreateContextMemoriesGrep(ctx, in))
 		},
 	)
 
-	s.AddTool(
-		readOnlyTool("nullify_get_ways_of_working",
-			mcp.WithDescription("Get company and team ways-of-working ground rules, engineering standards, and standing procedural memories."),
-			mcp.WithString("team", mcp.Description("Optional team name or ID to include team-specific rules")),
-			mcp.WithString("repository", mcp.Description("Optional repository owner/name to include repository-specific rules")),
-		),
-		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			args := req.GetArguments()
-			repo := getStringArg(args, "repository")
-			if repo == "" {
-				repo = d.Repository
-			}
-			out, err := getWaysOfWorking(ctx, c, getStringArg(args, "team"), repo)
-			if err != nil {
-				return toolError(err), nil
-			}
-			b, err := json.Marshal(out)
-			if err != nil {
-				return toolError(err), nil
-			}
-			return redactToolResult(toolResult(string(b)), nil)
-		},
-	)
+	registerWaysOfWorkingTool(s, c, d)
 }
 
 func registerMemoryWriteTools(s *server.MCPServer, c *api.Client, d Defaults) {
@@ -197,7 +174,7 @@ func registerMemoryWriteTools(s *server.MCPServer, c *api.Client, d Defaults) {
 				val := models.ModelsMemoryPriority(pr)
 				in.Priority = &val
 			}
-			return redactToolResult(wrapTyped(c.CreateContextMemories(ctx, in)))
+			return wrapTyped(c.CreateContextMemories(ctx, in))
 		},
 	)
 
@@ -217,10 +194,10 @@ func registerMemoryWriteTools(s *server.MCPServer, c *api.Client, d Defaults) {
 			if err := checkSecretInput("reason", reason); err != nil {
 				return toolError(err), nil
 			}
-			return redactToolResult(wrapTyped(c.CreateContextMemoriesMemoryIdRetract(ctx, api.CreateContextMemoriesMemoryIdRetractInput{
+			return wrapTyped(c.CreateContextMemoriesMemoryIdRetract(ctx, api.CreateContextMemoriesMemoryIdRetractInput{
 				MemoryID: id,
 				Reason:   reason,
-			})))
+			}))
 		},
 	)
 }
@@ -260,62 +237,4 @@ func buildMemoryAnchors(ctx context.Context, c *api.Client, args map[string]any,
 	}
 	anchors = append(anchors, splitCSV(getStringArg(args, "anchors"))...)
 	return anchors
-}
-
-type waysOfWorkingResult struct {
-	Team          string                                 `json:"team,omitempty"`
-	Repository    string                                 `json:"repository,omitempty"`
-	Organization  *models.EndpointsGetOrganizationOutput `json:"organization,omitempty"`
-	GroundRules   *models.ModelsManagerGroundRules       `json:"groundRules,omitempty"`
-	StandingRules []models.ModelsMemory                  `json:"standingRules"`
-	Errors        []string                               `json:"errors,omitempty"`
-}
-
-func getWaysOfWorking(ctx context.Context, c *api.Client, team, repo string) (waysOfWorkingResult, error) {
-	result := waysOfWorkingResult{
-		Team:          strings.TrimSpace(team),
-		Repository:    strings.TrimSpace(repo),
-		StandingRules: []models.ModelsMemory{},
-	}
-
-	var anchors []string
-	if result.Team != "" {
-		anchors = append(anchors, "team:"+result.Team)
-	}
-	if result.Repository != "" {
-		anchors = append(anchors, resolveRepoMemoryAnchors(ctx, c, result.Repository, true)...)
-	}
-
-	orgOut, orgErr := c.ListContextOrganization(ctx, api.ListContextOrganizationInput{})
-	if orgErr != nil {
-		result.Errors = append(result.Errors, "organization context: "+orgErr.Error())
-	} else {
-		result.Organization = orgOut
-	}
-
-	grOut, grErr := c.ListManagerGroundrules(ctx, api.ListManagerGroundrulesInput{})
-	if grErr == nil && grOut != nil && grOut.GroundRules != nil {
-		result.GroundRules = grOut.GroundRules
-	}
-
-	procedural := models.ModelsMemoryMemoryClassProcedural
-	searchOut, memErr := c.CreateContextMemoriesSearch(ctx, api.CreateContextMemoriesSearchInput{
-		Query:          "ways of working engineering ground rules conventions standards",
-		MemoryClass:    &procedural,
-		Anchors:        anchors,
-		IncludeOrgWide: boolPtr(true),
-		Limit:          limitPtr(20),
-	})
-	if memErr != nil {
-		result.Errors = append(result.Errors, "standing rules: "+memErr.Error())
-	} else if searchOut != nil {
-		for _, item := range searchOut.Results {
-			result.StandingRules = append(result.StandingRules, item.Memory)
-		}
-	}
-
-	if orgErr != nil && memErr != nil && grErr != nil {
-		return result, memErr
-	}
-	return result, nil
 }

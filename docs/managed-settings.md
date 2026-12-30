@@ -210,17 +210,20 @@ in the macOS managed preferences domain `com.anthropic.claudecode`. `onFailure: 
 or later; with it, Claude Code blocks every shell command while the CLI is missing or broken. The package hook runs
 on every shell command and every file write or edit (`Write`, `Edit` and `MultiEdit`, which it checks when the file is
 a manifest), and returns at once for a command that is not an install and a file that is not a manifest. On Windows
-the package matcher is `Bash|PowerShell|Write|Edit|MultiEdit` and each hook uses the exec form.
+each hook uses the exec form. The `Stop` hook checks the uncommitted changes when Claude finishes.
 
 ```json
 {
   "hooks": {
     "PreToolUse": [
-      { "matcher": "Bash|Write|Edit|MultiEdit", "hooks": [{ "type": "command", "command": "/opt/nullify/bin/nullify packages check --hook claude-code", "timeout": 30, "onFailure": "block" }] },
+      { "matcher": "Bash|PowerShell|Write|Edit|MultiEdit", "hooks": [{ "type": "command", "command": "/opt/nullify/bin/nullify packages check --hook claude-code", "timeout": 30, "onFailure": "block" }] },
       { "matcher": "Bash|PowerShell", "hooks": [{ "type": "command", "command": "/opt/nullify/bin/nullify git check-hook --hook claude-code", "timeout": 30, "onFailure": "block" }] }
     ],
     "PostToolUse": [
-      { "matcher": "Edit|MultiEdit|Write", "hooks": [{ "type": "command", "command": "/opt/nullify/bin/nullify secrets scan-file --hook claude-code", "timeout": 30 }] }
+      { "matcher": "Edit|MultiEdit|Write|NotebookEdit", "hooks": [{ "type": "command", "command": "/opt/nullify/bin/nullify secrets scan-file --hook claude-code", "timeout": 30 }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "/opt/nullify/bin/nullify hooks stop --hook claude-code", "timeout": 30 }] }
     ]
   }
 }
@@ -277,6 +280,13 @@ matcher = "^apply_patch$"
 type = "command"
 command = "/opt/nullify/bin/nullify secrets scan-file --hook codex"
 timeout = 30
+
+[[hooks.Stop]]
+
+[[hooks.Stop.hooks]]
+type = "command"
+command = "/opt/nullify/bin/nullify hooks stop --hook codex"
+timeout = 30
 ```
 
 On Windows the folder key is `windows_managed_dir` and each command is `'"C:\Program Files\Nullify\bin\nullify.exe" ...'`,
@@ -309,6 +319,9 @@ Enterprise `hooks.json` at `/Library/Application Support/Cursor/hooks.json`, `/e
     ],
     "afterFileEdit": [
       { "command": "/opt/nullify/bin/nullify secrets scan-file --hook cursor", "timeout": 30 }
+    ],
+    "stop": [
+      { "command": "/opt/nullify/bin/nullify hooks stop --hook cursor", "timeout": 30 }
     ]
   }
 }
@@ -320,6 +333,19 @@ never `nullify:*` (which would include write tools). The same names are served b
 that `mcpAllowlist` replaces the user's in-app allowlist. Each user adds the server itself with
 `nullify integrate cursor --scope user`. With `--restrict-mcp`, the CLI says to add a command entry (or a URL entry
 with `--mcp-url`) to the MCP allowlist in the Cursor dashboard (Team Settings > MCP Configuration), with its warning.
+
+### GitHub Copilot CLI (`copilot`)
+
+A policy file, `policy.d/nullify.json`, in `/etc/github-copilot/` (macOS and Linux) or `C:\ProgramData\GitHub\Copilot\`
+(Windows). On macOS and Linux root must own the file, and only root may write to it. Copilot blocks each tool call
+that the hook matches while the CLI is missing or broken; a hook that takes too long does not block. Copilot in the
+cloud does not read the file. Each user adds the MCP server with `nullify integrate copilot --scope user`.
+
+### Gemini CLI (`gemini`)
+
+System settings with the hooks and the MCP server: `/Library/Application Support/GeminiCli/settings.json`,
+`/etc/gemini-cli/settings.json` or `C:\ProgramData\gemini-cli\settings.json`. Merge the keys into a file that you
+already deploy. Gemini CLI runs the tool call when the hook cannot start.
 
 ### VS Code (`vscode`)
 
@@ -385,7 +411,10 @@ configuration, a live enforcement canary and public registry reachability.
 Use `nullify-pkg status` to investigate a refusal.
 
 The deny setting covers unavailable or missing policies, unsupported ecosystems,
-unreadable inputs and checks above 50 packages or 4 MiB of install inputs.
+unreadable inputs and install inputs over 4 MiB. The package manager launcher
+checks larger installs in batches of up to 50 packages. All batches share
+the same 20-second deadline. Missing decisions stop the launcher even when
+earlier batches passed. Interactive and hook checks retain the 50-package limit.
 Preflight checks read inputs under the working directory, including npm
 lockfiles, pip requirements, basic Pixi manifests, Go module requirements,
 Cargo dependencies and literal Gemfile entries. Use exact versions for Go,

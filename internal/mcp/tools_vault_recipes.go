@@ -35,28 +35,28 @@ func registerExecutionRecipeTool(s *server.MCPServer, c *api.Client, d Defaults)
 			}
 			projectID := strings.TrimSpace(getStringArg(args, "project_id"))
 			if projectID != "" {
-				return redactToolResult(wrapTyped(c.ListContextRepositoriesRepositoryIdProjectsProjectIdExecutionRecipe(ctx, api.ListContextRepositoriesRepositoryIdProjectsProjectIdExecutionRecipeInput{
+				return wrapTyped(c.ListContextRepositoriesRepositoryIdProjectsProjectIdExecutionRecipe(ctx, api.ListContextRepositoriesRepositoryIdProjectsProjectIdExecutionRecipeInput{
 					RepositoryID: repoID,
 					ProjectID:    projectID,
-				})))
+				}))
 			}
 
 			data, err := doAPIGet(ctx, c, "/context/repositories/"+url.PathEscape(repoID)+"/execution-recipes", nil)
 			if err == nil && hasExecutionRecipePayload(data) {
-				return redactToolResult(wrapRaw(data, nil))
+				return wrapRaw(data, nil)
 			}
 			if err == nil || isHTTPStatus(err, http.StatusNotFound) || isHTTPStatus(err, http.StatusMethodNotAllowed) {
 				if fallback, fbErr := fetchPerProjectExecutionRecipes(ctx, c, repoID); fbErr == nil && len(fallback) > 0 {
-					return redactToolResult(wrapTyped(&struct {
+					return wrapTyped(&struct {
 						RepositoryID string                                            `json:"repositoryId"`
 						Resolutions  []models.EndpointsGetProjectExecutionRecipeOutput `json:"resolutions"`
 					}{
 						RepositoryID: repoID,
 						Resolutions:  fallback,
-					}, nil))
+					}, nil)
 				}
 			}
-			return redactToolResult(wrapRaw(data, err))
+			return wrapRaw(data, err)
 		},
 	)
 }
@@ -111,11 +111,11 @@ func registerVaultAndRecipeTools(s *server.MCPServer, c *api.Client, d Defaults)
 			if err := checkSecretInput("search", search); err != nil {
 				return toolError(err), nil
 			}
-			return redactToolResult(wrapTyped(c.ListContextVaultFiles(ctx, api.ListContextVaultFilesInput{
+			return wrapTyped(c.ListContextVaultFiles(ctx, api.ListContextVaultFilesInput{
 				Search: optionalString(search),
 				Limit:  optionalPositive(getIntArg(args, "limit", 0)),
 				Offset: optionalPositive(getIntArg(args, "offset", 0)),
-			})))
+			}))
 		},
 	)
 
@@ -134,13 +134,13 @@ func registerVaultAndRecipeTools(s *server.MCPServer, c *api.Client, d Defaults)
 			if docID == "" {
 				return toolError(errors.New("document_id is required")), nil
 			}
-			return redactToolResult(wrapTyped(c.ListContextVaultDocumentDocumentIdText(ctx, api.ListContextVaultDocumentDocumentIdTextInput{
+			return wrapTyped(c.ListContextVaultDocumentDocumentIdText(ctx, api.ListContextVaultDocumentDocumentIdTextInput{
 				DocumentID: docID,
 				StartPage:  optionalPositive(getIntArg(args, "start_page", 0)),
 				EndPage:    optionalPositive(getIntArg(args, "end_page", 0)),
 				MaxChars:   optionalPositive(getIntArg(args, "max_chars", 0)),
 				NextToken:  optionalString(getStringArg(args, "next_token")),
-			})))
+			}))
 		},
 	)
 }

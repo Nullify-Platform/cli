@@ -152,10 +152,9 @@ func addOrgArgument(s *server.MCPServer) {
 
 func registerOrgTools(s *server.MCPServer, orgs Orgs) {
 	s.AddTool(
-		mcp.NewTool(listOrganizationsTool,
+		readOnlyTool(listOrganizationsTool,
 			mcp.WithDescription("List the organizations your Nullify login can use on this host, which one calls use by default, "+
 				"and any not ready yet. Pass one as the org argument of another tool to run it as that organization."),
-			mcp.WithReadOnlyHintAnnotation(true),
 		),
 		func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			out, err := orgs.List(ctx)

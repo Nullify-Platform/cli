@@ -131,9 +131,6 @@ func (s *scan) installInputs(in install) []Package {
 			}
 		}
 		out = append(out, deps...)
-		if len(out) > maxPackages {
-			break
-		}
 	}
 	if len(out) == 0 {
 		return []Package{unknown}

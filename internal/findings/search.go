@@ -34,6 +34,16 @@ var Priorities = []string{"urgent", "important", "medium", "informational", "low
 // Statuses are the values that SearchOptions.Status accepts.
 var Statuses = []string{"open", "fixed", "false_positive", "accepted_risk"}
 
+// OpenMetricStates are the metric states that the dashboard counts as open. A
+// finding whose fix waits for a scan to confirm it is still open.
+var OpenMetricStates = []string{
+	string(models.MetricdefsStateOpen),
+	string(models.MetricdefsStateFixPendingVerification),
+}
+
+// PushScopeDescription says which findings a count of push scans leaves out.
+const PushScopeDescription = "Code, dependency, container and supply-chain findings that only a pull request scan found are not counted."
+
 // SearchOptions are the filters of the unified /admin/findings search.
 type SearchOptions struct {
 	// APITypes are FindingType values. Empty means all types.
@@ -44,6 +54,8 @@ type SearchOptions struct {
 	Priority   string
 	Repository string
 	Status     string
+	// MetricStates are the metric states to match, such as OpenMetricStates. Empty means all states.
+	MetricStates []string
 	// From and To are RFC 3339 bounds on the finding date.
 	From string
 	To   string
@@ -198,7 +210,7 @@ func decodeSearchPage(body []byte) (searchPage, error) {
 }
 
 func (o SearchOptions) query() (models.ModelsUnifiedFindingsQuery, error) {
-	query := models.ModelsUnifiedFindingsQuery{Type: o.APITypes}
+	query := models.ModelsUnifiedFindingsQuery{Type: o.APITypes, MetricState: o.MetricStates}
 	if !o.IncludePRBranches {
 		query.IsPushWorkflow = new(true)
 	}
