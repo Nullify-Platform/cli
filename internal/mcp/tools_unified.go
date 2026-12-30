@@ -35,8 +35,8 @@ func registerFindingWriteTools(s *server.MCPServer, c *api.Client) {
 	registerFixTool(s, c)
 }
 
-// findingsSearchScope tells a caller what the unified search leaves out.
-const findingsSearchScope = "The search returns triaged findings only: a finding whose triage has not finished or has failed is not listed."
+// findingsSearchScope tells a caller which findings the unified search lists.
+const findingsSearchScope = "The search also lists findings whose triage has not finished or has failed. Such a finding has the severity that the scanner reported."
 
 // repositoryFilterHelp describes how the unified search matches a repository.
 const repositoryFilterHelp = "Repository, owner/name preferred. It must match the stored name exactly, so a wrong name returns nothing. A bare name misses pentest findings that hold the full name. Cloud and bug hunt findings have no repository, so this filter excludes them."

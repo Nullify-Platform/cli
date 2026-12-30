@@ -101,6 +101,42 @@ func TestTheDefaultRepositoryFiltersMetrics(t *testing.T) {
 	}
 }
 
+func TestMetricsCountPushedFindingsOnly(t *testing.T) {
+	tests := []struct {
+		name   string
+		method string
+		params map[string]any
+		paths  []string
+	}{
+		{name: "overview", method: "tools/call", params: map[string]any{"name": "get_metrics_overview"}, paths: []string{"/admin/metrics/overview"}},
+		{name: "over time", method: "tools/call", params: map[string]any{"name": "get_metrics_over_time"}, paths: []string{"/admin/metrics/over-time"}},
+		{name: "trends", method: "tools/call", params: map[string]any{"name": "get_security_trends"}, paths: []string{"/admin/metrics/overview", "/admin/metrics/over-time"}},
+		{name: "posture resource", method: "resources/read", params: map[string]any{"uri": "nullify://posture"}, paths: []string{"/admin/metrics/overview"}},
+	}
+	for _, tt := range tests {
+		for _, repository := range []string{"", testRepository} {
+			t.Run(tt.name+" "+repository, func(t *testing.T) {
+				s, rec := newTestServerWith(t, orgsFor(map[string]string{"acme-web": "1001001"}, "acme-web"), ToolSetAll, Defaults{Repository: repository})
+
+				res := call(t, s, tt.method, tt.params)
+
+				require.Nil(t, res.Error)
+				require.False(t, res.Result.IsError, res.Result.Content)
+				for _, path := range tt.paths {
+					bodies := rec.bodiesTo(path)
+					require.Len(t, bodies, 1, path)
+					var sent struct {
+						Query map[string]any `json:"query"`
+					}
+					require.NoError(t, json.Unmarshal([]byte(bodies[0]), &sent))
+					require.Equal(t, true, sent.Query["isPushWorkflow"], path)
+					require.NotContains(t, sent.Query, "isArchived", path)
+				}
+			})
+		}
+	}
+}
+
 func TestThePostureResourceUsesTheDefaultRepository(t *testing.T) {
 	s, rec := newTestServer(t, orgsFor(map[string]string{"acme-web": "1001001"}, "acme-web"))
 
