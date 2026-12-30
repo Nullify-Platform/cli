@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -92,6 +93,15 @@ type recordedReport struct {
 	answer    string
 	answerErr []error
 	toolCalls []json.RawMessage
+	// turns holds each change of whether the agent waits for a message.
+	turns []bool
+}
+
+func (r *recordedReport) Turn(waits func() bool) {
+	now := waits()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.turns = slices.Compact(append(r.turns, now))
 }
 
 func (r *recordedReport) add(e string) {
@@ -213,6 +223,7 @@ func TestCodexDriverReplaysRecordedTurn(t *testing.T) {
 
 			require.NoError(t, drv.Stop(false))
 			require.NoError(t, <-exited)
+			require.Equal(t, []bool{false, true}, r.turns)
 			require.Zero(t, drv.PID())
 
 			r.mu.Lock()

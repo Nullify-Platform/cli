@@ -204,6 +204,7 @@ func (r *captureUpdateReport) Output(string)                                {}
 func (r *captureUpdateReport) Ask(agentwire.Request, Answerer)              {}
 func (r *captureUpdateReport) AnsweredAtHost(string, agentlink.AnswerValue) {}
 func (r *captureUpdateReport) Withdraw(string)                              {}
+func (r *captureUpdateReport) Turn(func() bool)                             {}
 
 func TestClaudeSubagentHooksRegisteredAndPopulateParentToolCallID(t *testing.T) {
 	settings := claudeHookSettings("/usr/local/bin/nullify")

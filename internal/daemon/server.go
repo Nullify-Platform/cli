@@ -117,6 +117,10 @@ type managedSession struct {
 	shells              *shells
 	gwProxy             *sessionGatewayProxy
 	releaseSubscription func()
+
+	turnMu sync.Mutex
+	// saying is set while the last update is a message of the agent that can go on.
+	saying bool
 }
 
 func (s *managedSession) addSubscriber() *subscriber {
@@ -1178,6 +1182,9 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 		go s.superviseDriver(sess)
 		if approvalsNote != "" {
 			s.noteSession(id, approvalsNote)
+		}
+		if req.Prompt == "" {
+			reporter{s: s, sess: sess}.Turn(func() bool { return true })
 		}
 		s.sendFirstPrompt(sess, req.Prompt)
 		return sess.journal.Info(), nil

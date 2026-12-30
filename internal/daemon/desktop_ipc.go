@@ -119,20 +119,23 @@ type AgentSessionsResponse struct {
 
 // AgentSessionView is one local session with its waiting state.
 type AgentSessionView struct {
-	ID         string        `json:"id"`
-	Name       string        `json:"name"`
-	Agent      string        `json:"agent"`
-	Status     string        `json:"status"`
-	Waiting    bool          `json:"waiting"`
-	WorkDir    string        `json:"workDir"`
-	Title      string        `json:"title,omitempty"`
-	RemoteID   string        `json:"remoteId,omitempty"`
-	OriginKind string        `json:"originKind,omitempty"`
-	Controller string        `json:"controller,omitempty"`
-	LinkDenied string        `json:"linkDenied,omitempty"`
-	Requests   []RequestView `json:"requests"`
-	CreatedAt  time.Time     `json:"createdAt"`
-	UpdatedAt  time.Time     `json:"updatedAt"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Agent   string `json:"agent"`
+	Status  string `json:"status"`
+	Waiting bool   `json:"waiting"`
+	// AwaitsMessage is true when the agent ended its answer and waits for the
+	// next message.
+	AwaitsMessage bool          `json:"awaitsMessage"`
+	WorkDir       string        `json:"workDir"`
+	Title         string        `json:"title,omitempty"`
+	RemoteID      string        `json:"remoteId,omitempty"`
+	OriginKind    string        `json:"originKind,omitempty"`
+	Controller    string        `json:"controller,omitempty"`
+	LinkDenied    string        `json:"linkDenied,omitempty"`
+	Requests      []RequestView `json:"requests"`
+	CreatedAt     time.Time     `json:"createdAt"`
+	UpdatedAt     time.Time     `json:"updatedAt"`
 }
 
 // RequestView is an open request of a local session.
@@ -154,7 +157,8 @@ func AgentSessionViews(infos []SessionInfo) []AgentSessionView {
 		}
 		out = append(out, AgentSessionView{
 			ID: info.ID, Name: info.Name, Agent: info.Agent, Status: info.Status, Waiting: len(info.Requests) > 0,
-			WorkDir: info.WorkDir, Title: info.Title, RemoteID: info.RemoteID, OriginKind: info.OriginKind,
+			AwaitsMessage: isActiveStatus(info.Status) && info.AwaitsMessage != nil && *info.AwaitsMessage,
+			WorkDir:       info.WorkDir, Title: info.Title, RemoteID: info.RemoteID, OriginKind: info.OriginKind,
 			Controller: info.Controller, LinkDenied: info.LinkDenied, Requests: reqs, CreatedAt: info.CreatedAt, UpdatedAt: info.UpdatedAt,
 		})
 	}

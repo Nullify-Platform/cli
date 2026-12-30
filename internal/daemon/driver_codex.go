@@ -498,22 +498,35 @@ func decisionName(raw json.RawMessage) string {
 	return name
 }
 
+// waits reports whether codex runs no turn. A turn of a subagent has a thread
+// of its own.
+func (d *codexDriver) waits() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.turnID == ""
+}
+
 func (d *codexDriver) notification(m peerMessage) {
 	switch m.Method {
 	case codexTurnStarted:
 		var n struct {
-			Turn struct {
+			ThreadID string `json:"threadId"`
+			Turn     struct {
 				ID string `json:"id"`
 			} `json:"turn"`
 		}
 		_ = json.Unmarshal(m.Params, &n)
 		d.mu.Lock()
-		d.turnID = n.Turn.ID
+		if n.ThreadID == d.threadID {
+			d.turnID = n.Turn.ID
+		}
 		d.mu.Unlock()
+		d.r.Turn(d.waits)
 
 	case codexTurnCompleted:
 		var n struct {
-			Turn struct {
+			ThreadID string `json:"threadId"`
+			Turn     struct {
 				ID     string `json:"id"`
 				Status string `json:"status"`
 				Error  *struct {
@@ -523,7 +536,9 @@ func (d *codexDriver) notification(m peerMessage) {
 		}
 		_ = json.Unmarshal(m.Params, &n)
 		d.mu.Lock()
-		d.turnID = ""
+		if n.ThreadID == d.threadID {
+			d.turnID = ""
+		}
 		var withdrawn []string
 		for id, o := range d.open {
 			if o.turnID == n.Turn.ID {
@@ -539,6 +554,7 @@ func (d *codexDriver) notification(m peerMessage) {
 			d.r.Output("\n[turn failed: " + n.Turn.Error.Message + "]\n")
 		}
 		d.r.Output("\n")
+		d.r.Turn(d.waits)
 
 	case codexRequestResolved:
 		var n struct {

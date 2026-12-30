@@ -271,13 +271,21 @@ func (d *acpDriver) Send(_ context.Context, text, model string) error {
 	return nil
 }
 
+func (d *acpDriver) waits() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return !d.turning
+}
+
 // turns runs the queued messages, one turn for each.
 func (d *acpDriver) turns() {
+	d.r.Turn(d.waits)
 	for {
 		d.mu.Lock()
 		if len(d.queue) == 0 || d.ctx.Err() != nil {
 			d.turning = false
 			d.mu.Unlock()
+			d.r.Turn(d.waits)
 			return
 		}
 		next := d.queue[0]

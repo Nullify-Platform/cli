@@ -24,6 +24,9 @@ type Session struct {
 	LastSeq  int64
 	Requests []agentwire.Request
 	Cancels  []agentwire.RequestCancel
+	// AwaitsMessage is true while the agent waits for the next message of a
+	// person, and nil when the host does not know.
+	AwaitsMessage *bool
 	// Pausable is set while the session runs as a process that this
 	// platform can stop and continue.
 	Pausable bool
@@ -96,7 +99,8 @@ type Local interface {
 	// session, or attaches to it when it runs. ended is called when the shell
 	// exits, after its last output.
 	OpenShell(ctx context.Context, localID, userID, n string, emit func([]byte), ended func()) (StreamSource, error)
-	// Shells returns the running shells of a person in a session, by number.
+	// Shells returns the running shells of a person in a session, in the order in
+	// which they opened.
 	Shells(localID, userID string) []agentwire.ShellTab
 	// EndShell ends shell n of a person and all that it started.
 	EndShell(localID, userID, n string) error

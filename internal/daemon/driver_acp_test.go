@@ -73,6 +73,7 @@ func TestACPDriverReplaysRecordedTurn(t *testing.T) {
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			require.Equal(t, tt.wantEvents, r.events)
+			require.Equal(t, []bool{false, true}, r.turns)
 			for _, err := range r.answerErr {
 				require.ErrorIs(t, err, nil)
 			}

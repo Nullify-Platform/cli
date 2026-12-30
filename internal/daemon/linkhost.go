@@ -171,6 +171,7 @@ func (h *LinkHost) Sessions() []agentlink.Session {
 			Acked:           acked,
 			LastSeq:         last,
 			Requests:        requests,
+			AwaitsMessage:   info.AwaitsMessage,
 			Cancels:         info.OutboundCancels,
 			Pausable:        sess.pausable(),
 			Terminal:        sess.hasTerminal(),

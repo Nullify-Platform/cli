@@ -30,6 +30,10 @@ type Report interface {
 	AnsweredAtHost(requestID string, value agentlink.AnswerValue)
 	// Withdraw records that a request is no longer needed.
 	Withdraw(requestID string)
+	// Turn records whether the agent ended its answer and waits for the next
+	// message of a person. waits reads the state of the agent now, so the last
+	// of the calls that run at once records the last state.
+	Turn(waits func() bool)
 }
 
 // Answerer delivers an answer to the backend in its native form.
@@ -75,12 +79,37 @@ type reporter struct {
 
 func (r reporter) Update(u agentwire.SessionUpdate) {
 	u = redactUpdate(u)
+	r.sess.turnMu.Lock()
+	r.sess.saying = u.SessionUpdate == agentwire.UpdateAgentMessage && (u.Meta == nil || !u.Meta.Nullify.Complete)
+	r.sess.turnMu.Unlock()
+	r.record(u)
+}
+
+func (r reporter) record(u agentwire.SessionUpdate) {
 	raw, err := json.Marshal(truncateUpdate(u, agentwire.MaxUpdateBytes))
 	if err != nil {
 		r.s.logf("encode session update: %v", err)
 		return
 	}
 	r.s.recordACP(r.sess, acpKindUpdate, raw)
+}
+
+func (r reporter) Turn(waits func() bool) {
+	r.sess.turnMu.Lock()
+	defer r.sess.turnMu.Unlock()
+	now := waits()
+	if before := r.sess.journal.Info().AwaitsMessage; before != nil && *before == now {
+		return
+	}
+	if now && r.sess.saying {
+		r.sess.saying = false
+		r.record(agentwire.SessionUpdate{SessionUpdate: agentwire.UpdateAgentMessage, Content: &agentwire.ContentBlock{Type: "text"},
+			Meta: &agentwire.UpdateMeta{Nullify: agentwire.UpdateNullify{Complete: true}}})
+	}
+	if err := r.sess.journal.UpdateInfo(func(si *SessionInfo) { si.AwaitsMessage = &now }); err != nil {
+		r.s.logf("save the end of a turn: %v", err)
+	}
+	r.s.changed(r.sess)
 }
 
 func (r reporter) Output(text string) {

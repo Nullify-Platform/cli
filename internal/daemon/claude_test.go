@@ -142,6 +142,15 @@ type fakeReport struct {
 	updates   []agentwire.SessionUpdate
 	answerers map[string]Answerer
 	requests  []agentwire.Request
+	// turns holds each change of whether the agent waits for a message.
+	turns []bool
+}
+
+func (f *fakeReport) Turn(waits func() bool) {
+	now := waits()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.turns = slices.Compact(append(f.turns, now))
 }
 
 func (f *fakeReport) Update(u agentwire.SessionUpdate) {
@@ -1096,6 +1105,38 @@ func TestClaudeObserverRepeatsEnter(t *testing.T) {
 				synctest.Wait()
 
 				require.Equal(t, tt.want, int(presses.Load()))
+				endObserver(o)
+			})
+		})
+	}
+}
+
+func TestClaudeObserverReportsTheEndOfAnAnswer(t *testing.T) {
+	const tool = `{"tool_use_id":"t1","tool_name":"Bash","tool_input":{"command":"make"}}`
+	type hook struct{ event, payload string }
+	started, prompted := hook{"SessionStart", `{"source":"startup"}`}, hook{"UserPromptSubmit", `{}`}
+	tests := []struct {
+		name  string
+		hooks []hook
+		want  []bool
+	}{
+		{name: "a session with no message yet", hooks: []hook{started}, want: []bool{true}},
+		{name: "an answer that ended", hooks: []hook{started, prompted, {"PreToolUse", tool}, {"Stop", `{}`}}, want: []bool{true, false, true}},
+		{name: "an answer that failed", hooks: []hook{started, prompted, {"StopFailure", `{}`}}, want: []bool{true, false, true}},
+		{name: "a background task that goes on", hooks: []hook{started, prompted, {"Stop", `{"background_tasks":[{"id":"b1"}]}`}}, want: []bool{true, false}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := &fakeReport{answerers: map[string]Answerer{}}
+				o := testObserver(t, false)
+				o.r = r
+				for _, h := range tt.hooks {
+					o.hook(h.event, json.RawMessage(h.payload))
+					synctest.Wait()
+				}
+
+				require.Equal(t, tt.want, r.turns)
 				endObserver(o)
 			})
 		})

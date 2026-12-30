@@ -428,7 +428,7 @@ func (c *conn) loop(ctx context.Context) (*conn, error) {
 		if err := c.pump(ctx); err != nil {
 			return nil, err
 		}
-		if err := c.reportCapabilities(ctx); err != nil {
+		if err := c.reportChanges(ctx); err != nil {
 			return nil, err
 		}
 		select {

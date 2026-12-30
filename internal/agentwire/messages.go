@@ -405,11 +405,16 @@ func (a RequestCancelAck) Validate() error {
 // refuse the heartbeat, which speaks for every session of the host.
 // SkipPermissions is what the agent runs with, which the owner of the host can
 // set against the session.start. It is nil when the host does not say.
+// AwaitsMessage is true while the agent waits for the next message of a person,
+// false while it works, and nil when the host does not know. A host sends a
+// heartbeat at once when it changes. An agent that waits for the answer to a
+// request is in its turn, so AwaitsMessage is false then.
 type HeartbeatSession struct {
 	SessionID       string   `json:"sessionId"`
 	Status          string   `json:"status"`
 	Capabilities    []string `json:"capabilities"`
 	SkipPermissions *bool    `json:"skipPermissions,omitempty"`
+	AwaitsMessage   *bool    `json:"awaitsMessage,omitempty"`
 }
 
 // SubscriptionCapacity reports a host profile alias and the tightest confirmed usage limit.

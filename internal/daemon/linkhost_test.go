@@ -502,6 +502,44 @@ func TestLinkHostReportsWhatTheBackendOffers(t *testing.T) {
 	}
 }
 
+// The link tells Nullify that an agent ended its answer, so that the session
+// does not look like one that works.
+func TestLinkHostReportsThatAnAgentWaitsForAMessage(t *testing.T) {
+	const (
+		codexPrompt = "Run the shell command `touch made.txt`, then use apply_patch to add a file hello.txt containing the line hi. Then reply done. Do nothing else."
+		acpPrompt   = "Create the file hello.txt with the text hi, then run the shell command: touch made.txt"
+		complete    = `{"sessionUpdate":"agent_message_chunk","content":{"type":"text"},"_meta":{"nullify":{"complete":true}}}`
+	)
+	tests := []struct{ name, agent, prompt, wantLast string }{
+		{name: "codex", agent: "codex", prompt: codexPrompt, wantLast: complete},
+		{name: "cursor-agent", agent: "cursor-agent", prompt: acpPrompt, wantLast: complete},
+		{name: "antigravity", agent: "antigravity", prompt: acpPrompt, wantLast: complete},
+		{name: "devin", agent: "devin", prompt: acpPrompt, wantLast: complete},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeCodex(t)
+			fakeACP(t, "cursor-agent", "agy", "devin")
+			srv, host, _ := newLinkTestServer(t)
+			_, err := srv.CreateSession(CreateSessionRequest{ID: "work-1", Agent: tc.agent, WorkDir: t.TempDir()})
+			require.NoError(t, err)
+			require.Equal(t, new(true), host.Sessions()[0].AwaitsMessage)
+
+			require.NoError(t, srv.SendInput("work-1", tc.prompt))
+
+			require.Eventually(t, func() bool {
+				for _, r := range srv.ListSessions()[0].Requests {
+					_ = srv.AnswerRequest(t.Context(), "work-1", r.RequestID, agentlink.AnswerValue{OptionID: agentlink.OptionAllowOnce}, agentwire.ViaHost, "")
+				}
+				items, err := host.Items("work-1", agentwire.Cursor{}, 1000)
+				return err == nil && len(items) > 1 && string(items[len(items)-1].Payload) == tc.wantLast
+			}, 20*time.Second, 20*time.Millisecond)
+			require.Eventually(t, func() bool { return *host.Sessions()[0].AwaitsMessage }, 5*time.Second, 20*time.Millisecond)
+			require.Equal(t, agentwire.StatusRunning, host.Sessions()[0].Status)
+		})
+	}
+}
+
 func TestLinkHostReportsASessionOnlyToItsInstance(t *testing.T) {
 	const other = "other.nullify.ai"
 	tests := []struct {

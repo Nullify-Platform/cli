@@ -385,6 +385,9 @@ type SessionInfo struct {
 	OriginID    string           `json:"originId,omitempty"`
 	TokenSource string           `json:"tokenSource,omitempty"`
 	Requests    []PendingRequest `json:"requests,omitempty"`
+	// AwaitsMessage is true while the agent waits for the next message of a
+	// person, and nil when the daemon does not know.
+	AwaitsMessage *bool `json:"awaitsMessage,omitempty"`
 	// Controller is the user who took over the session; empty when the
 	// agent drives it.
 	Controller string `json:"controller,omitempty"`

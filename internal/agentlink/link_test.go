@@ -605,12 +605,14 @@ func TestLinkReportsWhatEachSessionOffers(t *testing.T) {
 	}
 }
 
-func TestLinkReportsCapabilitiesOnlyWhenTheyChange(t *testing.T) {
+func TestLinkReportsASessionAtOnceWhenItChanges(t *testing.T) {
 	running := Session{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning, Terminal: true}
 	noTerminal, waiting, other := running, running, running
 	other.LocalID, other.RemoteID = "work-2", "remote-2"
 	noTerminal.Terminal = false
 	waiting.Status = agentwire.StatusPaused
+	works, answered := running, running
+	works.AwaitsMessage, answered.AwaitsMessage = new(false), new(true)
 	tests := []struct {
 		name  string
 		first []Session
@@ -620,6 +622,8 @@ func TestLinkReportsCapabilitiesOnlyWhenTheyChange(t *testing.T) {
 		{name: "a new session", first: []Session{other}, next: []Session{running, other}, want: 1},
 		{name: "a session that lost its terminal", first: []Session{running}, next: []Session{noTerminal}, want: 1},
 		{name: "a session that only changed status", first: []Session{running}, next: []Session{waiting}, want: 0},
+		{name: "an agent that ended its answer", first: []Session{works}, next: []Session{answered}, want: 1},
+		{name: "an agent that got a message", first: []Session{answered}, next: []Session{works}, want: 1},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

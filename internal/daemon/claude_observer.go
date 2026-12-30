@@ -1021,10 +1021,19 @@ func (o *claudeObserver) deliver(text string) error {
 	return msg.err
 }
 
-// flush delivers the messages that Claude can take now. Only one flush runs
+// flush delivers the messages that Claude can take now, and reports whether
+// Claude still waits for one.
+func (o *claudeObserver) flush() {
+	o.deliverQueue()
+	if r := o.report(); r != nil {
+		r.Turn(o.rests)
+	}
+}
+
+// deliverQueue delivers the messages that Claude can take now. Only one runs
 // at a time, so that the messages stay in order; it also delivers a message
 // that comes while it runs.
-func (o *claudeObserver) flush() {
+func (o *claudeObserver) deliverQueue() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.flushing {
@@ -1508,6 +1517,14 @@ func (o *claudeObserver) checkRests() {
 	}
 	o.closeAsks(answeredNo, func(*claudeAsk) bool { return true })
 	o.flush()
+}
+
+// rests reports whether Claude ended its turn and waits at its input box with
+// no message left to give it.
+func (o *claudeObserver) rests() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.idle && len(o.queue) == 0
 }
 
 // claudeNumbers matches the numbered options of a question.

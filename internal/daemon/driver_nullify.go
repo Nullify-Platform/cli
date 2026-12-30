@@ -47,6 +47,8 @@ type nullifyDriver struct {
 	texts   map[string]string
 	actions map[string]bool
 	stopped bool
+	// turning is set while the agent works on a message.
+	turning bool
 	err     error
 }
 
@@ -130,7 +132,23 @@ func (d *nullifyDriver) Send(ctx context.Context, text, model string) error {
 		}
 		text = sent
 	}
-	return d.agent.SendMessage(ctx, chat.Message{RequestID: ulid.Make().String(), Text: text, ModelID: model})
+	d.turn(true)
+	if err := d.agent.SendMessage(ctx, chat.Message{RequestID: ulid.Make().String(), Text: text, ModelID: model}); err != nil {
+		d.turn(false)
+		return err
+	}
+	return nil
+}
+
+func (d *nullifyDriver) turn(on bool) {
+	d.mu.Lock()
+	d.turning = on
+	d.mu.Unlock()
+	d.r.Turn(func() bool {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return !d.turning
+	})
 }
 
 // PID is the pid of the process host that runs the agent's commands, or 0
@@ -252,9 +270,11 @@ func (d *nullifyDriver) response(fr chat.ResponseFrame) {
 		d.r.Update(agentwire.SessionUpdate{SessionUpdate: agentwire.UpdateAgentMessage, Content: &agentwire.ContentBlock{Type: "text", Text: delta}})
 		d.r.Output(delta)
 	}
-	if fr.Status != chat.StatusInProgress {
-		d.endTurn(fr.RequestID)
+	if fr.Status == chat.StatusInProgress {
+		d.turn(true)
+		return
 	}
+	d.endTurn(fr.RequestID)
 }
 
 // endTurn ends the reply to requestID and runs the Stop hooks.
@@ -266,6 +286,7 @@ func (d *nullifyDriver) endTurn(requestID string) {
 	if d.hooks != nil {
 		d.notices(d.hooks.Stop(d.ctx))
 	}
+	d.turn(false)
 }
 
 func (d *nullifyDriver) pendingAction(fr chat.PendingActionFrame) {

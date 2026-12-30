@@ -67,6 +67,7 @@ func TestNullifyDriverMapsRecordedFrames(t *testing.T) {
 		answer     string
 		wantEvents []string
 		wantCalls  []string
+		wantTurns  []bool
 		wantErr    error
 	}{
 		{
@@ -79,6 +80,7 @@ func TestNullifyDriverMapsRecordedFrames(t *testing.T) {
 				"agent_message_chunk  findings.",
 			},
 			wantCalls: []string{"send hello"},
+			wantTurns: []bool{false, true},
 		},
 		{
 			name:   "pending action asks and the approve answer approves it",
@@ -89,6 +91,7 @@ func TestNullifyDriverMapsRecordedFrames(t *testing.T) {
 				"ask nx_act-1 Nullify wants to create ticket: Open a Jira ticket for the SQL injection (severity: medium) [allow_once,reject_once]",
 			},
 			wantCalls: []string{"send hello", "approve act-1"},
+			wantTurns: []bool{false},
 		},
 		{
 			name:   "pending action denied",
@@ -99,6 +102,7 @@ func TestNullifyDriverMapsRecordedFrames(t *testing.T) {
 				"ask nx_act-1 Nullify wants to create ticket: Open a Jira ticket for the SQL injection (severity: medium) [allow_once,reject_once]",
 			},
 			wantCalls: []string{"send hello", "deny act-1"},
+			wantTurns: []bool{false},
 		},
 		{
 			name: "a local change that the approval cuts offers only Deny",
@@ -111,6 +115,7 @@ func TestNullifyDriverMapsRecordedFrames(t *testing.T) {
 				"ask nx_act-2 Nullify wants to create(makefile): Makefile\n50 more lines are not shown, so this request offers only Deny. [reject_once]",
 			},
 			wantCalls: []string{"send hello", "deny act-2"},
+			wantTurns: []bool{false},
 		},
 		{
 			name:   "an unanswered action is withdrawn when the agent stops with an error",
@@ -123,6 +128,7 @@ func TestNullifyDriverMapsRecordedFrames(t *testing.T) {
 				"withdraw nx_act-1",
 			},
 			wantCalls: []string{"send hello"},
+			wantTurns: []bool{false},
 			wantErr:   errSocketGone,
 		},
 	}
@@ -148,6 +154,7 @@ func TestNullifyDriverMapsRecordedFrames(t *testing.T) {
 			require.ErrorIs(t, drv.Wait(), tt.wantErr)
 			require.Equal(t, tt.wantEvents, r.events)
 			require.Equal(t, tt.wantCalls, agent.calls)
+			require.Equal(t, tt.wantTurns, r.turns)
 		})
 	}
 }

@@ -455,7 +455,7 @@ type conn struct {
 	// refused holds the sessions that hello named and Nullify did not take:
 	// deleted in Nullify, or on another enrolment of this machine.
 	refused map[string]bool
-	// reported holds the capabilities of the last heartbeat (capabilitiesOf).
+	// reported holds what the last heartbeat said (reportOf).
 	reported map[string]string
 	acked    chan struct{}
 	helloOK  chan agentwire.HelloOK
@@ -768,16 +768,16 @@ func (c *conn) sendHeartbeat(ctx context.Context, live []agentwire.HeartbeatSess
 	if _, _, err := c.sendEnvelope(ctx, "", hb); err != nil {
 		return err
 	}
-	c.reported = capabilitiesOf(live)
+	c.reported = reportOf(live)
 	return nil
 }
 
-// reportCapabilities sends a heartbeat at once when the capabilities of a
-// session are not those of the last heartbeat, so a person does not wait a
-// heartbeat interval for the terminal of a new session.
-func (c *conn) reportCapabilities(ctx context.Context) error {
+// reportChanges sends a heartbeat at once when a session is not as in the last
+// heartbeat, so a person does not wait a heartbeat interval for the terminal of
+// a new session or for the end of an answer.
+func (c *conn) reportChanges(ctx context.Context) error {
 	live := c.liveSessions()
-	if maps.Equal(capabilitiesOf(live), c.reported) {
+	if maps.Equal(reportOf(live), c.reported) {
 		return nil
 	}
 	return c.sendHeartbeat(ctx, live)
@@ -789,18 +789,20 @@ func (c *conn) liveSessions() []agentwire.HeartbeatSession {
 	live := []agentwire.HeartbeatSession{}
 	for _, s := range c.l.opts.Local.Sessions() {
 		if s.RemoteID != "" && s.Status != "" && !c.isRefused(s.RemoteID) {
-			live = append(live, agentwire.HeartbeatSession{SessionID: s.RemoteID, Status: s.Status, Capabilities: c.capabilities(s), SkipPermissions: &s.SkipPermissions})
+			live = append(live, agentwire.HeartbeatSession{SessionID: s.RemoteID, Status: s.Status, Capabilities: c.capabilities(s), SkipPermissions: &s.SkipPermissions, AwaitsMessage: s.AwaitsMessage})
 		}
 	}
 	return live
 }
 
-// capabilitiesOf maps each session that offers something to its list.
-func capabilitiesOf(sessions []agentwire.HeartbeatSession) map[string]string {
+// reportOf maps each session that offers something to its list and to whether
+// its agent waits for a message.
+func reportOf(sessions []agentwire.HeartbeatSession) map[string]string {
 	out := map[string]string{}
 	for _, s := range sessions {
 		if len(s.Capabilities) > 0 {
-			out[s.SessionID] = strings.Join(s.Capabilities, ",")
+			awaits := s.AwaitsMessage != nil && *s.AwaitsMessage
+			out[s.SessionID] = fmt.Sprintf("%s %t", strings.Join(s.Capabilities, ","), awaits)
 		}
 	}
 	return out
