@@ -78,6 +78,16 @@ func TestResolvePersonaModePrecedence(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, auth.ModeDev, got)
 
+	// Server userType applies when no local mode is configured.
+	t.Setenv("NULLIFY_HOST", "acme.nullify.ai")
+	require.NoError(t, auth.SaveCachedProfile("acme.nullify.ai", "", auth.CachedProfile{
+		UserType: auth.UserTypeEmployee,
+	}))
+	got, err = resolvePersonaMode()
+	require.NoError(t, err)
+	require.Equal(t, auth.ModeWorkforce, got)
+
+	// Local config.json mode overrides server userType.
 	require.NoError(t, auth.SelectMode(auth.ModeSec))
 	got, err = resolvePersonaMode()
 	require.NoError(t, err)
@@ -87,6 +97,11 @@ func TestResolvePersonaModePrecedence(t *testing.T) {
 	got, err = resolvePersonaMode()
 	require.NoError(t, err)
 	require.Equal(t, auth.ModeDev, got)
+
+	modeFlag = "workforce"
+	got, err = resolvePersonaMode()
+	require.NoError(t, err)
+	require.Equal(t, auth.ModeWorkforce, got)
 
 	modeFlag = "sec"
 	got, err = resolvePersonaMode()
@@ -178,6 +193,52 @@ func TestChatHomeWidgetsForDevAndSec(t *testing.T) {
 	require.Equal(t, "overrides", secSections[1].Command)
 	require.Equal(t, "agents", secSections[2].Command)
 	require.Contains(t, secSections[2].Summary, "1 needs approval")
+
+	workSections, err := widgets(context.Background(), auth.ModeWorkforce)
+	require.NoError(t, err)
+	require.Empty(t, workSections)
+}
+
+func TestChatHomeWidgetsTeamLeaderRulesReminder(t *testing.T) {
+	t.Run("shows reminder when a led team has no ground rules", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			require.Equal(t, "/admin/teams", r.URL.Path)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"teams":[{"id":"t-pay","name":"Payments","groundRules":[]},{"id":"t-core","name":"Core","groundRules":[{"id":"r1","title":"Rule","description":"Desc"}]}]}`)
+		}))
+		defer srv.Close()
+
+		c := &api.Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
+		widgets := chatHomeWidgetsWithProfile(func(context.Context) (*api.Client, error) { return c, nil }, nil, []string{"t-pay", "t-core"})
+
+		devSections, err := widgets(context.Background(), auth.ModeDev)
+		require.NoError(t, err)
+		require.Len(t, devSections, 2)
+		require.Equal(t, "rules", devSections[1].Command)
+		require.Equal(t, "Team ways of working", devSections[1].Label)
+		require.Contains(t, devSections[1].Summary, "Payments has no ways of working yet")
+		require.Contains(t, devSections[1].Summary, "--team t-pay")
+
+		workSections, err := widgets(context.Background(), auth.ModeWorkforce)
+		require.NoError(t, err)
+		require.Len(t, workSections, 1)
+		require.Equal(t, "rules", workSections[0].Command)
+	})
+
+	t.Run("hides reminder when all led teams already have ground rules", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"teams":[{"id":"t-core","name":"Core","groundRules":[{"id":"r1","title":"Rule","description":"Desc"}]}]}`)
+		}))
+		defer srv.Close()
+
+		c := &api.Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
+		widgets := chatHomeWidgetsWithProfile(func(context.Context) (*api.Client, error) { return c, nil }, nil, []string{"t-core"})
+
+		workSections, err := widgets(context.Background(), auth.ModeWorkforce)
+		require.NoError(t, err)
+		require.Empty(t, workSections)
+	})
 }
 
 func TestChatFleetProviderRichAttach(t *testing.T) {

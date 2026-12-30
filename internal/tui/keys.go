@@ -543,6 +543,11 @@ var (
 		"agents": 14, "agent": 15, "workflow": 16, "mode": 17, "search": 18,
 		"status": 19, "review": 20,
 	}
+	workforceCompletionPriority = map[string]int{
+		"home": 1, "help": 2, "clear": 3,
+		"inbox": 4, "search": 5, "rules": 6, "status": 7,
+		"resume": 8, "mode": 9, "model": 10, "usage": 11,
+	}
 )
 
 func (m *model) orderCompletionsByMode(typed string) {
@@ -555,6 +560,8 @@ func (m *model) orderCompletionsByMode(typed string) {
 		priority = devCompletionPriority
 	case auth.ModeSec:
 		priority = secCompletionPriority
+	case auth.ModeWorkforce:
+		priority = workforceCompletionPriority
 	default:
 		return
 	}

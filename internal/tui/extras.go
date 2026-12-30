@@ -174,6 +174,12 @@ func (m model) switchSession(opts Options) (model, tea.Cmd) {
 	if opts.PersonaMode == "" {
 		opts.PersonaMode = m.personaMode
 	}
+	if opts.UserType == "" {
+		opts.UserType = m.opts.UserType
+	}
+	if len(opts.LeadTeamIDs) == 0 && len(m.opts.LeadTeamIDs) > 0 {
+		opts.LeadTeamIDs = slices.Clone(m.opts.LeadTeamIDs)
+	}
 	end := m.endChat()
 	m = m.restoreQueue()
 

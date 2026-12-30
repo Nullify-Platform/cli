@@ -169,8 +169,12 @@ type Options struct {
 	Doctor func(ctx context.Context) []DoctorCheck
 	// Usage returns the usage and cost of the chat since a time, for /usage and /cost. Nil turns them off.
 	Usage func(ctx context.Context, chatID string, since time.Time) (string, error)
-	// PersonaMode selects Developer ("dev") or Security Engineer ("sec") mode. Empty preserves the default view.
+	// PersonaMode selects Developer ("dev"), Security Engineer ("sec"), or Workforce ("workforce") mode. Empty preserves the default view.
 	PersonaMode auth.PersonaMode
+	// UserType is the caller's canonical persona (security_leader, engineering_leader, security_engineer, software_engineer, employee).
+	UserType string
+	// LeadTeamIDs are the team IDs that the authenticated user leads.
+	LeadTeamIDs []string
 	// OnModeChange persists or reacts to /mode switches. When nil and StateDir is set, /mode writes config.json in StateDir.
 	OnModeChange func(mode auth.PersonaMode) error
 	// BudgetSummary is an optional pre-formatted personal AI budget string shown in the status bar and Home dashboard.

@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/api/models"
+	"github.com/nullify-platform/cli/internal/apierror"
 	"github.com/nullify-platform/cli/internal/output"
 	"github.com/nullify-platform/cli/internal/settings"
 	"github.com/spf13/cobra"
@@ -128,7 +130,17 @@ func readTeamRules(ctx context.Context, c *api.Client, teamID string) (teamRules
 }
 
 func saveTeamRules(ctx context.Context, c *api.Client, rules teamRules) (teamRules, error) {
-	in := api.PatchAdminTeamsTeamIDInput{TeamID: rules.TeamID, GroundRules: append([]models.ModelsGroundRule{}, rules.Rules...)}
+	payload := append([]models.ModelsGroundRule{}, rules.Rules...)
+	updated, err := c.PutTeamGroundRules(ctx, rules.TeamID, payload)
+	if err == nil {
+		rules.Rules = updated
+		return rules, nil
+	}
+	var apiErr *apierror.APIError
+	if !errors.As(err, &apiErr) || (apiErr.StatusCode != http.StatusNotFound && apiErr.StatusCode != http.StatusMethodNotAllowed) {
+		return teamRules{}, err
+	}
+	in := api.PatchAdminTeamsTeamIDInput{TeamID: rules.TeamID, GroundRules: payload}
 	out, err := c.PatchAdminTeamsTeamID(ctx, in)
 	if err != nil {
 		return teamRules{}, err

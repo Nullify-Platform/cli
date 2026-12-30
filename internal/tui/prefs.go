@@ -492,6 +492,12 @@ func (m model) defaultStatus(remaining int) string {
 			posture += retry
 		}
 		ordered = []string{org, posture, fleetPart, budget, modelName, mode, repo, branch, selection}
+	case auth.ModeWorkforce:
+		if len(m.opts.Models) > 0 {
+			modelName = take(m.modelLabel())
+		}
+		takeBudget()
+		ordered = []string{org, modelName, mode, budget}
 	default:
 		if len(m.opts.Models) > 0 {
 			modelName = take(m.modelLabel())

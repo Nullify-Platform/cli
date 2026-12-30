@@ -46,8 +46,9 @@ type CommandResult = tui.CommandResult
 type PersonaMode = auth.PersonaMode
 
 const (
-	ModeDev = auth.ModeDev
-	ModeSec = auth.ModeSec
+	ModeDev       = auth.ModeDev
+	ModeSec       = auth.ModeSec
+	ModeWorkforce = auth.ModeWorkforce
 )
 
 // Budget and Home dashboard types.

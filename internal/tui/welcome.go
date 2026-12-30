@@ -40,12 +40,37 @@ type shortcut struct {
 	name, description string
 }
 
+func (m model) activeUserType() string {
+	ut, ok := auth.ParseUserType(m.opts.UserType)
+	if !ok {
+		return ""
+	}
+	if m.personaMode != "" && auth.ModeForUserType(ut) != m.personaMode {
+		return ""
+	}
+	return ut
+}
+
 func (m model) personaSubtitle() string {
+	switch m.activeUserType() {
+	case auth.UserTypeSecurityLeader:
+		return "Security leader · Executive posture, campaigns & governance"
+	case auth.UserTypeEngineeringLeader:
+		return "Engineering leader · Team delivery, PR velocity & ways of working"
+	case auth.UserTypeSecurityEngineer:
+		return "Security engineer · Product security & SecOps command center"
+	case auth.UserTypeSoftwareEngineer:
+		return "Software engineer · Autonomous software factory with built-in security"
+	case auth.UserTypeEmployee:
+		return "Employee · Enterprise AI assistant & security guidance"
+	}
 	switch m.personaMode {
 	case auth.ModeDev:
 		return "Developer Mode · Autonomous software factory with built-in security"
 	case auth.ModeSec:
 		return "Security Engineer Mode · Product security & SecOps command center"
+	case auth.ModeWorkforce:
+		return "Workforce Mode · Enterprise AI assistant & security guidance"
 	default:
 		return ""
 	}
@@ -109,13 +134,34 @@ func (m model) welcome(height int) ([]string, []welcomeLink) {
 		security := []shortcut{{"inbox", "Action items"}, {"reviews", "PR reviews"}, {"search", "Search Nullify"}, {"findings", "Open findings"}, {"campaigns", "Remediation campaigns"}, {"posture", "Risk summary"}, {"network", "Cloud network"}}
 		leftTitle := "Security"
 		rightTitle := "Workspace"
-		switch m.personaMode {
-		case auth.ModeDev:
-			leftTitle = "Developer"
-			security = []shortcut{{"inbox", "Action items"}, {"reviews", "PR reviews"}, {"tickets", "Assigned tickets"}, {"review", "Security review"}, {"findings", "Repo findings"}, {"posture", "Repo security"}, {"search", "Search Nullify"}}
-		case auth.ModeSec:
+		switch m.activeUserType() {
+		case auth.UserTypeSecurityLeader:
+			leftTitle = "Security leadership"
+			security = []shortcut{{"posture", "Posture summary"}, {"campaigns", "Active campaigns"}, {"inbox", "AppSec inbox"}, {"overrides", "Policy overrides"}, {"rules", "Ways of working"}, {"search", "Search Nullify"}}
+		case auth.UserTypeEngineeringLeader:
+			leftTitle = "Engineering leadership"
+			security = []shortcut{{"reviews", "PR reviews"}, {"tickets", "Team tickets"}, {"inbox", "Action items"}, {"rules", "Ways of working"}, {"posture", "Repo security"}, {"search", "Search Nullify"}}
+		case auth.UserTypeSecurityEngineer:
 			leftTitle = "SecOps"
 			security = []shortcut{{"inbox", "AppSec inbox"}, {"campaigns", "Active campaigns"}, {"posture", "Posture summary"}, {"findings", "Open findings"}, {"network", "Cloud network"}, {"approvals", "Pending approvals"}, {"search", "Search Nullify"}}
+		case auth.UserTypeSoftwareEngineer:
+			leftTitle = "Developer"
+			security = []shortcut{{"inbox", "Action items"}, {"reviews", "PR reviews"}, {"tickets", "Assigned tickets"}, {"review", "Security review"}, {"findings", "Repo findings"}, {"posture", "Repo security"}, {"search", "Search Nullify"}}
+		case auth.UserTypeEmployee:
+			leftTitle = "Workforce"
+			security = []shortcut{{"inbox", "Action items"}, {"search", "Search Nullify"}, {"rules", "Ways of working"}, {"status", "Session status"}}
+		default:
+			switch m.personaMode {
+			case auth.ModeDev:
+				leftTitle = "Developer"
+				security = []shortcut{{"inbox", "Action items"}, {"reviews", "PR reviews"}, {"tickets", "Assigned tickets"}, {"review", "Security review"}, {"findings", "Repo findings"}, {"posture", "Repo security"}, {"search", "Search Nullify"}}
+			case auth.ModeSec:
+				leftTitle = "SecOps"
+				security = []shortcut{{"inbox", "AppSec inbox"}, {"campaigns", "Active campaigns"}, {"posture", "Posture summary"}, {"findings", "Open findings"}, {"network", "Cloud network"}, {"approvals", "Pending approvals"}, {"search", "Search Nullify"}}
+			case auth.ModeWorkforce:
+				leftTitle = "Workforce"
+				security = []shortcut{{"inbox", "Action items"}, {"search", "Search Nullify"}, {"rules", "Ways of working"}, {"status", "Session status"}}
+			}
 		}
 
 		if len(homeRows) > 0 && height >= len(lines)+3 {
@@ -224,11 +270,22 @@ func (m model) welcome(height int) ([]string, []welcomeLink) {
 		}
 	} else if m.opts.Connect == nil && m.input.Value() == "" && width >= 30 && height > len(lines) {
 		compact := "/inbox · /findings · /agents · /help"
-		switch m.personaMode {
-		case auth.ModeDev:
-			compact = "/reviews · /tickets · /review · /agents · /help"
-		case auth.ModeSec:
-			compact = "/inbox · /campaigns · /posture · /overrides · /agents · /help"
+		switch m.activeUserType() {
+		case auth.UserTypeSecurityLeader:
+			compact = "/posture · /campaigns · /inbox · /rules · /help"
+		case auth.UserTypeEngineeringLeader:
+			compact = "/reviews · /tickets · /rules · /agents · /help"
+		case auth.UserTypeEmployee:
+			compact = "/inbox · /search · /rules · /status · /help"
+		default:
+			switch m.personaMode {
+			case auth.ModeDev:
+				compact = "/reviews · /tickets · /review · /agents · /help"
+			case auth.ModeSec:
+				compact = "/inbox · /campaigns · /posture · /overrides · /agents · /help"
+			case auth.ModeWorkforce:
+				compact = "/inbox · /search · /rules · /status · /help"
+			}
 		}
 		lines = append(lines, ansi.Truncate(m.theme.Muted.Render("Commands: "+compact), width, "…"))
 	}

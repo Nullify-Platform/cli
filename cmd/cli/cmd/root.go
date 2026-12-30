@@ -74,7 +74,7 @@ func prepareCommand(cmd *cobra.Command, _ []string) error {
 	}
 	if flag := cmd.Flags().Lookup("mode"); flag != nil && flag.Changed && flag == cmd.Root().PersistentFlags().Lookup("mode") {
 		if _, err := auth.ParsePersonaMode(modeFlag); err != nil {
-			return usageError("invalid --mode %q: choose dev or sec", modeFlag)
+			return usageError("invalid --mode %q: choose dev, sec, or workforce", modeFlag)
 		}
 	}
 	if noColor || os.Getenv("NO_COLOR") != "" {
@@ -192,7 +192,7 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&host, "host", "", "Nullify Cloud (nullify.ai), dedicated instance (acme.nullify.ai) or self-hosted API (https://nullify.example.com/api)")
 	rootCmd.PersistentFlags().StringVar(&caBundle, "ca-bundle", "", "PEM file of extra certificate authorities to trust, for a self-hosted install behind a private CA (default $NULLIFY_CA_BUNDLE, then the one saved at sign-in)")
 	rootCmd.PersistentFlags().StringVar(&orgFlag, "org", "", "Organization to run as, by name or id, when your login covers several (see 'nullify org list')")
-	rootCmd.PersistentFlags().StringVar(&modeFlag, "mode", "", "Persona mode: dev (Developer) or sec (Security Engineer) (default $NULLIFY_MODE or saved config)")
+	rootCmd.PersistentFlags().StringVar(&modeFlag, "mode", "", "Persona mode: dev (Developer), sec (Security Engineer), or workforce (Workforce) (default $NULLIFY_MODE, saved config, or your profile)")
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "Enable verbose logging")
 	rootCmd.PersistentFlags().BoolVarP(&debug, "debug", "d", false, "Enable debug logging")
 	rootCmd.PersistentFlags().StringVarP(&outputFmt, "output", "o", "", "Output format (table in a terminal, json in a pipe, yaml, or sarif for findings)")
@@ -257,23 +257,31 @@ func init() {
 }
 
 func resolvePersonaMode() (auth.PersonaMode, error) {
+	return resolvePersonaModeFor(profileUserType(localCachedProfile()))
+}
+
+func resolvePersonaModeFor(serverUserType string) (auth.PersonaMode, error) {
 	if strings.TrimSpace(modeFlag) != "" {
 		mode, err := auth.ParsePersonaMode(modeFlag)
 		if err != nil {
-			return "", usageError("invalid --mode %q: choose dev or sec", modeFlag)
+			return "", usageError("invalid --mode %q: choose dev, sec, or workforce", modeFlag)
 		}
 		return mode, nil
 	}
 	if envMode := strings.TrimSpace(os.Getenv("NULLIFY_MODE")); envMode != "" {
 		mode, err := auth.ParsePersonaMode(envMode)
 		if err != nil {
-			return "", usageError("invalid NULLIFY_MODE %q: choose dev or sec", envMode)
+			return "", usageError("invalid NULLIFY_MODE %q: choose dev, sec, or workforce", envMode)
 		}
 		return mode, nil
 	}
-	mode, err := auth.ResolveMode("", auth.ModeDev)
+	fallback := auth.ModeForUserType(serverUserType)
+	if fallback == "" {
+		fallback = auth.ModeDev
+	}
+	mode, err := auth.ResolveMode("", fallback)
 	if err != nil {
-		return auth.ModeDev, nil
+		return fallback, nil
 	}
 	return mode, nil
 }

@@ -47,6 +47,7 @@ var privateRoutes = map[string]string{
 // unreleasedRoutes are method and path pairs that hand-written code calls only when the server advertises them, and
 // that the vendored spec does not list yet because the server release that adds them is not in it.
 var unreleasedRoutes = map[string]string{
+	"PUT /admin/access/me/user-type":      "nullify profile: updates the authenticated caller's canonical userType",
 	" /auth/ai-gateway/token":             "nullify gateway & gateway chat backend: mints short-lived AI Gateway token",
 	" /manager/agent-gateway/v1/mcp":      "nullify tool / gateway client: invokes tenant MCP tools through the agent gateway",
 	" /manager/agent-gateway/v1/tools":    "nullify tool / gateway client: lists tenant tools through the agent gateway",

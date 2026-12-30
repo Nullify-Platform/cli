@@ -416,12 +416,16 @@ func (p *personaTracker) Get() auth.PersonaMode {
 	return p.mode
 }
 
-func (p *personaTracker) Select(mode auth.PersonaMode) error {
+func (p *personaTracker) Set(mode auth.PersonaMode) {
 	if p != nil {
 		p.mu.Lock()
 		p.mode = mode
 		p.mu.Unlock()
 	}
+}
+
+func (p *personaTracker) Select(mode auth.PersonaMode) error {
+	p.Set(mode)
 	return auth.SelectMode(mode)
 }
 
@@ -548,7 +552,8 @@ func runChatTUI(cmd *cobra.Command, prompt string, opts chatOptions) error {
 	if err != nil {
 		return err
 	}
-	personaMode, err := resolvePersonaMode()
+	profile := ensureUserTypeInteractive(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout())
+	personaMode, err := resolvePersonaModeFor(profileUserType(profile))
 	if err != nil {
 		return err
 	}
@@ -579,6 +584,8 @@ func runChatTUI(cmd *cobra.Command, prompt string, opts chatOptions) error {
 		Color:        !noColor,
 		Version:      logger.Version,
 		PersonaMode:  personaMode,
+		UserType:     profileUserType(profile),
+		LeadTeamIDs:  profileLeadTeamIDs(profile),
 		OnModeChange: auth.SelectMode,
 	}
 	if home, err := os.UserHomeDir(); err == nil && !usesMachineToken() && (cfg.Backend == auth.BackendWebSocket || cfg.Backend == auth.BackendGateway) {
@@ -636,6 +643,11 @@ func connectChat(ctx context.Context, backend, prompt string, opts chatOptions, 
 
 	tracker := newPersonaTracker(personaMode)
 	wiring := wireChatWithPersona(ctx, setup, local, cwd, ulid.Make().String(), tracker.Get)
+	profile := fetchAndCacheCallerProfile(ctx, setup.auth, wiring.client)
+	if resolved, rErr := resolvePersonaModeFor(profileUserType(profile)); rErr == nil {
+		personaMode = resolved
+		tracker.Set(personaMode)
+	}
 	fleet := chatFleetProvider(defaultLocalDaemonClient, wiring.client)
 	switcher := liveBackendSwitcher(opts, mode, tracker, cwd, repo, logPath)
 
@@ -683,11 +695,13 @@ func connectChat(ctx context.Context, backend, prompt string, opts chatOptions, 
 		Doctor:          wiring.doctor,
 		Usage:           wiring.usage,
 		PersonaMode:     personaMode,
+		UserType:        profileUserType(profile),
+		LeadTeamIDs:     profileLeadTeamIDs(profile),
 		OnModeChange:    tracker.Select,
 		Budget:          chatBudgetFetcher(wiring.clientFn),
 		Fleet:           fleet,
 		Assistant:       newChatAssistantRunner(setup.auth, wiring.clientFn, setup.rest.Query, cwd),
-		HomeWidgets:     chatHomeWidgets(wiring.clientFn, fleet),
+		HomeWidgets:     chatHomeWidgetsWithProfile(wiring.clientFn, fleet, profileLeadTeamIDs(profile)),
 		Notices:         wiring.notices,
 		Info:            wiring.info,
 		IDE:             newIDEBridge(cwd, local.home, local.engine),
@@ -883,8 +897,12 @@ func runGatewayPrint(ctx context.Context, cmd *cobra.Command, prompt string, opt
 	for _, line := range append(wiring.info, wiring.notices...) {
 		notice(chat.SafeLine(line))
 	}
+	profile := fetchAndCacheCallerProfile(ctx, setup.auth, conn.api)
+	if resolved, rErr := resolvePersonaModeFor(profileUserType(profile)); rErr == nil {
+		personaMode = resolved
+	}
 
-	session, err := conn.newSession(ctx, local, opts.modelID, personaMode, nullifymcp.Defaults{Repository: repoFullName(repo), WorkspaceDir: cwd}, printAsker{})
+	session, err := conn.newSessionWithProfile(ctx, local, opts.modelID, personaMode, profile, nullifymcp.Defaults{Repository: repoFullName(repo), WorkspaceDir: cwd}, printAsker{})
 	if err != nil {
 		return err
 	}
@@ -897,11 +915,14 @@ func runGatewayPrint(ctx context.Context, cmd *cobra.Command, prompt string, opt
 
 	message := printMessage(chat.General{LocalTools: true}, local, repo, cwd, prompt, memory)
 	message.ModelID = session.Model()
-	if personaMode != "" {
+	if personaMode != "" || profileUserType(profile) != "" || len(profileLeadTeamIDs(profile)) > 0 {
 		message.ExtraSystemPrompt = chat.ExtraSystemPrompt(chat.PromptContext{
 			Cwd: cwd, Repo: repo, OS: runtime.GOOS, Mode: string(local.mode()),
-			PersonaMode: string(personaMode), LocalTools: local.executor != nil,
-			RepoSent: message.LocalRepository != nil,
+			PersonaMode: string(personaMode),
+			UserType:    profileUserType(profile),
+			LeadTeamIDs: profileLeadTeamIDs(profile),
+			LocalTools:  local.executor != nil,
+			RepoSent:    message.LocalRepository != nil,
 		})
 	}
 	if err := session.SendMessage(ctx, message); err != nil {

@@ -16,7 +16,7 @@ import (
 	"github.com/nullify-platform/cli/internal/statefile"
 )
 
-// PersonaMode selects the CLI experience between developer and security engineer workflows.
+// PersonaMode selects the CLI experience between developer, security engineer, and workforce workflows.
 type PersonaMode string
 
 const (
@@ -24,31 +24,111 @@ const (
 	ModeDev PersonaMode = "dev"
 	// ModeSec selects the Security Engineer persona (autonomous product security and SecOps command center).
 	ModeSec PersonaMode = "sec"
+	// ModeWorkforce selects the Workforce persona (enterprise AI assistant with built-in security guidance).
+	ModeWorkforce PersonaMode = "workforce"
 )
+
+// Canonical server userType values returned by GET /admin/access/me and accepted by PUT /admin/access/me/user-type.
+const (
+	UserTypeSecurityLeader    = "security_leader"
+	UserTypeEngineeringLeader = "engineering_leader"
+	UserTypeSecurityEngineer  = "security_engineer"
+	UserTypeSoftwareEngineer  = "software_engineer"
+	UserTypeEmployee          = "employee"
+)
+
+// AllUserTypes returns the five canonical userType values in display order.
+func AllUserTypes() []string {
+	return []string{
+		UserTypeSecurityLeader,
+		UserTypeEngineeringLeader,
+		UserTypeSecurityEngineer,
+		UserTypeSoftwareEngineer,
+		UserTypeEmployee,
+	}
+}
+
+// ParseUserType normalizes a canonical userType value (accepting underscores, hyphens, or spaces).
+func ParseUserType(raw string) (string, bool) {
+	norm := strings.ToLower(strings.TrimSpace(raw))
+	norm = strings.ReplaceAll(norm, "-", "_")
+	norm = strings.Join(strings.Fields(norm), "_")
+	switch norm {
+	case UserTypeSecurityLeader, UserTypeEngineeringLeader, UserTypeSecurityEngineer, UserTypeSoftwareEngineer, UserTypeEmployee:
+		return norm, true
+	default:
+		return "", false
+	}
+}
+
+// UserTypeDisplayName returns the human-readable display label for a canonical userType.
+func UserTypeDisplayName(ut string) string {
+	canonical, ok := ParseUserType(ut)
+	if !ok {
+		return ""
+	}
+	switch canonical {
+	case UserTypeSecurityLeader:
+		return "Security leader"
+	case UserTypeEngineeringLeader:
+		return "Engineering leader"
+	case UserTypeSecurityEngineer:
+		return "Security engineer"
+	case UserTypeSoftwareEngineer:
+		return "Software engineer"
+	case UserTypeEmployee:
+		return "Employee"
+	default:
+		return ""
+	}
+}
+
+// ModeForUserType maps a canonical userType to its default CLI PersonaMode.
+// It returns an empty PersonaMode for unset or unrecognized values.
+func ModeForUserType(ut string) PersonaMode {
+	canonical, ok := ParseUserType(ut)
+	if !ok {
+		return ""
+	}
+	switch canonical {
+	case UserTypeSecurityLeader, UserTypeSecurityEngineer:
+		return ModeSec
+	case UserTypeEngineeringLeader, UserTypeSoftwareEngineer:
+		return ModeDev
+	case UserTypeEmployee:
+		return ModeWorkforce
+	default:
+		return ""
+	}
+}
 
 // ErrInvalidMode reports an unsupported persona mode value.
 var ErrInvalidMode = errors.New("invalid persona mode")
 
-// ValidateMode accepts only ModeDev and ModeSec.
+// ValidateMode accepts only ModeDev, ModeSec, and ModeWorkforce.
 func ValidateMode(mode PersonaMode) error {
 	switch mode {
-	case ModeDev, ModeSec:
+	case ModeDev, ModeSec, ModeWorkforce:
 		return nil
 	default:
-		return fmt.Errorf("%w %q; choose dev or sec", ErrInvalidMode, mode)
+		return fmt.Errorf("%w %q; choose dev, sec, or workforce", ErrInvalidMode, mode)
 	}
 }
 
-// ParsePersonaMode normalizes user input such as "dev", "developer", "sec", or "security".
+// ParsePersonaMode normalizes user input such as "dev", "sec", "workforce", aliases, or canonical userType values.
 func ParsePersonaMode(raw string) (PersonaMode, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "dev", "developer":
 		return ModeDev, nil
 	case "sec", "security", "appsec", "secops":
 		return ModeSec, nil
-	default:
-		return "", fmt.Errorf("%w %q; choose dev or sec", ErrInvalidMode, raw)
+	case "workforce", "work", "employee", "general":
+		return ModeWorkforce, nil
 	}
+	if ut, ok := ParseUserType(raw); ok {
+		return ModeForUserType(ut), nil
+	}
+	return "", fmt.Errorf("%w %q; choose dev, sec, or workforce", ErrInvalidMode, raw)
 }
 
 // Label returns the human-readable name for the persona mode.
@@ -58,6 +138,8 @@ func (m PersonaMode) Label() string {
 		return "Developer"
 	case ModeSec:
 		return "Security Engineer"
+	case ModeWorkforce:
+		return "Workforce"
 	default:
 		return ""
 	}
@@ -70,6 +152,8 @@ func (m PersonaMode) ShortLabel() string {
 		return "DEV"
 	case ModeSec:
 		return "SEC"
+	case ModeWorkforce:
+		return "WORK"
 	default:
 		return ""
 	}

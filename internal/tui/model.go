@@ -1036,6 +1036,8 @@ func (m model) startTurn(display string, message chat.Message, readOnly bool, ex
 		OS:          m.opts.OS,
 		Mode:        string(m.mode()),
 		PersonaMode: string(m.personaMode),
+		UserType:    m.opts.UserType,
+		LeadTeamIDs: m.opts.LeadTeamIDs,
 		LocalTools:  m.localOn,
 		RepoSent:    message.LocalRepository != nil,
 	})
