@@ -5,6 +5,7 @@ package agentwire
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"time"
@@ -402,9 +403,27 @@ type HeartbeatSession struct {
 	Capabilities []string `json:"capabilities"`
 }
 
+// SubscriptionCapacity reports a host profile alias and the tightest confirmed usage limit.
+type SubscriptionCapacity struct {
+	AgentBackend     string `json:"agentBackend" required:"true"`
+	Profile          string `json:"profile" required:"true"`
+	State            string `json:"state" required:"true"`
+	RemainingPercent *int   `json:"remainingPercent,omitempty"`
+	CheckedAt        int64  `json:"checkedAt" required:"true"`
+	Selected         bool   `json:"selected,omitempty"`
+}
+
+var subscriptionName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+// Available reports whether the profile has recent evidence of remaining capacity.
+func (s SubscriptionCapacity) Available(now time.Time) bool {
+	return s.State == "available" && s.RemainingPercent != nil && *s.RemainingPercent > 0 && *s.RemainingPercent <= 100 && s.CheckedAt <= now.Unix() && s.CheckedAt > now.Add(-10*time.Minute).Unix()
+}
+
 // Heartbeat keeps the connection open and reports the host's live sessions.
 type Heartbeat struct {
-	Sessions []HeartbeatSession `json:"sessions"`
+	Subscriptions []SubscriptionCapacity `json:"subscriptions,omitempty"`
+	Sessions      []HeartbeatSession     `json:"sessions"`
 }
 
 // MessageType returns TypeHeartbeat.
@@ -412,6 +431,33 @@ func (Heartbeat) MessageType() string { return TypeHeartbeat }
 
 // Validate checks each session's id and status.
 func (h Heartbeat) Validate() error {
+	if len(h.Subscriptions) > 32 {
+		return fmt.Errorf("too many subscription profiles")
+	}
+	seen := make(map[string]bool, len(h.Subscriptions))
+	for _, row := range h.Subscriptions {
+		key := row.AgentBackend + "/" + row.Profile
+		if seen[key] || (row.AgentBackend != "codex" && row.AgentBackend != "claude-code") || !subscriptionName.MatchString(row.Profile) || row.Profile == "default" || row.Profile == "auto" || row.CheckedAt <= 0 {
+			return fmt.Errorf("invalid subscription profile")
+		}
+		seen[key] = true
+		switch row.State {
+		case "available":
+			if row.RemainingPercent == nil || *row.RemainingPercent < 1 || *row.RemainingPercent > 100 {
+				return fmt.Errorf("invalid remaining capacity")
+			}
+		case "limited":
+			if row.RemainingPercent == nil || *row.RemainingPercent != 0 {
+				return fmt.Errorf("invalid limited capacity")
+			}
+		case "unknown", "signed_out":
+			if row.RemainingPercent != nil {
+				return fmt.Errorf("unverified capacity")
+			}
+		default:
+			return fmt.Errorf("invalid subscription state")
+		}
+	}
 	for _, s := range h.Sessions {
 		if err := requireField("sessionId", s.SessionID); err != nil {
 			return err
@@ -696,23 +742,24 @@ func (a Answer) Validate() error {
 // sends a command.ack with ControlID, or with SessionID when ControlID is
 // empty (see AckID).
 type SessionStart struct {
-	SessionID        string   `json:"sessionId"`
-	ControlID        string   `json:"controlId,omitempty"`
-	Backend          string   `json:"backend"`
-	Mode             string   `json:"mode"`
-	Cwd              string   `json:"cwd,omitempty"`
-	Repo             *RepoRef `json:"repo,omitempty"`
-	Title            string   `json:"title,omitempty"`
-	Model            string   `json:"model,omitempty"`
-	Prompt           string   `json:"prompt"`
-	SkipPermissions  bool     `json:"skipPermissions,omitempty"`
-	TokenSource      string   `json:"tokenSource"`
-	Origin           Origin   `json:"origin"`
-	BudgetLimitCents int64    `json:"budgetLimitCents,omitempty"`
-	TTLSeconds       int32    `json:"ttlSeconds,omitempty"`
-	SizeTier         string   `json:"sizeTier,omitempty"`
-	ChromeProfile    string   `json:"chromeProfile,omitempty"`
-	Actor            Actor    `json:"actor"`
+	SubscriptionProfile string   `json:"subscriptionProfile,omitempty"`
+	SessionID           string   `json:"sessionId"`
+	ControlID           string   `json:"controlId,omitempty"`
+	Backend             string   `json:"backend"`
+	Mode                string   `json:"mode"`
+	Cwd                 string   `json:"cwd,omitempty"`
+	Repo                *RepoRef `json:"repo,omitempty"`
+	Title               string   `json:"title,omitempty"`
+	Model               string   `json:"model,omitempty"`
+	Prompt              string   `json:"prompt"`
+	SkipPermissions     bool     `json:"skipPermissions,omitempty"`
+	TokenSource         string   `json:"tokenSource"`
+	Origin              Origin   `json:"origin"`
+	BudgetLimitCents    int64    `json:"budgetLimitCents,omitempty"`
+	TTLSeconds          int32    `json:"ttlSeconds,omitempty"`
+	SizeTier            string   `json:"sizeTier,omitempty"`
+	ChromeProfile       string   `json:"chromeProfile,omitempty"`
+	Actor               Actor    `json:"actor"`
 }
 
 // MessageType returns TypeSessionStart.
@@ -728,6 +775,9 @@ func (s SessionStart) AckID() string {
 
 // Validate checks the required fields and the enumerations.
 func (s SessionStart) Validate() error {
+	if s.SubscriptionProfile != "" && (!subscriptionName.MatchString(s.SubscriptionProfile) || s.SubscriptionProfile == "default" || s.TokenSource != TokenSourceCustomer || (s.Backend != "claude-code" && s.Backend != "codex")) {
+		return fmt.Errorf("invalid subscription selection")
+	}
 	if err := requireField("sessionId", s.SessionID); err != nil {
 		return err
 	}

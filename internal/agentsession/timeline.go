@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/nullify-platform/cli/internal/agentwire"
@@ -32,7 +33,7 @@ type Timeline struct {
 	midLine bool
 	steered map[string]bool
 	tools   map[string]string
-	plan    string
+	plan    []agentwire.PlanEntry
 	shown   string
 }
 
@@ -195,21 +196,33 @@ func toolOutput(update agentwire.SessionUpdate) string {
 
 func (t *Timeline) planned(entries []agentwire.PlanEntry) {
 	marks := map[string]string{"completed": "[x]", "in_progress": "[>]"}
+	sameSteps := slices.EqualFunc(entries, t.plan, func(a, b agentwire.PlanEntry) bool {
+		return a.Content == b.Content
+	})
 	lines := make([]string, 0, len(entries))
-	for _, entry := range entries {
+	for i, entry := range entries {
+		if sameSteps && entry.Status == t.plan[i].Status {
+			continue
+		}
 		mark, ok := marks[entry.Status]
 		if !ok {
 			mark = "[ ]"
 		}
 		lines = append(lines, mark+" "+chat.SafeLine(entry.Content))
 	}
-	plan := strings.Join(lines, "\n")
-	if plan == t.plan {
+	t.plan = entries
+	if len(lines) == 0 {
+		if !sameSteps {
+			t.block("plan", "cleared")
+		}
 		return
 	}
-	t.plan = plan
+	if sameSteps && len(lines) == 1 {
+		t.block("plan", lines[0])
+		return
+	}
 	t.block("plan", "")
-	t.indent(plan)
+	t.indent(strings.Join(lines, "\n"))
 }
 
 func (t *Timeline) failure(body json.RawMessage) {

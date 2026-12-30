@@ -59,3 +59,19 @@ func TestTimeline(t *testing.T) {
 		})
 	}
 }
+
+func TestTimelinePlanProgress(t *testing.T) {
+	var out bytes.Buffer
+	timeline := NewTimeline(&out)
+	for _, body := range []string{
+		`{"sessionUpdate":"plan","entries":[{"content":"Read","status":"in_progress"},{"content":"Test","status":"pending"}]}`,
+		`{"sessionUpdate":"plan","entries":[{"content":"Read","status":"completed"},{"content":"Test","status":"pending"}]}`,
+		`{"sessionUpdate":"plan","entries":[{"content":"Read","status":"completed"},{"content":"Test","status":"pending"}]}`,
+		`{"sessionUpdate":"plan","entries":[{"content":"Read","status":"completed"},{"content":"Build","status":"in_progress"}]}`,
+		`{"sessionUpdate":"plan","entries":[]}`,
+	} {
+		require.NoError(t, timeline.Add([]models.EndpointsAgentSessionEvent{event("e", agentwire.EventSessionUpdate, body)}))
+	}
+	require.NoError(t, timeline.Close())
+	require.Equal(t, "plan>\n    [>] Read\n    [ ] Test\nplan> [x] Read\nplan>\n    [x] Read\n    [>] Build\nplan> cleared\n", out.String())
+}
