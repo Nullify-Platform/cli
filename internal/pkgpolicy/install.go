@@ -108,8 +108,7 @@ func (s *scan) installInputs(in install, script string) []Package {
 		out = append(out, deps...)
 	}
 	if pins, ok := s.frozenPins(root, rel, in); ok {
-		out = slices.DeleteFunc(out, func(p Package) bool { return p.Problem == "" || p.gatewayHost != "" })
-		out = append(out, pins...)
+		out = append(withoutPins(out, pins), pins...)
 	}
 	if len(out) == 0 {
 		return []Package{unknown}

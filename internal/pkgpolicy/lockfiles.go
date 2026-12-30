@@ -286,7 +286,7 @@ func parsePNPMLockYAML(data []byte) ([]Package, error) {
 	var out []Package
 	for _, key := range keys {
 		entry := doc.Packages[key]
-		if entry.Resolution.Directory != "" || entry.Resolution.Type == "directory" {
+		if entry.Resolution.Type == "directory" {
 			continue
 		}
 		if entry.Resolution.Type == "git" || strings.HasPrefix(key, "git+") || strings.HasPrefix(key, "github:") {
@@ -400,6 +400,25 @@ func splitDescriptor(s string) (name, spec string) {
 	return s[:at], s[at+1:]
 }
 
+// answers reports whether the manager installs the package of the entry for a descriptor of its key. Yarn 1 ignores an
+// entry without a download address.
+func (e yarnEntry) answers(d npmEdge) bool {
+	if e.resolution == "" {
+		first, spec := splitDescriptor(e.descriptors[0])
+		_, registry := npmDependency(d.name, d.spec)
+		return !registry || e.resolved != "" && d.want() == npmEdge{first, spec}.want()
+	}
+	name, reference := splitDescriptor(e.resolution)
+	protocol, _, _ := strings.Cut(reference, ":")
+	switch protocol {
+	case "workspace", "portal", "link", "file":
+		return strings.HasPrefix(d.spec, protocol+":")
+	case "patch":
+		return name == d.name
+	}
+	return name == d.want()
+}
+
 // pin returns the package of the entry. ok is false for a local package, and for a patch of a package that another
 // entry of the resolutions pins.
 func (e yarnEntry) pin(resolutions map[string]bool) (p Package, ok bool) {
@@ -504,19 +523,16 @@ func normalizeLockPyPIName(name string) string {
 	return lockfilePyPISep.ReplaceAllString(strings.ToLower(strings.TrimSpace(name)), "-")
 }
 
+// parseUVLock reads uv.lock. A source with a registry is a registry package for uv, whatever other keys it has.
 func parseUVLock(data []byte) ([]Package, error) {
 	var lock struct {
 		Package []struct {
 			Name    string `toml:"name"`
 			Version string `toml:"version"`
 			Source  struct {
-				Registry  string `toml:"registry"`
-				Virtual   string `toml:"virtual"`
-				Editable  string `toml:"editable"`
-				Directory string `toml:"directory"`
-				Git       string `toml:"git"`
-				URL       string `toml:"url"`
-				Path      string `toml:"path"`
+				Registry string `toml:"registry"`
+				Git      string `toml:"git"`
+				URL      string `toml:"url"`
 			} `toml:"source"`
 		} `toml:"package"`
 	}
@@ -526,7 +542,7 @@ func parseUVLock(data []byte) ([]Package, error) {
 
 	var out []Package
 	for _, entry := range lock.Package {
-		if entry.Source.Virtual != "" || entry.Source.Editable != "" || entry.Source.Directory != "" || entry.Source.Path != "" {
+		if entry.Source.Registry == "" && entry.Source.Git == "" && entry.Source.URL == "" {
 			continue
 		}
 		name := normalizeLockPyPIName(entry.Name)
@@ -537,6 +553,8 @@ func parseUVLock(data []byte) ([]Package, error) {
 		pkg := Package{Ecosystem: EcosystemPyPI, Name: name, Version: ver, Spec: "==" + ver}
 		if entry.Source.Git != "" || entry.Source.URL != "" {
 			pkg.Problem = problemNotRegistry
+		} else if !strings.Contains(entry.Source.Registry, "://") {
+			pkg.Problem = problemLocal
 		}
 		out = append(out, pkg)
 	}
@@ -560,7 +578,7 @@ func parsePoetryLock(data []byte) ([]Package, error) {
 
 	var out []Package
 	for _, entry := range lock.Package {
-		srcType := strings.ToLower(strings.TrimSpace(entry.Source.Type))
+		srcType := entry.Source.Type
 		if srcType == "directory" || srcType == "file" {
 			continue
 		}
@@ -650,7 +668,6 @@ func parseGemfileLock(data []byte) ([]Package, error) {
 	for _, raw := range lines {
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" {
-			inSpecs = false
 			continue
 		}
 		if !strings.HasPrefix(raw, " ") && !strings.HasPrefix(raw, "\t") {
@@ -670,6 +687,7 @@ func parseGemfileLock(data []byte) ([]Package, error) {
 		}
 		m := lockfileGemSpecRe.FindStringSubmatch(raw)
 		if m == nil {
+			out = append(out, Package{Ecosystem: EcosystemGem, Name: trimmed, Problem: problemUnparsed})
 			continue
 		}
 		name, rawVer := m[1], m[2]

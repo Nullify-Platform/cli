@@ -201,7 +201,7 @@ func TestInstallChecksTheLockedVersions(t *testing.T) {
 			files: map[string]string{".npmrc": "package-lock=false\n"}, want: with("lodash ^4.17.20", "mkdirp ^0.5.1")},
 		{name: "an update", project: "pnpm", command: "pnpm update", want: with("lodash ^4.17.20", "mkdirp ^0.5.1")},
 		{name: "a lockfile with a different download address", project: "yarn", command: "yarn install --frozen-lockfile",
-			files: map[string]string{"yarn.lock": "lodash@^4.17.20:\n  version \"4.17.20\"\n  resolved \"https://example.org/lodash-4.17.20.tgz\"\n\nmkdirp@^0.5.1:\n  version \"0.5.6\"\n"},
+			files: map[string]string{"yarn.lock": "lodash@^4.17.20:\n  version \"4.17.20\"\n  resolved \"https://example.org/lodash-4.17.20.tgz\"\n\nmkdirp@^0.5.1:\n  version \"0.5.6\"\n  resolved \"https://registry.yarnpkg.com/mkdirp/-/mkdirp-0.5.6.tgz\"\n"},
 			want:  []string{"lodash 4.17.20: " + problemOtherSource, "mkdirp 0.5.6"}},
 		{name: "an empty lockfile", project: "pnpm", command: "pnpm install --frozen-lockfile",
 			files: map[string]string{"pnpm-lock.yaml": ""}, want: []string{"lodash ^4.17.20", "mkdirp ^0.5.1"}},
@@ -215,14 +215,101 @@ func TestInstallChecksTheLockedVersions(t *testing.T) {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600))
 			}
 
-			pkgs, ok := InstallPackages(tc.command, dir, false)
+			require.ElementsMatch(t, tc.want, checkedPackages(t, tc.command, dir))
+		})
+	}
+}
 
-			require.True(t, ok)
-			got := map[string]bool{}
-			for _, p := range pkgs {
-				got[strings.TrimSuffix(p.Name+" "+cmp.Or(p.Version, p.Spec)+": "+p.Problem, ": ")] = true
+func checkedPackages(t *testing.T, command, dir string) []string {
+	t.Helper()
+	pkgs, ok := InstallPackages(command, dir, false)
+	require.True(t, ok)
+	got := map[string]bool{}
+	for _, p := range pkgs {
+		got[strings.TrimSuffix(p.Name+" "+cmp.Or(p.Version, p.Spec)+": "+p.Problem, ": ")] = true
+	}
+	return slices.Collect(maps.Keys(got))
+}
+
+func TestInstallChecksWhatTheManagerResolvesItself(t *testing.T) {
+	const (
+		packageJSON  = `{"name":"x","version":"1.0.0","dependencies":{"is-number":"^7.0.0","is-odd":"^3.0.0"}}`
+		pnpmImporter = "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      is-number:\n        specifier: ^7.0.0\n        version: 7.0.0\n" +
+			"      is-odd:\n        specifier: ^3.0.0\n        version: 3.0.1\npackages:\n  is-number@7.0.0:\n    resolution: {integrity: sha512-a}\n"
+		pnpmOdd   = "  is-odd@3.0.1:\n    resolution: {integrity: sha512-b}\n"
+		pyproject = "[project]\nname = \"x\"\ndependencies = [\"six>=1.16\", \"idna>=3\"]\n"
+		idna      = "[[package]]\nname = \"idna\"\nversion = \"3.7\"\n"
+		six       = "[[package]]\nname = \"six\"\nversion = \"1.17.0\"\n"
+		cargoTOML = "[package]\nname = \"x\"\n[dependencies]\nitoa = \"1\"\nfast = { package = \"ryu\", version = \"1\" }\n"
+		itoa      = "[[package]]\nname = \"itoa\"\nversion = \"1.0.1\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
+		gemfile   = "source \"https://rubygems.org\"\ngem \"rack\"\ngem \"rake\"\n"
+		rack      = "GEM\n  remote: https://rubygems.org/\n  specs:\n    rack (2.2.8)\n"
+		bunRoot   = `{"lockfileVersion":1,"workspaces":{"":{"name":"x","dependencies":{"is-number":"^7.0.0","is-odd":"^3.0.0"}}},"packages":{"is-number":["is-number@7.0.0","",{},"sha512-a"]`
+	)
+	for _, tc := range []struct {
+		name, command string
+		files         map[string]string
+		want          []string
+	}{
+		{name: "pnpm, no package", command: "pnpm install", files: map[string]string{"package.json": packageJSON, "pnpm-lock.yaml": pnpmImporter + "snapshots:\n  is-number@7.0.0: {}\n"},
+			want: []string{"is-number 7.0.0", "is-odd ^3.0.0"}},
+		{name: "pnpm, no snapshot", command: "pnpm install", files: map[string]string{"package.json": packageJSON, "pnpm-lock.yaml": pnpmImporter + pnpmOdd + "snapshots:\n  is-number@7.0.0: {}\n"},
+			want: []string{"is-number 7.0.0", "is-odd 3.0.1", "is-odd ^3.0.0"}},
+		{name: "pnpm, a directory field on a registry package", command: "pnpm install --frozen-lockfile",
+			files: map[string]string{"package.json": packageJSON, "pnpm-lock.yaml": pnpmImporter + "  is-odd@3.0.1:\n    resolution: {directory: x, integrity: sha512-b}\nsnapshots:\n  is-number@7.0.0: {}\n  is-odd@3.0.1: {}\n"},
+			want:  []string{"is-number 7.0.0", "is-odd 3.0.1"}},
+		{name: "pnpm, a directory type for a registry range", command: "pnpm install --frozen-lockfile",
+			files: map[string]string{"package.json": packageJSON, "pnpm-lock.yaml": pnpmImporter + "  is-odd@3.0.1:\n    resolution: {directory: x, type: directory}\nsnapshots:\n  is-number@7.0.0: {}\n  is-odd@3.0.1: {}\n"},
+			want:  []string{"is-number 7.0.0", "is-odd ^3.0.0"}},
+		{name: "pnpm, a version of another package", command: "pnpm install --frozen-lockfile",
+			files: map[string]string{"package.json": packageJSON, "pnpm-lock.yaml": strings.Replace(pnpmImporter, "version: 3.0.1", "version: is-number@7.0.0", 1) + "snapshots:\n  is-number@7.0.0: {}\n"},
+			want:  []string{"is-number 7.0.0", "is-odd ^3.0.0"}},
+		{name: "pnpm, no package for a dependency of a package", command: "pnpm install",
+			files: map[string]string{"package.json": packageJSON, "pnpm-lock.yaml": pnpmImporter + pnpmOdd + "snapshots:\n  is-number@7.0.0: {}\n  is-odd@3.0.1:\n    dependencies:\n      is-number: 6.0.0\n"},
+			want:  []string{"is-number 7.0.0", "is-odd 3.0.1", "is-number 6.0.0: " + problemInputs}},
+		{name: "yarn 1, no download address", command: "yarn install", files: map[string]string{"package.json": packageJSON, "yarn.lock": "is-number@^7.0.0, is-odd@^3.0.0:\n  version \"7.0.0\"\n"},
+			want: []string{"is-number 7.0.0", "is-number ^7.0.0", "is-odd ^3.0.0"}},
+		{name: "yarn 1, the entry of another package", command: "yarn install --frozen-lockfile",
+			files: map[string]string{"package.json": packageJSON, "yarn.lock": "is-number@^7.0.0, is-odd@^3.0.0:\n  version \"7.0.0\"\n  resolved \"https://registry.yarnpkg.com/is-number/-/is-number-7.0.0.tgz\"\n"},
+			want:  []string{"is-number 7.0.0", "is-odd ^3.0.0"}},
+		{name: "yarn berry, the entry of another package", command: "yarn install --immutable",
+			files: map[string]string{"package.json": packageJSON, "yarn.lock": "__metadata:\n  version: 8\n\"is-number@npm:^7.0.0, is-odd@npm:^3.0.0\":\n  version: 7.0.0\n  resolution: \"is-number@npm:7.0.0\"\n"},
+			want:  []string{"is-number 7.0.0", "is-odd ^3.0.0"}},
+		{name: "bun, no package", command: "bun install", files: map[string]string{"package.json": packageJSON, "bun.lock": bunRoot + "}}"},
+			want: []string{"is-number 7.0.0", "is-odd ^3.0.0"}},
+		{name: "bun, no package for a dependency of a package", command: "bun install",
+			files: map[string]string{"package.json": packageJSON, "bun.lock": bunRoot + `,"is-odd":["is-odd@3.0.1","",{"dependencies":{"is-buffer":"^2.0.0"}},"sha512-b"]}}`},
+			want:  []string{"is-number 7.0.0", "is-odd 3.0.1", "is-buffer ^2.0.0"}},
+		{name: "uv, a path on a registry package", command: "uv sync --frozen",
+			files: map[string]string{"pyproject.toml": pyproject, "uv.lock": idna + "source = { registry = \"https://pypi.org/simple\" }\n" + six + "source = { registry = \"https://pypi.org/simple\", path = \"x\" }\n"},
+			want:  []string{"idna 3.7", "six 1.17.0"}},
+		{name: "uv, a path for a registry range", command: "uv sync --frozen",
+			files: map[string]string{"pyproject.toml": pyproject, "uv.lock": idna + "source = { registry = \"https://pypi.org/simple\" }\n" + six + "source = { path = \"x\" }\n"},
+			want:  []string{"idna 3.7", "six >=1.16"}},
+		{name: "poetry, an unknown source type", command: "poetry install",
+			files: map[string]string{"pyproject.toml": pyproject, "poetry.lock": idna + six + "[package.source]\ntype = \"Directory\"\nreference = \"PyPI\"\nurl = \"x\"\n"},
+			want:  []string{"idna 3.7", "six 1.17.0"}},
+		{name: "poetry, no package", command: "poetry install", files: map[string]string{"pyproject.toml": pyproject, "poetry.lock": idna}, want: []string{"idna 3.7", "six >=1.16"}},
+		{name: "cargo, no source on a registry package", command: "cargo fetch --locked",
+			files: map[string]string{"Cargo.toml": cargoTOML, "Cargo.lock": itoa + "[[package]]\nname = \"ryu\"\nversion = \"1.0.23\"\n"}, want: []string{"itoa 1.0.1", "ryu 1"}},
+		{name: "cargo, an address in single quotes", command: "cargo fetch --locked",
+			files: map[string]string{"Cargo.toml": cargoTOML, "Cargo.lock": itoa + "[[package]]\nname = \"ryu\"\nversion = \"1.0.23\"\nsource = 'registry+https://example.org/index'\n"},
+			want:  []string{"itoa 1.0.1: " + problemOtherSource, "ryu 1.0.23: " + problemOtherSource}},
+		{name: "bundler, a gem after an empty line", command: "bundle install --deployment", files: map[string]string{"Gemfile": gemfile, "Gemfile.lock": rack + "\n    rake (13.1.0)\n"},
+			want: []string{"rack 2.2.8", "rake 13.1.0"}},
+		{name: "bundler, a gem without a version", command: "bundle install --deployment", files: map[string]string{"Gemfile": gemfile, "Gemfile.lock": rack + "    rake\n"},
+			want: []string{"rack 2.2.8", "rake : " + problemUnparsed}},
+		{name: "bundler, a registry gem in a local section", command: "bundle install --deployment",
+			files: map[string]string{"Gemfile": gemfile, "Gemfile.lock": rack + "\nPATH\n  remote: .\n  specs:\n    rake (13.1.0)\n"}, want: []string{"rack 2.2.8", "rake "}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			dir := t.TempDir()
+			for name, body := range tc.files {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600))
 			}
-			require.ElementsMatch(t, tc.want, slices.Collect(maps.Keys(got)))
+
+			require.ElementsMatch(t, tc.want, checkedPackages(t, tc.command, dir))
 		})
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
+	"github.com/pelletier/go-toml/v2"
 	"gopkg.in/yaml.v3"
 )
 
@@ -28,8 +29,10 @@ var (
 		`(?:^|[^a-z])lockfile[-_]?dir|git[-_]?branch[-_]?lockfile`)
 	// legacyPeers matches the npm setting that installs no peer dependencies.
 	legacyPeers = regexp.MustCompile(`(?im)--legacy-peer-deps(?:=true|\s*$|\s+[^\sf])|legacy[-_]peer[-_]deps\s*=\s*["']?true`)
-	// lockURL matches the registry, file and git addresses of uv.lock, poetry.lock, Cargo.lock and Gemfile.lock.
-	lockURL = regexp.MustCompile(`(?m)(?:\b(?:registry|url|source)\s*=\s*"|^  remote: )([^"\s]*://[^"\s]*)`)
+	// gemRemote matches the addresses of Gemfile.lock.
+	// gemOtherSource matches the sections of Gemfile.lock that hold gems from outside a registry.
+	gemOtherSource = regexp.MustCompile(`(?m)^(?:GIT|PLUGIN SOURCE)\r?$`)
+	gemRemote      = regexp.MustCompile(`(?m)^  remote: (\S*://\S*)`)
 
 	npmConfigFiles = []string{".npmrc", ".yarnrc", ".yarnrc.yml", "pnpm-workspace.yaml", "bunfig.toml"}
 	homeConfigs    = []string{".npmrc", ".yarnrc", ".yarnrc.yml", ".bunfig.toml", ".config/pnpm/rc", "Library/Preferences/pnpm/rc"}
@@ -163,12 +166,34 @@ type npmLocked struct {
 	stale bool
 	// noPeers is set when the manager does not install the peer dependencies of the project.
 	noPeers bool
-	// linksByVersion is set when a dependency on a workspace package has a plain version that the lockfile leaves out.
-	linksByVersion bool
+	// links reports whether the manager uses a workspace package for the dependency of a folder when the version matches.
+	links func(folder, name, spec string) bool
+	// linked are the dependencies of the pinned packages that the lockfile answers with a workspace package.
+	linked []npmEdge
 	// folders are the local packages of the lockfile.
 	folders []string
-	// holds reports whether the lockfile pins the dependency of a folder.
+	// holds reports whether one of pins is the package that the manager installs for the dependency of a folder.
 	holds func(folder, name, spec string) bool
+}
+
+// npmEdge is a dependency on a version range of a package.
+type npmEdge struct{ name, spec string }
+
+// want returns the name of the package that a dependency installs, which differs from name for an alias.
+func (d npmEdge) want() string {
+	if version, ok := strings.CutPrefix(d.spec, "npm:"); ok && !strings.Contains(version, "@") {
+		return d.name
+	}
+	p, _ := npmDependency(d.name, d.spec)
+	return p.Name
+}
+
+// lockedPins are the names and exact versions of the packages that a lockfile pins.
+type lockedPins map[npmEdge]bool
+
+// has reports whether a pin with the name of the dependency exists at the version.
+func (l lockedPins) has(d npmEdge, name, version string) bool {
+	return l[npmEdge{name, version}] && name == d.want()
 }
 
 // npmInputs returns the packages that an install from package.json adds: each version that the lockfile pins, and each
@@ -229,6 +254,13 @@ func (s *scan) npmInputs(root *os.Root, rel string, in install, script string) [
 		siblings[m.Name] = m.Version
 	}
 	out := append(slices.Clone(locked.pins), locked.gaps...)
+	for _, d := range locked.linked {
+		version, sibling := siblings[d.name]
+		dep, registry := npmDependency(d.name, d.spec)
+		if registry && !(sibling && MatchesNPMVersion(dep.Spec, version)) {
+			out = append(out, dep)
+		}
+	}
 	for name, spec := range p.workspace.ConfigDependencies {
 		version, _, _ := strings.Cut(spec, "+")
 		out = append(out, npmPin(name, version))
@@ -237,7 +269,7 @@ func (s *scan) npmInputs(root *os.Root, rel string, in install, script string) [
 		deps, peers := unlockedDependencies(m, func(name, spec string) bool {
 			version, sibling := siblings[name]
 			return !loose && (locked.holds(folder, name, spec) ||
-				locked.linksByVersion && sibling && MatchesNPMVersion(spec, version))
+				sibling && MatchesNPMVersion(spec, version) && locked.links(folder, name, spec))
 		})
 		out = append(out, deps...)
 		if loose || !locked.noPeers {
@@ -417,6 +449,9 @@ func npmSource(p Package, resolved string) Package {
 	return p
 }
 
+// alwaysLinks is the rule of npm and yarn 1, which prefer a workspace package of a matching version to the registry.
+func alwaysLinks(string, string, string) bool { return true }
+
 type npmLockEntry struct {
 	Name, Version, Resolved                                               string
 	Link                                                                  bool
@@ -488,7 +523,7 @@ func (p npmProject) npmLock(data []byte) (npmLocked, error) {
 	for name := range overrides {
 		readable = readable && strings.LastIndex(name, "@") <= 0
 	}
-	out := npmLocked{stale: !readable && !p.frozen, noPeers: p.legacyPeers, linksByVersion: true}
+	out := npmLocked{stale: !readable && !p.frozen, noPeers: p.legacyPeers, links: alwaysLinks}
 	resolve := func(folder, name string) *npmLockEntry {
 		for {
 			if path.Base(folder) != "node_modules" {
@@ -564,22 +599,31 @@ type pnpmImporter struct {
 	OptionalDependencies map[string]yaml.Node `yaml:"optionalDependencies"`
 }
 
-func (i pnpmImporter) specifier(name string) (string, bool) {
+// dependency returns the declared range of a dependency and the version that the lockfile gives it.
+func (i pnpmImporter) dependency(name string) (specifier, version string) {
 	for _, deps := range []map[string]yaml.Node{i.Dependencies, i.DevDependencies, i.OptionalDependencies} {
 		if node, ok := deps[name]; ok {
-			var entry struct{ Specifier string }
+			var entry struct{ Specifier, Version string }
 			if node.Decode(&entry) == nil {
-				return entry.Specifier, true
+				return entry.Specifier, entry.Version
 			}
-			spec, ok := i.Specifiers[name]
-			return spec, ok
+			return i.Specifiers[name], node.Value
 		}
 	}
-	return "", false
+	return "", ""
+}
+
+type pnpmResolution struct{ Integrity, Tarball, Directory, Type string }
+
+// pnpmSnapshot lists the versions of the dependencies of a pinned package.
+type pnpmSnapshot struct {
+	Dependencies         map[string]string
+	OptionalDependencies map[string]string `yaml:"optionalDependencies"`
 }
 
 type pnpmLockfile struct {
-	Settings struct {
+	LockfileVersion string `yaml:"lockfileVersion"`
+	Settings        struct {
 		AutoInstallPeers bool `yaml:"autoInstallPeers"`
 	}
 	Overrides map[string]string
@@ -587,15 +631,18 @@ type pnpmLockfile struct {
 	Importers map[string]pnpmImporter
 	Packages  map[string]struct {
 		Name, Version string
-		Resolution    struct{ Tarball, Directory, Type string }
+		Resolution    pnpmResolution
+		pnpmSnapshot  `yaml:",inline"`
 	}
-	Snapshots    map[string]yaml.Node
+	Snapshots    map[string]pnpmSnapshot
 	pnpmImporter `yaml:",inline"`
 }
 
 func (p npmProject) pnpmLock(data []byte) (npmLocked, error) {
 	var out npmLocked
 	var lock pnpmLockfile
+	pinned, local := lockedPins{}, map[string]bool{}
+	var snapshots []pnpmSnapshot
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	for {
 		var doc pnpmLockfile
@@ -606,16 +653,27 @@ func (p npmProject) pnpmLock(data []byte) (npmLocked, error) {
 		if err != nil {
 			return npmLocked{}, err
 		}
+		complete := map[string]bool{}
+		for key, s := range doc.Snapshots {
+			base, _, _ := strings.Cut(key, "(")
+			complete[base] = true
+			snapshots = append(snapshots, s)
+		}
 		for key, e := range doc.Packages {
-			if e.Resolution.Directory != "" || e.Resolution.Type == "directory" {
+			if e.Resolution.Type == "directory" {
+				local[key] = true
 				continue
 			}
+			snapshots = append(snapshots, e.pnpmSnapshot)
 			name, version, ok := parsePNPMLockKey(key, e.Name, e.Version)
 			pin := npmPin(name, version)
 			if !ok || e.Resolution.Type == "git" {
 				pin = Package{Ecosystem: EcosystemNPM, Name: key, Problem: problemNotRegistry}
 			}
 			out.pins = append(out.pins, npmSource(pin, e.Resolution.Tarball))
+			if e.Resolution != (pnpmResolution{}) && (complete[key] || !strings.HasPrefix(doc.LockfileVersion, "9")) {
+				pinned[npmEdge{name, version}] = true
+			}
 		}
 		for key := range doc.Snapshots {
 			base, _, _ := strings.Cut(key, "(")
@@ -635,6 +693,25 @@ func (p npmProject) pnpmLock(data []byte) (npmLocked, error) {
 			out.folders = append(out.folders, folder)
 		}
 	}
+	held := func(d npmEdge, version string) bool {
+		name, exact, _ := parsePNPMLockKey(d.name+"@"+version, "", "")
+		alias, target, _ := parsePNPMLockKey(version, "", "")
+		return pinned.has(d, name, exact) || pinned.has(d, alias, target)
+	}
+	for _, s := range snapshots {
+		for _, deps := range []map[string]string{s.Dependencies, s.OptionalDependencies} {
+			for name, version := range deps {
+				base, _, _ := strings.Cut(version, "(")
+				if strings.HasPrefix(version, "link:") || local[name+"@"+base] || local[base] {
+					continue
+				}
+				alias, _, _ := parsePNPMLockKey(version, "", "")
+				if !held(npmEdge{name: name}, version) && !held(npmEdge{name: alias}, version) {
+					out.gaps = append(out.gaps, Package{Ecosystem: EcosystemNPM, Name: name, Spec: version, Problem: problemInputs})
+				}
+			}
+		}
+	}
 	overrides, readable := textValues(p.root.Resolutions, p.root.PNPM.Overrides)
 	if readable {
 		maps.Copy(overrides, p.workspace.Overrides)
@@ -647,20 +724,19 @@ func (p npmProject) pnpmLock(data []byte) (npmLocked, error) {
 		}
 	}
 	out.stale = out.stale && !p.frozen
+	out.links = func(folder, name, spec string) bool {
+		_, version := lock.Importers[cmp.Or(folder, ".")].dependency(name)
+		return strings.HasPrefix(version, "link:") || strings.HasPrefix(version, "file:")
+	}
 	out.holds = func(folder, name, spec string) bool {
-		if folder == "" {
-			folder = "."
+		specifier, version := lock.Importers[cmp.Or(folder, ".")].dependency(name)
+		if specifier == "" || specifier != spec && specifier != lock.Overrides[name] {
+			return false
 		}
-		if catalog, ok := strings.CutPrefix(spec, "catalog:"); ok {
-			if catalog == "" {
-				catalog = "default"
-			}
-			if lock.Catalogs[catalog][name].Specifier == "" {
-				return false
-			}
+		if catalog, ok := strings.CutPrefix(specifier, "catalog:"); ok {
+			specifier = lock.Catalogs[cmp.Or(catalog, "default")][name].Specifier
 		}
-		pinned, ok := lock.Importers[folder].specifier(name)
-		return ok && (pinned == spec || pinned == lock.Overrides[name])
+		return specifier != "" && held(npmEdge{name, specifier}, version)
 	}
 	return out, nil
 }
@@ -678,34 +754,46 @@ func (p npmProject) yarnLock(data []byte) (npmLocked, error) {
 		entries = yarnClassicEntries(text)
 	}
 
-	out := npmLocked{noPeers: true, linksByVersion: !berry}
-	descriptors, resolutions := map[string]bool{}, map[string]bool{}
+	out := npmLocked{noPeers: true, links: alwaysLinks}
+	answered, linked, resolutions := map[npmEdge]bool{}, map[npmEdge]bool{}, map[string]bool{}
 	for _, e := range entries {
 		resolutions[e.resolution] = true
 		for _, d := range e.descriptors {
-			descriptors[d] = true
+			name, spec := splitDescriptor(d)
+			spec, _, _ = strings.Cut(spec, "::")
+			edge := npmEdge{name, spec}
+			before, seen := answered[edge]
+			answered[edge] = e.answers(edge) && (before || !seen)
+			linked[edge] = strings.HasPrefix(e.resolution, name+"@workspace:")
 		}
 	}
-	held := func(name, spec string) bool {
+	descriptor := func(name, spec string) npmEdge {
 		if strings.HasPrefix(spec, "catalog:") {
 			spec = p.workspace.version(name, spec)
 		}
 		if berry && !yarnProtocol.MatchString(spec) {
 			spec = "npm:" + spec
 		}
-		return descriptors[name+"@"+spec]
+		return npmEdge{name, spec}
+	}
+	if berry {
+		out.links = func(_, name, spec string) bool { return linked[descriptor(name, spec)] }
 	}
 	overrides, readable := textValues(p.root.Resolutions)
 	type override struct{ parent, name string }
-	overridden := map[override]bool{}
+	overridden := map[override]string{}
 	for pattern, spec := range overrides {
 		parent, name, conditional := yarnResolution(pattern)
-		overridden[override{parent, name}] = overridden[override{parent, name}] || !conditional
-		out.stale = out.stale || !held(name, spec)
+		if !conditional {
+			overridden[override{parent, name}] = spec
+		}
+		out.stale = out.stale || !answered[descriptor(name, spec)]
 	}
 	frozen := berry && p.frozen
 	out.stale = (out.stale || !readable || len(p.workspace.PackageExtensions) > 0) && !frozen
-	out.holds = func(_, name, spec string) bool { return held(name, spec) || overridden[override{"", name}] }
+	out.holds = func(_, name, spec string) bool {
+		return answered[descriptor(name, cmp.Or(overridden[override{"", name}], spec))]
+	}
 
 	for _, e := range entries {
 		if pin, ok := e.pin(resolutions); ok {
@@ -716,13 +804,17 @@ func (p npmProject) yarnLock(data []byte) (npmLocked, error) {
 		}
 		parent, _ := splitDescriptor(cmp.Or(e.resolution, e.descriptors[0]))
 		for name, spec := range e.dependencies {
-			if held(name, spec) || overridden[override{"", name}] || overridden[override{parent, name}] || overridden[override{e.resolution, name}] {
+			spec = cmp.Or(overridden[override{e.resolution, name}], overridden[override{parent, name}], overridden[override{"", name}], spec)
+			d := descriptor(name, spec)
+			if answered[d] {
 				continue
 			}
 			if version, ok := strings.CutPrefix(spec, "npm:"); ok && !strings.Contains(version, "@") {
 				spec = version
 			}
-			if dep, ok := npmDependency(name, spec); ok {
+			if linked[d] {
+				out.linked = append(out.linked, npmEdge{name, spec})
+			} else if dep, ok := npmDependency(name, spec); ok {
 				out.gaps = append(out.gaps, dep)
 			}
 		}
@@ -741,6 +833,7 @@ func (p npmProject) bunLock(data []byte) (npmLocked, error) {
 		return npmLocked{}, err
 	}
 	var out npmLocked
+	pinned, linked := lockedPins{}, map[string]bool{}
 	for key, entry := range lock.Packages {
 		var locator, source string
 		if len(entry) > 0 {
@@ -753,12 +846,51 @@ func (p npmProject) bunLock(data []byte) (npmLocked, error) {
 		switch {
 		case name == "" || version == "":
 			out.pins = append(out.pins, Package{Ecosystem: EcosystemNPM, Name: key, Problem: problemNotRegistry})
-		case strings.HasPrefix(version, "workspace:"), strings.HasPrefix(version, "link:"), strings.HasPrefix(version, "root:"),
-			strings.HasPrefix(version, "file:"):
+		case strings.HasPrefix(version, "workspace:"):
+			linked[key] = true
+		case strings.HasPrefix(version, "link:"), strings.HasPrefix(version, "root:"), strings.HasPrefix(version, "file:"):
 		default:
 			out.pins = append(out.pins, npmSource(npmPin(name, version), source))
+			pinned[npmEdge{key, name}] = true
 		}
 	}
+	// resolve returns the key of the entry that answers a dependency of the package or the workspace folder at parent.
+	resolve := func(parent, name string) string {
+		for ; parent != "." && parent != "/"; parent = path.Dir(parent) {
+			if key := parent + "/" + name; lock.Packages[key] != nil && !strings.HasPrefix(path.Base(parent), "@") {
+				return key
+			}
+		}
+		return name
+	}
+	effective := func(name, spec string) npmEdge {
+		if strings.HasPrefix(spec, "catalog:") {
+			spec = lock.version(name, spec)
+		}
+		return npmEdge{name, cmp.Or(lock.Overrides[name], spec)}
+	}
+	for key, entry := range lock.Packages {
+		for _, part := range entry {
+			info, _ := part.(map[string]any)
+			optional, _ := info["optionalPeers"].([]any)
+			for _, field := range []string{"dependencies", "optionalDependencies", "peerDependencies"} {
+				deps, _ := info[field].(map[string]any)
+				for name, value := range deps {
+					spec, _ := value.(string)
+					to, d := resolve(key, name), effective(name, spec)
+					dep, registry := npmDependency(d.name, d.spec)
+					switch {
+					case !registry, pinned[npmEdge{to, d.want()}], slices.Contains(optional, any(name)):
+					case linked[to]:
+						out.linked = append(out.linked, d)
+					default:
+						out.gaps = append(out.gaps, dep)
+					}
+				}
+			}
+		}
+	}
+	out.links = func(folder, name, _ string) bool { return linked[resolve(lock.Workspaces[folder].Name, name)] }
 	for folder := range lock.Workspaces {
 		if folder != "" && filepath.IsLocal(folder) {
 			out.folders = append(out.folders, folder)
@@ -776,13 +908,15 @@ func (p npmProject) bunLock(data []byte) (npmLocked, error) {
 	out.stale = !p.frozen && (!readable || !maps.Equal(overrides, lock.Overrides) || !maps.Equal(catalogs.Catalog, lock.Catalog) ||
 		!maps.EqualFunc(catalogs.Catalogs, lock.Catalogs, maps.Equal[map[string]string, map[string]string]))
 	out.holds = func(folder, name, spec string) bool {
-		pinned, ok := lock.Workspaces[folder].specs()[name]
-		return ok && pinned == spec
+		workspace := lock.Workspaces[folder]
+		declared, ok := workspace.specs()[name]
+		return ok && declared == spec && spec != "" && pinned[npmEdge{resolve(workspace.Name, name), effective(name, spec).want()}]
 	}
 	return out, nil
 }
 
 type npmBunWorkspace struct {
+	Name                 string
 	Dependencies         map[string]string
 	DevDependencies      map[string]string `yaml:"devDependencies"`
 	OptionalDependencies map[string]string `yaml:"optionalDependencies"`
@@ -811,10 +945,10 @@ func (s *scan) frozenPins(root *os.Root, rel string, in install) (pins []Package
 	}
 
 	foreign := map[string]bool{}
-	for _, m := range lockURL.FindAllStringSubmatch(string(data), -1) {
-		u, err := url.Parse(strings.TrimPrefix(m[1], "sparse+"))
+	for _, address := range lockAddresses(in.eco, data) {
+		u, err := url.Parse(strings.TrimPrefix(address, "sparse+"))
 		switch {
-		case m[1] == "registry+https://github.com/rust-lang/crates.io-index":
+		case address == "registry+https://github.com/rust-lang/crates.io-index":
 		case err != nil || u.Scheme != "https" || u.User != nil || u.Host == "":
 			foreign[""] = true
 		case !defaultLockHosts[u.Host]:
@@ -833,8 +967,65 @@ func (s *scan) frozenPins(root *os.Root, rel string, in install) (pins []Package
 			pins[i].Problem, pins[i].gatewayHost = problemOtherSource, host
 		}
 	}
-	if in.eco == EcosystemGem && slices.Contains(strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n"), "GIT") {
+	if in.eco == EcosystemGem && gemOtherSource.Match(data) {
 		pins = append(pins, Package{Ecosystem: in.eco, Name: manifestName, Problem: problemNotRegistry})
 	}
 	return pins, true
+}
+
+// lockAddresses returns the registry, file and git addresses of uv.lock, poetry.lock, Cargo.lock or Gemfile.lock.
+func lockAddresses(eco Ecosystem, data []byte) []string {
+	var out []string
+	if eco == EcosystemGem {
+		for _, m := range gemRemote.FindAllStringSubmatch(string(data), -1) {
+			out = append(out, m[1])
+		}
+		return out
+	}
+
+	var doc map[string]any
+	if toml.Unmarshal(data, &doc) != nil {
+		return []string{""}
+	}
+	var walk func(key string, value any)
+	walk = func(key string, value any) {
+		switch v := value.(type) {
+		case map[string]any:
+			for k, child := range v {
+				walk(k, child)
+			}
+		case []map[string]any:
+			for _, child := range v {
+				walk(key, child)
+			}
+		case []any:
+			for _, child := range v {
+				walk(key, child)
+			}
+		case string:
+			if slices.Contains([]string{"registry", "url", "source"}, key) && strings.Contains(v, "://") {
+				out = append(out, v)
+			}
+		}
+	}
+	walk("", doc)
+	return out
+}
+
+// withoutPins returns the declared dependencies that need a check of their own when the versions come from pins: the
+// ones that have no pin, and the ones that do not come from the public registry.
+func withoutPins(declared, pins []Package) []Package {
+	name := func(p Package) string {
+		if p.Ecosystem == EcosystemPyPI {
+			return normalizeLockPyPIName(p.Name)
+		}
+		return p.Name
+	}
+	pinned := map[string]bool{}
+	for _, p := range pins {
+		pinned[name(p)] = true
+	}
+	return slices.DeleteFunc(declared, func(p Package) bool {
+		return (p.Problem == "" || p.gatewayHost != "") && pinned[name(p)]
+	})
 }

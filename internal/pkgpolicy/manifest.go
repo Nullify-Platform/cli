@@ -411,6 +411,7 @@ var (
 	tomlKV     = regexp.MustCompile(`^"?([A-Za-z0-9_.\-]+)"?\s*=\s*(.+)$`)
 	tomlString = regexp.MustCompile(`"((?:[^"\\]|\\.)*)"|'([^']*)'`)
 	tomlVer    = regexp.MustCompile(`\bversion\s*=\s*["']([^"']*)["']`)
+	cargoName  = regexp.MustCompile(`\bpackage\s*=\s*["']([^"']*)["']`)
 	tomlSource = regexp.MustCompile(`\b(git|path|url|file)\s*=`)
 	cargoTable = regexp.MustCompile(`^(?:target\..+\.)?(?:workspace\.)?(?:dev-|build-)?dependencies\.(.+)$`)
 )
@@ -550,6 +551,9 @@ func tomlDep(eco Ecosystem, name, value string) Package {
 		}
 		if m := tomlVer.FindStringSubmatch(value); m != nil {
 			p.Spec = m[1]
+		}
+		if m := cargoName.FindStringSubmatch(value); eco == EcosystemCargo && m != nil {
+			p.Name = m[1]
 		}
 	default:
 		p.Spec = unquote(value)
