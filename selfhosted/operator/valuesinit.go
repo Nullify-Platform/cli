@@ -1724,7 +1724,8 @@ func (a *answers) validate() error {
 	if strings.Contains(a.domain, "://") || strings.Contains(a.domain, "/") {
 		return invalid("--domain %q is a DNS name, not a URL", a.domain)
 	}
-	if _, err := mail.ParseAddress(a.adminEmail); err != nil && (a.adminEmail != "" || !(a.valuesAnswered["admin-email"] || (a.identityMode == "oidc" && a.adminGroup != ""))) {
+	emailOptional := a.valuesAnswered["admin-email"] || (a.identityMode == "oidc" && a.adminGroup != "")
+	if _, err := mail.ParseAddress(a.adminEmail); err != nil && (a.adminEmail != "" || !emailOptional) {
 		return invalid("--admin-email %q is not an email address", a.adminEmail)
 	}
 	for flag, number := range map[string]string{"github-owner-id": a.githubOwnerID, "github-app-id": a.githubAppID, "github-installation-id": a.githubInstallationID, "postgres-port": a.postgresPort} {

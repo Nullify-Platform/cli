@@ -993,6 +993,24 @@ func TestConfigInitRefusesTheVPCCNIAloneOnlyForANewInstall(t *testing.T) {
 	}
 }
 
+func TestValidateAdminEmail(t *testing.T) {
+	a := profileAnswers["minimal"]
+	a.adminEmail = ""
+	require.ErrorContains(t, a.validate(), "--admin-email")
+
+	a.valuesAnswered = map[string]bool{"admin-email": true}
+	require.NoError(t, a.validate())
+
+	a.valuesAnswered = nil
+	a.identityMode = "oidc"
+	require.ErrorContains(t, a.validate(), "--admin-email")
+	a.adminGroup = "admins"
+	require.NoError(t, a.validate())
+
+	a.adminEmail = "invalid"
+	require.ErrorContains(t, a.validate(), "--admin-email")
+}
+
 func TestSignInRoles(t *testing.T) {
 	group := func(name, role string) map[string]any { return map[string]any{"group": name, "role": role} }
 	github := answers{scm: scmGitHub, dexGitHubOrg: "acme", adminEmail: "admin@acme.example"}

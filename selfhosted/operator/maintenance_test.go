@@ -1583,6 +1583,20 @@ func jsonRoot(out *bytes.Buffer) *cobra.Command {
 	return root
 }
 
+func TestMaintenanceTemporalPreview(t *testing.T) {
+	fakeToolsWithInput(t, []response{
+		{match: "kubectl*get configmap nullify-operator*", out: operator},
+		{match: "helm*get values*", out: `{"advanced":{"temporal":{"mode":"bundled"}}}`},
+		{match: "kubectl*get pods*", out: `{"items":[]}`},
+	})
+	var out bytes.Buffer
+	root := jsonRoot(&out)
+	root.SetArgs([]string{"selfhosted", "maintenance", "on", "--stop-temporal", "--kube-context", "prod"})
+	require.NoError(t, root.Execute())
+	require.Contains(t, out.String(), "dry run: would stop bundled Temporal")
+	require.NotContains(t, out.String(), "Temporal is stopped")
+}
+
 func TestMaintenanceCommandsPrintOneJSONDocument(t *testing.T) {
 	const getValues = "helm --kube-context prod --namespace nullify get values nullify --all --output json"
 	tests := []struct {

@@ -882,12 +882,9 @@ func maintenanceCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			inMaintenance := failed != nil && failed.Operation == operationMaintenance && failed.State == journalHeld
-			if window.temporal && inMaintenance {
-				printMaintenanceTemporalNote(k.stdout, values, true)
-				return nil
-			}
-			if !failed.continues(operationUpgrade) {
+			stopInWindow := window.temporal && failed != nil && failed.Operation == operationMaintenance && failed.State == journalHeld
+			resumingUpgrade := failed.continues(operationUpgrade)
+			if !resumingUpgrade && !stopInWindow {
 				if !window.stopImport {
 					if err := refuseRunningImport(ctx, k); err != nil {
 						return err
@@ -899,7 +896,14 @@ func maintenanceCommand(s *settings) *cobra.Command {
 					}
 				}
 			}
-			printMaintenanceTemporalNote(k.stdout, values, window.temporal || failed.continues(operationUpgrade))
+			switch {
+			case !values.temporalBundled():
+				printMaintenanceTemporalNote(k.stdout, values, false)
+			case window.temporal || resumingUpgrade:
+				_, _ = fmt.Fprintln(k.stdout, "dry run: would stop bundled Temporal too")
+			default:
+				_, _ = fmt.Fprintln(k.stdout, "dry run: would leave bundled Temporal unchanged. To stop it too, use --stop-temporal --apply")
+			}
 			return nil
 		},
 		func(ctx context.Context, k *kube, timeout string) error {

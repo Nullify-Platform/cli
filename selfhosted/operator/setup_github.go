@@ -318,9 +318,8 @@ func (r *setupRun) completeGitHubApp(ctx context.Context) error {
 }
 
 // completeGitHubAnswers fills the empty App answers from the App and its
-// installations as GitHub gives them, and returns what it filled. The owner is
-// the one of --github-owner-id, else the one of the only installation. With no
-// match it returns the installations that the operator chooses from.
+// installations as GitHub gives them, and returns what it filled. Only active
+// installations matching any supplied owner and installation IDs are candidates.
 func completeGitHubAnswers(a *answers, app githubApp, installations []githubInstallation) ([]string, []githubInstallation) {
 	var found []string
 	if a.githubAppSlug == "" && app.Slug != "" {
@@ -336,6 +335,7 @@ func completeGitHubAnswers(a *answers, app githubApp, installations []githubInst
 	for _, inst := range installations {
 		switch {
 		case inst.SuspendedAt != nil:
+		case a.githubInstallationID != "" && strconv.FormatInt(inst.ID, 10) != a.githubInstallationID:
 		case a.githubOwnerID != "" && strconv.FormatInt(inst.Account.ID, 10) != a.githubOwnerID:
 		default:
 			candidates = append(candidates, inst)

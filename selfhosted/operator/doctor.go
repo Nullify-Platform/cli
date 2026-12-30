@@ -826,9 +826,6 @@ func checkRuntimeClasses(ctx context.Context, k *kube, values *chartValues, r *r
 			r.add(k.catalog().runtimeClassHandlerResult(class.option, class.name, class.kind, string(handler)))
 		}
 	}
-	for _, result := range recipeSandboxResults(values) {
-		r.add(result)
-	}
 }
 
 // checkPlatformIdentity checks the cloud identity values against the platform.

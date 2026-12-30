@@ -45,6 +45,22 @@ func TestGitHubInstallationIDOnboarding(t *testing.T) {
 		require.Contains(t, strings.Join(found, ", "), "installation id 555111")
 	})
 
+	t.Run("an explicit installation selects only its own owner", func(t *testing.T) {
+		installs := []githubInstallation{{ID: 10}, {ID: 20}}
+		installs[0].Account.ID = 100
+		installs[1].Account.ID = 200
+
+		a := &answers{githubInstallationID: "20"}
+		_, candidates := completeGitHubAnswers(a, githubApp{}, installs)
+		require.Empty(t, candidates)
+		require.Equal(t, "200", a.githubOwnerID)
+
+		a = &answers{githubInstallationID: "20"}
+		_, candidates = completeGitHubAnswers(a, githubApp{}, installs[:1])
+		require.Empty(t, candidates)
+		require.Empty(t, a.githubOwnerID)
+	})
+
 	t.Run("prefillFromValues reads github.installationId", func(t *testing.T) {
 		a := &answers{}
 		a.prefillFromValues(map[string]any{

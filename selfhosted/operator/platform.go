@@ -7,9 +7,6 @@ import (
 	"strings"
 )
 
-// recipeSandboxDocs is the guide section on recipe sandboxes.
-const recipeSandboxDocs = "https://docs.nullify.ai/self-hosted/security#recipe-sandboxes"
-
 // platformSetup is what the CLI knows of a platform and the chart does not
 // say. identity is true when the chart renders the workload identity of the
 // platform. sandboxSetup and storageSetup tell the operator how to make the
@@ -138,13 +135,6 @@ func (c *Catalog) runtimeClassHandlerResult(option, class, kind, handler string)
 			fix:    "point the RuntimeClass at the Kata Containers handler of the node"}
 	}
 	return checkResult{check: option, status: statusPass, detail: fmt.Sprintf("RuntimeClass %s exists (handler %s)", class, handler)}
-}
-
-// recipeSandboxResults returns any static platform warnings for recipe
-// sandboxes. RuntimeClass existence and VM handler checks run in
-// checkRuntimeClasses.
-func recipeSandboxResults(*chartValues) []checkResult {
-	return nil
 }
 
 // identityResults checks the cloud identity values against the platform: the

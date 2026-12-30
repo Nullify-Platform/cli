@@ -72,24 +72,6 @@ func TestRuntimeClassHandlerResult(t *testing.T) {
 	}
 }
 
-func TestRecipeSandboxResults(t *testing.T) {
-	tests := []struct {
-		name, class string
-		want        []checkResult
-	}{
-		{name: "empty value"},
-		{name: "class set", class: "kata-fc"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			values := &chartValues{Platform: "eks"}
-			values.Advanced.Sandbox.Recipe.RuntimeClassName = tt.class
-
-			require.Equal(t, tt.want, recipeSandboxResults(values))
-		})
-	}
-}
-
 func TestIdentityResultsOnPlatformsWithoutWorkloadIdentity(t *testing.T) {
 	values := &chartValues{Platform: "iks"}
 	values.Advanced.WorkloadIdentity.AWS.RoleArn = "arn:aws:iam::123456789012:role/nullify"
