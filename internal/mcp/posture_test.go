@@ -17,6 +17,7 @@ type countQuery struct {
 		Severity       []string `json:"severity"`
 		IsResolved     *bool    `json:"isResolved"`
 		IsPushWorkflow *bool    `json:"isPushWorkflow"`
+		MetricState    []string `json:"metricState"`
 		Page           int      `json:"page"`
 		PageSize       int      `json:"pageSize"`
 		Repository     []string `json:"repository"`
@@ -67,6 +68,7 @@ func TestPostureSummaryReportsTotalsByTypeAndSeverity(t *testing.T) {
 		require.Equal(t, 1, q.Query.PageSize, "every call reads one finding")
 		require.NotNil(t, q.Query.IsResolved)
 		require.False(t, *q.Query.IsResolved, "only open findings are counted")
+		require.Equal(t, []string{"open", "fix_pending_verification"}, q.Query.MetricState, "open is what the dashboard counts as open")
 		require.NotNil(t, q.Query.IsPushWorkflow)
 		require.True(t, *q.Query.IsPushWorkflow, "PR-branch findings are excluded")
 		require.Len(t, q.Query.Severity, 1)

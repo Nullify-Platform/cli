@@ -98,7 +98,7 @@ func (sup *LinkSupervisor) scan(ctx context.Context) {
 		}
 		link := agentlink.New(agentlink.Options{
 			Creds:     creds,
-			Local:     NewLinkHost(sup.srv, sup.store.LoadConfig, e.Instance, sup.defaultInstance),
+			Local:     NewLinkHost(sup.srv, sup.store, e.Instance, sup.defaultInstance),
 			Config:    sup.store.LoadConfig,
 			Logf:      sup.logf,
 			CDP:       sup.cdp,

@@ -26,7 +26,7 @@ func newLinkTestServer(t *testing.T) (*Server, *LinkHost, agentlink.Store) {
 	require.NoError(t, srv.Start())
 	t.Cleanup(func() { _ = srv.Stop() })
 	store := agentlink.Store{Dir: t.TempDir()}
-	return srv, NewLinkHost(srv, store.LoadConfig, testInstance, func() string { return testInstance }), store
+	return srv, NewLinkHost(srv, store, testInstance, func() string { return testInstance }), store
 }
 
 const testInstance = "acme.nullify.ai"
@@ -129,7 +129,7 @@ func TestLinkHostGivesANullifySessionTheAllowedRootThatHoldsIt(t *testing.T) {
 			require.NoError(t, srv.Start())
 			t.Cleanup(func() { _ = srv.Stop() })
 			store := agentlink.Store{Dir: t.TempDir()}
-			host := NewLinkHost(srv, store.LoadConfig, testInstance, func() string { return testInstance })
+			host := NewLinkHost(srv, store, testInstance, func() string { return testInstance })
 			require.NoError(t, store.SaveConfig(agentlink.Config{AllowedRoots: tc.roots}))
 
 			_, code := host.Start(context.Background(), agentwire.SessionStart{
@@ -176,7 +176,7 @@ func TestLinkHostSaysWhyANullifySessionDidNotStart(t *testing.T) {
 			require.NoError(t, srv.Start())
 			t.Cleanup(func() { _ = srv.Stop() })
 			store := agentlink.Store{Dir: t.TempDir()}
-			host := NewLinkHost(srv, store.LoadConfig, testInstance, func() string { return testInstance })
+			host := NewLinkHost(srv, store, testInstance, func() string { return testInstance })
 			require.NoError(t, store.SaveConfig(agentlink.Config{AllowedRoots: []string{work}}))
 
 			_, code := host.Start(context.Background(), agentwire.SessionStart{
@@ -507,8 +507,8 @@ func TestLinkHostReportsASessionOnlyToItsInstance(t *testing.T) {
 			require.NoError(t, err)
 			defaultOf := func() string { return tc.defaultOf }
 			hosts := map[string]*LinkHost{
-				testInstance: NewLinkHost(srv, store.LoadConfig, testInstance, defaultOf),
-				other:        NewLinkHost(srv, store.LoadConfig, other, defaultOf),
+				testInstance: NewLinkHost(srv, store, testInstance, defaultOf),
+				other:        NewLinkHost(srv, store, other, defaultOf),
 			}
 
 			listedBy := []string{}
@@ -543,7 +543,7 @@ func TestLinkHostRecordsTheInstanceThatOpensALocalSession(t *testing.T) {
 			fakeClaude(t)
 			srv, _, store := newLinkTestServer(t)
 			startAgentSession(t, srv, "work-1")
-			host := NewLinkHost(srv, store.LoadConfig, tc.openedBy, func() string { return testInstance })
+			host := NewLinkHost(srv, store, tc.openedBy, func() string { return testInstance })
 
 			require.ErrorIs(t, host.Opened("work-1", "r-1"), nil)
 

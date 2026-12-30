@@ -221,6 +221,7 @@ func newDaemonCmd() *cobra.Command {
 		},
 	}
 
+	root.AddCommand(newDaemonSubscriptionsCmd(), newDaemonLoginCmd())
 	root.AddCommand(startCmd, stopCmd, statusCmd, serveCmd, installCmd, sessionsCmd, processHostCmd, processRunCmd)
 	return root
 }
