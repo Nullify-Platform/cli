@@ -859,7 +859,13 @@ func (c *conn) heartbeat(ctx context.Context) error {
 }
 
 func (c *conn) sendHeartbeat(ctx context.Context, live []agentwire.HeartbeatSession) error {
-	if _, _, err := c.sendEnvelope(ctx, "", agentwire.Heartbeat{Sessions: live}); err != nil {
+	hb := agentwire.Heartbeat{Sessions: live}
+	if reporter, ok := c.l.opts.Local.(interface {
+		SubscriptionCapacity(context.Context) []agentwire.SubscriptionCapacity
+	}); ok {
+		hb.Subscriptions = reporter.SubscriptionCapacity(ctx)
+	}
+	if _, _, err := c.sendEnvelope(ctx, "", hb); err != nil {
 		return err
 	}
 	c.reported = capabilitiesOf(live)

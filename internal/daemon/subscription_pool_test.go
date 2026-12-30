@@ -22,7 +22,7 @@ func TestSubscriptionPoolLinkedSessions(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "ambient")
 	t.Setenv("ANTHROPIC_AUTH_TOKEN", "ambient")
 	base := filepath.Join(home, ".nullify", "subscriptions")
-	for _, dir := range []string{"claude/a", "claude/b", "codex/c"} {
+	for _, dir := range []string{"claude/a", "claude/b", "codex/c", "codex/auto"} {
 		require.NoError(t, os.MkdirAll(filepath.Join(base, dir), 0700))
 	}
 
@@ -30,7 +30,7 @@ func TestSubscriptionPoolLinkedSessions(t *testing.T) {
 	require.NoError(t, err)
 	srv, host, store := newLinkTestServer(t)
 	cfg := agentlink.Config{AllowedRoots: []string{work}, SubscriptionPools: map[string]map[string][]string{
-		testInstance: {"claude-code": {"a", "b"}, "codex": {"c"}},
+		testInstance: {"claude-code": {"a", "b"}, "codex": {"c", "auto"}},
 	}}
 	require.NoError(t, store.SaveConfig(cfg))
 	launch := func(id, backend string) (string, string) {
@@ -60,7 +60,13 @@ func TestSubscriptionPoolLinkedSessions(t *testing.T) {
 	b := "CLAUDE_CONFIG_DIR=" + filepath.Join(base, "claude", "b")
 	first := start("S1", "claude-code", a)
 	second := start("S2", "claude-code", b)
-	start("S3", "codex", "CODEX_HOME="+filepath.Join(base, "codex", "c"))
+	original := "CODEX_HOME=" + filepath.Join(base, "codex", "c")
+	codex := start("S3", "codex", original)
+	require.NoError(t, store.SetSubscriptionPin(testInstance, "codex", "auto"))
+	start("S8", "codex", "CODEX_HOME="+filepath.Join(base, "codex", "auto"))
+	start("S9", "codex", "CODEX_HOME="+filepath.Join(base, "codex", "auto"))
+	require.Contains(t, codex.drv.(*codexDriver).env, original)
+
 	require.NoError(t, srv.StopSession(second.journal.Info().ID, true))
 	start("S4", "claude-code", b)
 	require.Contains(t, first.cmd.Env, a)
@@ -103,7 +109,7 @@ func TestSubscriptionPoolScope(t *testing.T) {
 		{"guest", testInstance, "codex", agentwire.TokenSourceCustomer, true, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			h := LinkHost{s: &Server{}, instance: tt.instance}
+			h := LinkHost{s: &Server{}, instance: tt.instance, store: agentlink.Store{Dir: t.TempDir()}}
 			if tt.guest {
 				h.s.guest = &guestSlot{}
 			}
@@ -112,4 +118,41 @@ func TestSubscriptionPoolScope(t *testing.T) {
 			require.Equal(t, tt.want, names)
 		})
 	}
+}
+
+func TestSubscriptionPoolLivePin(t *testing.T) {
+	store := agentlink.Store{Dir: t.TempDir()}
+	cfg := agentlink.Config{SubscriptionPools: map[string]map[string][]string{
+		testInstance:       {"codex": {"one", "two"}, "claude-code": {"team"}},
+		"other.nullify.ai": {"codex": {"three"}},
+	}}
+	require.NoError(t, store.SaveConfig(cfg))
+	h := LinkHost{s: &Server{}, instance: testInstance, store: store}
+	start := agentwire.SessionStart{TokenSource: agentwire.TokenSourceCustomer, Backend: "codex"}
+	require.NoError(t, store.SetSubscriptionPin(testInstance, "codex", "two"))
+	require.NoError(t, store.SetSubscriptionPin(testInstance, "claude-code", "team"))
+	names, err := h.subscriptionPool(cfg, start)
+	require.NoError(t, err)
+	require.Equal(t, []string{"two"}, names)
+	h.instance = "other.nullify.ai"
+	names, err = h.subscriptionPool(cfg, start)
+	require.NoError(t, err)
+	require.Equal(t, []string{"three"}, names)
+	h.instance = testInstance
+	cfg.SubscriptionPools[testInstance]["codex"] = []string{"one"}
+	_, err = h.subscriptionPool(cfg, start)
+	require.Error(t, err)
+	delete(cfg.SubscriptionPools, testInstance)
+	_, err = h.subscriptionPool(cfg, start)
+	require.Error(t, err)
+	require.NoError(t, store.SetSubscriptionPin(testInstance, "codex", ""))
+	names, err = h.subscriptionPool(cfg, start)
+	require.NoError(t, err)
+	require.Nil(t, names)
+	require.NoError(t, os.WriteFile(filepath.Join(store.Dir, "subscription-pins.json"), []byte("null"), 0600))
+	_, err = h.subscriptionPool(cfg, start)
+	require.Error(t, err)
+	start.TokenSource = agentwire.TokenSourceNullify
+	_, err = h.subscriptionPool(cfg, start)
+	require.NoError(t, err)
 }

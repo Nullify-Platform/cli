@@ -690,7 +690,27 @@ To spread customer-funded machine sessions across existing Claude Code or Codex 
 
 Sign in to each profile ahead of time using the provider's CLI with `CLAUDE_CONFIG_DIR=~/.nullify/subscriptions/claude/<name>` or `CODEX_HOME=~/.nullify/subscriptions/codex/<name>`. Keep the subscriptions directory, provider directory and profile directories private (0700 on Unix). Use lowercase letters, numbers, underscores and hyphens, starting with a letter or number, up to 64 characters. Empty lists, duplicate names, `default`, missing directories and symlinks are refused. A provider may still require sign-in if a saved login expires.
 
-The daemon reads the configuration for each linked launch. It picks the profile with the fewest starting or running sessions in its pool and rotates ties. The selected directory stays fixed until the session ends. This leaves the active profile unchanged. Local launches, gateway calls and sandbox guests keep their existing login behavior. Removing the pool affects future sessions. Each host counts its own sessions. Provider usage limits still apply.
+Use the installed provider CLI to sign in from an interactive terminal. The login command creates the private directory for that name. Add `--status` to check sign-in without showing account details. Signing in does not add a name to a pool.
+
+```bash
+nullify daemon login claude-code work
+nullify daemon login codex first
+nullify daemon login codex first --status
+```
+
+List the profiles for one enrolled instance and backend. Pin one for future sessions or return to automatic selection. Use `--json` for structured output. Remaining capacity is shown when available. An unknown value does not imply a full allowance.
+
+```bash
+nullify daemon subscriptions list example.nullify.ai codex
+nullify daemon subscriptions pin example.nullify.ai codex first
+nullify daemon subscriptions auto example.nullify.ai codex
+```
+
+The pin lives in the private file `~/.nullify/agent/subscription-pins.json` on that machine. Removing a pinned name or its pool blocks new launches that use the pin until you choose a configured name or run `auto`. Running sessions keep their current profile.
+
+To share capacity, set `subscriptionUsageCLI` in `~/.nullify/agent/config.json` to the absolute path of a trusted local executable that supports `subscription usage <claude|codex> <profile> --json`. This is optional. The daemon reports pool aliases, selection, status, remaining percentage and check time to the enrolled instance. Use non-sensitive aliases. Reporting supports up to 16 profiles per backend. If you have a profile named `auto`, rename it before enabling reporting. Without reporting, you can still use and pin that profile. With reporting enabled, automatic selection first filters to the highest confirmed remaining percentage. If no fresh allowance is confirmed, check your login and wait for the next refresh.
+
+The daemon reads the configuration for each linked launch. In automatic mode it picks the profile with the fewest starting or running sessions in its pool and rotates ties. The selected directory stays fixed until the session ends. This leaves the active profile unchanged. Local launches, gateway calls and sandbox guests keep their existing login behavior. Removing the pool affects future sessions. Each host counts its own sessions. Provider usage limits still apply.
 
 Only configure a pool when you trust everyone authorized to start sessions on that instance. All sessions run as the daemon's OS user and can access that user's files. Use separate OS accounts for separate trust boundaries.
 
