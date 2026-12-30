@@ -974,11 +974,11 @@ type install struct {
 	target       string
 	files        []string
 	lockRequired bool
-	// frozen is set when a flag forbids any version that the lockfile does not pin.
-	frozen bool
-	verb   string
-	eco    Ecosystem
-	pkgs   []Package
+	// args are the arguments of the command.
+	args []string
+	verb string
+	eco  Ecosystem
+	pkgs []Package
 	// fromManifest is set when the command installs the packages of a manifest or a lock file, as npm ci does.
 	fromManifest bool
 	// otherSource is set when a flag points the command at a registry, index or channel that is not the public one.
@@ -1218,6 +1218,9 @@ func selectInstaller(tool string, args []string) (installer, []string, bool) {
 	case tool == "pnpx":
 		npx.noVerb = true
 		return npx, args, true
+	case tool == "pnpm" && npmCIVerbs[verb], tool == "bun" && verb == "ci":
+		npm.manifest = true
+		return npm, args, true
 	case tool == "pnpm" && (verb == "add" || verb == "install" || verb == "i" || updateVerbs[verb]):
 		return npm, args, true
 	case (tool == "pnpm" || tool == "yarn") && verb == "dlx":
@@ -1398,7 +1401,7 @@ func parseInstall(words []string) (install, bool) {
 		return install{}, false
 	}
 	out := install{tool: tool, lockRequired: tool == "npm" && in.manifest, eco: in.eco, runs: in.runner || in.noArgs,
-		frozen: frozenInstall(tool, args), verb: firstArg(args, in.valued)}
+		args: words[1:], verb: firstArg(args, in.valued)}
 	if tool == "yarn" && firstArg(words[1:], npmValued) == "workspace" {
 		out.target = dynamicWord
 	}
@@ -1455,7 +1458,9 @@ func parseInstall(words []string) (install, bool) {
 				// A group of short flags whose last flag takes the next word, such as the -G of pdm add -dG test.
 				name = last
 			}
-			if !hasValue && contains(in.valued, name) && i+1 < len(args) {
+			takesValue := contains(in.valued, name) ||
+				tool == "pnpm" && name == "--frozen-lockfile" && i+1 < len(args) && (args[i+1] == "true" || args[i+1] == "false")
+			if !hasValue && takesValue && i+1 < len(args) {
 				value, hasValue = args[i+1], true
 				i++
 			}

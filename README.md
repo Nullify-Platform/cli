@@ -316,8 +316,11 @@ signing, deployment, revocation and the limits of executable checks.
 Review the package policy in **Developer firewall** at `/developer-firewall?tab=policy`.
 
 Use `/packages npm ci` in chat or `nullify packages check -- npm ci` in a terminal.
-An install from a lockfile checks every version that the lockfile pins, transitive packages too. This applies to npm, pnpm, Yarn and
-Bun, and to frozen installs of uv, Poetry, Cargo and Bundler. A declared range that the lockfile does not satisfy is not an exact
+An install from a lockfile checks every version that the lockfile pins, transitive packages too. This applies to `npm ci` and
+`npm install`, to `poetry install`, and to frozen installs of the other managers: `pnpm install --frozen-lockfile`,
+`bun install --frozen-lockfile`, `yarn install --frozen-lockfile` (Yarn 1), `yarn install --immutable` (Yarn 2 or later), and the
+frozen options of uv, Cargo and Bundler. Without the frozen option pnpm, Yarn and Bun can ignore the lockfile, so the check reads the
+versions of `package.json` and names the command to use. A declared range that the lockfile does not satisfy is not an exact
 version, so a policy that blocks unchecked packages stops it.
 The coding agent checks installs before executing tools or accepting dependency
 edits. Commands typed with `!` also stop on incomplete checks. Pin exact versions

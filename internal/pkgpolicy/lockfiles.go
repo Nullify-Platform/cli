@@ -1,7 +1,6 @@
 package pkgpolicy
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -189,7 +188,7 @@ func parsePackageLockJSON(data []byte) ([]Package, error) {
 		} `json:"packages"`
 		Dependencies map[string]lockDep `json:"dependencies"`
 	}
-	if err := json.Unmarshal(data, &doc); err != nil {
+	if err := decodeNPMJSON(data, &doc); err != nil {
 		return nil, err
 	}
 

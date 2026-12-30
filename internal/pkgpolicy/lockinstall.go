@@ -5,11 +5,13 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
 	"net/url"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -52,18 +54,94 @@ var (
 var defaultLockHosts = map[string]bool{"pypi.org": true, "pypi.python.org": true, "files.pythonhosted.org": true,
 	"index.crates.io": true, "rubygems.org": true}
 
+// frozenFlags are the flags that forbid any version that the lockfile does not pin. npm has none: it ignores them, and
+// only npm ci does so.
+var frozenFlags = map[string][]string{
+	"pnpm": {"--frozen-lockfile", "--frozen-lockfile=true"}, "bun": {"--frozen-lockfile"}, "yarn": {"--frozen-lockfile", "--immutable"},
+	"uv": {"--frozen", "--locked"}, "cargo": {"--frozen", "--locked"}, "bundle": {"--frozen", "--deployment"}, "bundler": {"--frozen", "--deployment"},
+}
+
+// thawFlag matches an argument that can take a frozen flag of pnpm, Yarn or Bun back. With --force, Yarn 1 installs
+// also when it ignored the lockfile.
+var thawFlag = regexp.MustCompile(`(?i)fro|immutable|lock|^--fix|^-f$|^--(?:force|no)$|^false$`)
+
 // frozenInstall reports whether the arguments of an install forbid any version that the lockfile does not pin.
 func frozenInstall(tool string, args []string) bool {
-	frozen := tool == "poetry"
+	frozen := tool == "poetry" || (tool == "pnpm" || tool == "bun") && npmCIVerbs[firstArg(args, npmValued)]
 	for _, a := range args {
-		switch a {
-		case "--frozen-lockfile", "--frozen-lockfile=true", "--immutable", "--immutable=true", "--frozen", "--locked", "--deployment":
+		switch {
+		case slices.Contains(frozenFlags[tool], a):
 			frozen = true
-		case "--no-frozen-lockfile", "--frozen-lockfile=false", "--no-immutable", "--immutable=false":
+		case npmLockfiles[tool] != nil && a != "--immutable-cache" && thawFlag.MatchString(a):
 			return false
 		}
 	}
 	return frozen
+}
+
+var (
+	// yarnForce matches a line of .yarnrc that gives each install the flag --force.
+	yarnForce = regexp.MustCompile(`(?m)^\s*"?--(?:[\w*-]+\.)?force\b`)
+	// yarnModern matches the packageManager field for Yarn 2 or later.
+	yarnModern = regexp.MustCompile(`^yarn@(?:[2-9]|[1-9]\d+)\.`)
+	// yarnIgnorePath matches the setting that makes Yarn 1 ignore yarnPath.
+	yarnIgnorePath = regexp.MustCompile(`(?i)yarn[-_]ignore[-_]path`)
+)
+
+const yarnHeader = "# yarn lockfile v1"
+
+// thawed says why an install of pnpm, Yarn or Bun can use other versions than the ones in its lockfile, or returns ""
+// when it cannot. Without a frozen flag these managers ignore a lockfile that they cannot use, and resolve the ranges
+// of package.json again.
+func (p npmProject) thawed(in install, data []byte, config string) string {
+	frozen := frozenInstall(in.tool, in.args)
+	command := in.tool + " install --frozen-lockfile"
+	if in.tool == "yarn" {
+		text := strings.ReplaceAll(string(data), "\r\n", "\n")
+		headers := strings.Count("\n"+text+"\n", "\n"+yarnHeader+"\n")
+		switch modern := p.modernYarn(config); {
+		case yarnBerry(text) && modern:
+			command = "yarn install --immutable"
+		case yarnBerry(text):
+			frozen = frozen && slices.Contains(in.args, "--frozen-lockfile")
+		case headers == 0 || headers != strings.Count(text, "yarn lockfile v") || strings.Contains(text, "__metadata"):
+			return "Yarn can ignore it, because it does not have the one line '" + yarnHeader + "'"
+		default:
+			frozen = frozen && slices.Contains(in.args, "--frozen-lockfile")
+		}
+		frozen = frozen && !yarnForce.MatchString(config)
+	}
+	if frozen {
+		return ""
+	}
+	return "this command can install versions that it does not pin. Use '" + command + "'"
+}
+
+// modernYarn reports whether the project runs Yarn 2 or later, which obeys --immutable. Yarn 1 ignores that flag. It
+// starts the release of yarnPath from 1.22.0, and refuses a project with another packageManager from 1.22.20.
+func (p npmProject) modernYarn(config string) bool {
+	classic := classicYarn()
+	return p.workspace.YarnPath != "" && !yarnIgnorePath.MatchString(config) && (classic == "" || MatchesNPMVersion(">=1.22.0", classic)) ||
+		yarnModern.MatchString(p.root.PackageManager) && (classic == "" || MatchesNPMVersion(">=1.22.20", classic))
+}
+
+// classicYarn returns the version of the Yarn 1 that the command yarn runs, or "" when it is another program.
+func classicYarn() string {
+	file, err := exec.LookPath("yarn")
+	if err != nil {
+		return ""
+	}
+	if file, err = filepath.EvalSymlinks(file); err != nil {
+		return ""
+	}
+	for _, folder := range []string{"..", "../libexec", "node_modules/yarn"} {
+		var manifest struct{ Name, Version string }
+		data, err := os.ReadFile(filepath.Join(filepath.Dir(file), filepath.FromSlash(folder), "package.json"))
+		if err == nil && json.Unmarshal(data, &manifest) == nil && manifest.Name == "yarn" && strings.HasPrefix(manifest.Version, "1.") {
+			return manifest.Version
+		}
+	}
+	return ""
 }
 
 // inWorkspace reports whether a folder above dir is the root of a workspace of the manager, whose lockfile the manager
@@ -80,12 +158,11 @@ func inWorkspace(tool, dir string) bool {
 
 // npmManifest holds the parts of package.json that decide which packages an install adds.
 type npmManifest struct {
-	Name, Version                                                         string
+	Name, Version, PackageManager                                         string
 	Dependencies, DevDependencies, OptionalDependencies, PeerDependencies map[string]string
 	PeerDependenciesMeta                                                  map[string]struct{ Optional bool }
 	Workspaces                                                            json.RawMessage
 	Overrides, Resolutions                                                map[string]any
-	PNPM                                                                  struct{ Overrides, PackageExtensions map[string]any }
 	npmCatalogs
 }
 
@@ -109,9 +186,8 @@ func (c npmCatalogs) version(name, spec string) string {
 // npmWorkspace is the part of pnpm-workspace.yaml and .yarnrc.yml that decides which packages an install adds.
 type npmWorkspace struct {
 	Packages           []string
-	Overrides          map[string]string
-	PackageExtensions  map[string]any    `yaml:"packageExtensions"`
 	ConfigDependencies map[string]string `yaml:"configDependencies"`
+	YarnPath           string            `yaml:"yarnPath"`
 	npmCatalogs        `yaml:",inline"`
 }
 
@@ -150,7 +226,7 @@ func textValues(all ...map[string]any) (out map[string]string, ok bool) {
 type npmProject struct {
 	root      npmManifest
 	workspace npmWorkspace
-	// frozen is set when the manager installs nothing that the lockfile does not pin.
+	// frozen is set for npm ci, which installs nothing that the lockfile does not pin.
 	frozen bool
 	// legacyPeers is set when npm installs no peer dependencies.
 	legacyPeers bool
@@ -225,22 +301,21 @@ func (s *scan) npmInputs(root *os.Root, rel string, in install, script string) [
 	if data, ok := s.readInput(root, filepath.Join(rel, workspaceFile), maxInstallBytes); workspaceFile != "" && ok && yaml.Unmarshal(data, &p.workspace) != nil {
 		return unknown
 	}
-	p.frozen = in.lockRequired || in.frozen
+	p.frozen = in.lockRequired
 	p.legacyPeers = legacyPeers.MatchString(config)
 
 	data, ok := s.readInput(root, filepath.Join(rel, lockfile), maxLockfileBytes)
 	if !ok {
 		return unknown
 	}
+	if in.tool != "npm" {
+		if why := p.thawed(in, data, config); why != "" || updateVerbs[in.verb] {
+			return s.declared(root, rel, p, lockfile, why, unknown)
+		}
+	}
 	locked, err := p.readLock(in.tool, data)
 	if err != nil {
 		return unknown
-	}
-	if in.tool == "pnpm" && !p.frozen {
-		for _, hook := range []string{".pnpmfile.cjs", ".pnpmfile.mjs"} {
-			_, err := root.Lstat(filepath.Join(rel, hook))
-			locked.stale = locked.stale || !os.IsNotExist(err)
-		}
 	}
 	loose := locked.stale || !readable || updateVerbs[in.verb] || lockOff.MatchString(config) ||
 		inWorkspace(in.tool, filepath.Join(s.root, rel))
@@ -261,10 +336,7 @@ func (s *scan) npmInputs(root *os.Root, rel string, in install, script string) [
 			out = append(out, dep)
 		}
 	}
-	for name, spec := range p.workspace.ConfigDependencies {
-		version, _, _ := strings.Cut(spec, "+")
-		out = append(out, npmPin(name, version))
-	}
+	out = append(out, p.workspace.configPins()...)
 	for folder, m := range manifests {
 		deps, peers := unlockedDependencies(m, func(name, spec string) bool {
 			version, sibling := siblings[name]
@@ -280,6 +352,36 @@ func (s *scan) npmInputs(root *os.Root, rel string, in install, script string) [
 		return unknown
 	}
 	return changedDependencies(nil, out)
+}
+
+// declared returns the declared dependencies of a project whose lockfile does not decide the versions. why, unless it is
+// empty, becomes the problem of the lockfile.
+func (s *scan) declared(root *os.Root, rel string, p npmProject, lockfile, why string, unknown []Package) []Package {
+	manifests, ok := s.workspaceManifests(root, rel, p, nil)
+	if !ok {
+		return unknown
+	}
+	out := p.workspace.configPins()
+	for _, m := range manifests {
+		deps, peers := unlockedDependencies(m, func(string, string) bool { return false })
+		out = append(append(out, deps...), peers...)
+	}
+	if why != "" {
+		out = append(out, Package{Ecosystem: EcosystemNPM, Name: lockfile, Problem: why})
+	}
+	if len(out) == 0 {
+		return unknown
+	}
+	return changedDependencies(nil, out)
+}
+
+func (w npmWorkspace) configPins() []Package {
+	var out []Package
+	for name, spec := range w.ConfigDependencies {
+		version, _, _ := strings.Cut(spec, "+")
+		out = append(out, npmPin(name, version))
+	}
+	return out
 }
 
 // unlockedDependencies returns the dependencies of a manifest that held does not report, and apart from them the ones
@@ -328,9 +430,84 @@ func (s *scan) npmConfig(root *os.Root, rel, script string) (text string, ok boo
 	return strings.Join(parts, "\n"), true
 }
 
+// npmFields are the fields of package.json and package-lock.json that decide what an install adds.
+var npmFields = func() map[string]string {
+	out := map[string]string{}
+	for _, field := range []string{"name", "version", "resolved", "link", "optional", "packages", "dependencies", "devDependencies",
+		"optionalDependencies", "peerDependencies", "peerDependenciesMeta", "workspaces", "overrides", "resolutions",
+		"packageManager", "catalog", "catalogs"} {
+		out[strings.ToLower(field)] = field
+	}
+	return out
+}()
+
+// errNPMField means that a field of package.json or package-lock.json is there twice or in another case.
+var errNPMField = errors.New("a field is there twice, or in capital letters that npm does not read")
+
+// decodeNPMJSON decodes package.json or package-lock.json. The decoder does not look at the case of a field and merges a
+// field that is there twice, and the package managers do neither, so it refuses both.
+func decodeNPMJSON(data []byte, out any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	var object func(top bool) error
+	value := func() error {
+		token, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		switch token {
+		case json.Delim('{'):
+			return object(false)
+		case json.Delim('['):
+			for dec.More() {
+				var item json.RawMessage
+				if err := dec.Decode(&item); err != nil {
+					return err
+				}
+			}
+			_, err = dec.Token()
+		}
+		return err
+	}
+	object = func(top bool) error {
+		seen := map[string]bool{}
+		for dec.More() {
+			token, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key, _ := token.(string)
+			field, known := npmFields[strings.ToLower(strings.ToUpper(key))]
+			if known && (field != key || seen[field]) {
+				return fmt.Errorf("%w: %s", errNPMField, field)
+			}
+			seen[field] = true
+			if top && !known {
+				var other json.RawMessage
+				err = dec.Decode(&other)
+			} else {
+				err = value()
+			}
+			if err != nil {
+				return err
+			}
+		}
+		_, err := dec.Token()
+		return err
+	}
+
+	if token, err := dec.Token(); err != nil {
+		return err
+	} else if token == json.Delim('{') {
+		if err := object(true); err != nil {
+			return err
+		}
+	}
+	return json.Unmarshal(data, out)
+}
+
 func (s *scan) readJSON(root *os.Root, name string, out any) bool {
 	data, ok := s.readInput(root, filepath.FromSlash(name), maxInstallBytes)
-	return ok && !bytes.Equal(bytes.TrimSpace(data), []byte("null")) && json.Unmarshal(data, out) == nil
+	return ok && !bytes.Equal(bytes.TrimSpace(data), []byte("null")) && decodeNPMJSON(data, out) == nil
 }
 
 // workspaceManifests reads package.json of the project, of its workspace folders and of the local packages of the
@@ -465,7 +642,7 @@ type npmLockEntry struct {
 // readNPMLock reads package-lock.json. An entry of a folder of the project, and the link to it, are local.
 func readNPMLock(data []byte) (map[string]*npmLockEntry, error) {
 	var lock struct{ Packages map[string]*npmLockEntry }
-	if err := json.Unmarshal(data, &lock); err != nil {
+	if err := decodeNPMJSON(data, &lock); err != nil {
 		return nil, err
 	}
 	if lock.Packages == nil {
@@ -622,8 +799,7 @@ type pnpmSnapshot struct {
 }
 
 type pnpmLockfile struct {
-	LockfileVersion string `yaml:"lockfileVersion"`
-	Settings        struct {
+	Settings struct {
 		AutoInstallPeers bool `yaml:"autoInstallPeers"`
 	}
 	Overrides map[string]string
@@ -671,7 +847,7 @@ func (p npmProject) pnpmLock(data []byte) (npmLocked, error) {
 				pin = Package{Ecosystem: EcosystemNPM, Name: key, Problem: problemNotRegistry}
 			}
 			out.pins = append(out.pins, npmSource(pin, e.Resolution.Tarball))
-			if e.Resolution != (pnpmResolution{}) && (complete[key] || !strings.HasPrefix(doc.LockfileVersion, "9")) {
+			if e.Resolution != (pnpmResolution{}) && (complete[key] || len(doc.Snapshots) == 0) {
 				pinned[npmEdge{name, version}] = true
 			}
 		}
@@ -712,18 +888,7 @@ func (p npmProject) pnpmLock(data []byte) (npmLocked, error) {
 			}
 		}
 	}
-	overrides, readable := textValues(p.root.Resolutions, p.root.PNPM.Overrides)
-	if readable {
-		maps.Copy(overrides, p.workspace.Overrides)
-	}
 	out.noPeers = !lock.Settings.AutoInstallPeers
-	out.stale = !readable || !maps.Equal(overrides, lock.Overrides) || len(p.root.PNPM.PackageExtensions)+len(p.workspace.PackageExtensions) > 0
-	for catalog, entries := range lock.Catalogs {
-		for name, e := range entries {
-			out.stale = out.stale || p.workspace.version(name, "catalog:"+catalog) != e.Specifier
-		}
-	}
-	out.stale = out.stale && !p.frozen
 	out.links = func(folder, name, spec string) bool {
 		_, version := lock.Importers[cmp.Or(folder, ".")].dependency(name)
 		return strings.HasPrefix(version, "link:") || strings.HasPrefix(version, "file:")
@@ -789,8 +954,7 @@ func (p npmProject) yarnLock(data []byte) (npmLocked, error) {
 		}
 		out.stale = out.stale || !answered[descriptor(name, spec)]
 	}
-	frozen := berry && p.frozen
-	out.stale = (out.stale || !readable || len(p.workspace.PackageExtensions) > 0) && !frozen
+	out.stale = (out.stale || !readable) && !berry
 	out.holds = func(_, name, spec string) bool {
 		return answered[descriptor(name, cmp.Or(overridden[override{"", name}], spec))]
 	}
@@ -799,7 +963,7 @@ func (p npmProject) yarnLock(data []byte) (npmLocked, error) {
 		if pin, ok := e.pin(resolutions); ok {
 			out.pins = append(out.pins, pin)
 		}
-		if frozen || strings.Contains(e.resolution, "@workspace:") {
+		if berry || strings.Contains(e.resolution, "@workspace:") {
 			continue
 		}
 		parent, _ := splitDescriptor(cmp.Or(e.resolution, e.descriptors[0]))
@@ -897,16 +1061,6 @@ func (p npmProject) bunLock(data []byte) (npmLocked, error) {
 		}
 	}
 
-	catalogs := p.root.npmCatalogs
-	if p.root.Workspaces != nil {
-		var nested npmCatalogs
-		if json.Unmarshal(p.root.Workspaces, &nested) == nil && len(nested.Catalog)+len(nested.Catalogs) > 0 {
-			catalogs = nested
-		}
-	}
-	overrides, readable := textValues(p.root.Resolutions, p.root.Overrides)
-	out.stale = !p.frozen && (!readable || !maps.Equal(overrides, lock.Overrides) || !maps.Equal(catalogs.Catalog, lock.Catalog) ||
-		!maps.EqualFunc(catalogs.Catalogs, lock.Catalogs, maps.Equal[map[string]string, map[string]string]))
 	out.holds = func(folder, name, spec string) bool {
 		workspace := lock.Workspaces[folder]
 		declared, ok := workspace.specs()[name]
@@ -932,7 +1086,7 @@ func (w npmBunWorkspace) specs() map[string]string {
 // false when the install can use other versions.
 func (s *scan) frozenPins(root *os.Root, rel string, in install) (pins []Package, ok bool) {
 	name := frozenLockfiles[in.tool]
-	if name == "" || !in.frozen || len(in.files) > 0 || inWorkspace(in.tool, filepath.Join(s.root, rel)) {
+	if name == "" || !frozenInstall(in.tool, in.args) || len(in.files) > 0 || inWorkspace(in.tool, filepath.Join(s.root, rel)) {
 		return nil, false
 	}
 	data, ok := s.readInput(root, filepath.Join(rel, name), maxLockfileBytes)
