@@ -580,8 +580,8 @@ func (s *scan) result(script string) ([]Package, bool) {
 			pkgs = append(pkgs, Package{Ecosystem: in.eco, Name: manifestName, Problem: problemOtherSource})
 		case s.changesManifest:
 			pkgs = append(pkgs, Package{Ecosystem: in.eco, Name: manifestName, Problem: problemManifestChanged})
-		case s.readInputs && len(pkgs) <= maxPackages:
-			pkgs = append(pkgs, s.installInputs(in)...)
+		case s.readInputs:
+			pkgs = append(pkgs, s.installInputs(in, script)...)
 		}
 	}
 	return pkgs, len(pkgs) > 0
@@ -974,8 +974,11 @@ type install struct {
 	target       string
 	files        []string
 	lockRequired bool
-	eco          Ecosystem
-	pkgs         []Package
+	// frozen is set when a flag forbids any version that the lockfile does not pin.
+	frozen bool
+	verb   string
+	eco    Ecosystem
+	pkgs   []Package
 	// fromManifest is set when the command installs the packages of a manifest or a lock file, as npm ci does.
 	fromManifest bool
 	// otherSource is set when a flag points the command at a registry, index or channel that is not the public one.
@@ -1394,7 +1397,8 @@ func parseInstall(words []string) (install, bool) {
 	if !ok {
 		return install{}, false
 	}
-	out := install{tool: tool, lockRequired: tool == "npm" && in.manifest, eco: in.eco, runs: in.runner || in.noArgs}
+	out := install{tool: tool, lockRequired: tool == "npm" && in.manifest, eco: in.eco, runs: in.runner || in.noArgs,
+		frozen: frozenInstall(tool, args), verb: firstArg(args, in.valued)}
 	if tool == "yarn" && firstArg(words[1:], npmValued) == "workspace" {
 		out.target = dynamicWord
 	}
@@ -1754,7 +1758,7 @@ func projectPath(arg string) bool {
 // notRegistry reports whether an argument names a path, a URL, an archive or a git source.
 func notRegistry(arg string) bool {
 	lower := strings.ToLower(arg)
-	for _, p := range []string{".", "/", "~", "file:", "git+", "git:", "github:", "gitlab:", "bitbucket:", "http:", "https:", "link:", "workspace:"} {
+	for _, p := range []string{".", "/", "~/", "file:", "git+", "git:", "github:", "gitlab:", "bitbucket:", "http:", "https:", "link:", "workspace:"} {
 		if strings.HasPrefix(lower, p) {
 			return true
 		}

@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -310,7 +313,7 @@ func parsePNPMLockKey(key, fallbackName, fallbackVersion string) (name, version 
 	}
 	if idx := strings.IndexByte(s, '_'); idx >= 0 {
 		slashOrAt := strings.LastIndexAny(s[:idx], "/@")
-		if slashOrAt >= 0 && strings.Contains(s[idx+1:], "@") {
+		if _, exact := exactVersion(EcosystemNPM, s[slashOrAt+1:idx]); exact {
 			s = s[:idx]
 		}
 	}
@@ -334,121 +337,166 @@ func parsePNPMLockKey(key, fallbackName, fallbackVersion string) (name, version 
 
 func parseYarnLock(data []byte) ([]Package, error) {
 	text := strings.ReplaceAll(string(data), "\r\n", "\n")
-	if strings.Contains(text, "\n__metadata:") || strings.HasPrefix(strings.TrimSpace(text), "__metadata:") {
-		return parseYarnBerryLock(data)
+	entries := yarnClassicEntries(text)
+	if yarnBerry(text) {
+		var err error
+		if entries, err = yarnBerryEntries(data); err != nil {
+			return nil, err
+		}
 	}
-	return parseYarnClassicLock(text), nil
-}
-
-func parseYarnBerryLock(data []byte) ([]Package, error) {
-	var raw map[string]yaml.Node
-	if err := yaml.Unmarshal(data, &raw); err != nil {
-		return nil, err
+	resolutions := map[string]bool{}
+	for _, e := range entries {
+		resolutions[e.resolution] = true
 	}
-	keys := make([]string, 0, len(raw))
-	for k := range raw {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-
 	var out []Package
-	for _, key := range keys {
-		if key == "__metadata" {
-			continue
-		}
-		var entry struct {
-			Version    string `yaml:"version"`
-			Resolution string `yaml:"resolution"`
-		}
-		node := raw[key]
-		if err := node.Decode(&entry); err != nil || entry.Resolution == "" {
-			continue
-		}
-		if strings.Contains(entry.Resolution, "@workspace:") ||
-			strings.Contains(entry.Resolution, "@portal:") ||
-			strings.Contains(entry.Resolution, "@link:") {
-			continue
-		}
-		if idx := strings.Index(entry.Resolution, "@npm:"); idx > 0 {
-			name := entry.Resolution[:idx]
-			ver := entry.Resolution[idx+len("@npm:"):]
-			if ver == "" {
-				ver = entry.Version
-			}
-			if name != "" && ver != "" {
-				out = append(out, Package{Ecosystem: EcosystemNPM, Name: name, Version: ver, Spec: ver})
-			}
-			continue
-		}
-		if strings.Contains(entry.Resolution, "@git") || strings.Contains(entry.Resolution, "@https:") || strings.Contains(entry.Resolution, "@http:") {
-			name := entry.Resolution
-			if at := strings.Index(name, "@"); at > 0 {
-				name = name[:at]
-			}
-			out = append(out, Package{Ecosystem: EcosystemNPM, Name: name, Problem: problemNotRegistry})
+	for _, e := range entries {
+		if p, ok := e.pin(resolutions); ok {
+			out = append(out, p)
 		}
 	}
 	return out, nil
 }
 
-func parseYarnClassicLock(text string) []Package {
-	lines := strings.Split(text, "\n")
-	var header, version, resolved string
-	var out []Package
+func yarnBerry(text string) bool {
+	return strings.Contains(text, "\n__metadata:") || strings.HasPrefix(strings.TrimSpace(text), "__metadata:")
+}
 
-	flush := func() {
-		if header == "" {
-			return
+var yarnProtocol = regexp.MustCompile(`^[a-z+]+:`)
+
+// yarnResolution reads a pattern of the resolutions field, such as **/name or parent/@scope/name. parent is empty for a
+// pattern of every package. conditional is set when the pattern applies to only some versions of name.
+func yarnResolution(pattern string) (parent, name string, conditional bool) {
+	parts := strings.Split(pattern, "/")
+	last := len(parts) - 1
+	name = parts[last]
+	if last > 0 && strings.HasPrefix(parts[last-1], "@") {
+		last--
+		name = parts[last] + "/" + name
+	}
+	parent = strings.TrimPrefix(strings.Join(parts[:last], "/"), "**/")
+	name, version := splitDescriptor(name)
+	return strings.TrimPrefix(parent, "**"), name, version != ""
+}
+
+// yarnEntry is one entry of yarn.lock.
+type yarnEntry struct {
+	// descriptors are the name@range forms that the entry answers.
+	descriptors []string
+	version     string
+	// resolution is the name@protocol:reference form of a Berry entry.
+	resolution string
+	// resolved is the download address of a classic entry.
+	resolved     string
+	dependencies map[string]string
+}
+
+// splitDescriptor splits name@range. The range can hold another @.
+func splitDescriptor(s string) (name, spec string) {
+	at := strings.IndexByte(strings.TrimPrefix(s, "@"), '@')
+	if at < 0 {
+		return s, ""
+	}
+	at += len(s) - len(strings.TrimPrefix(s, "@"))
+	return s[:at], s[at+1:]
+}
+
+// pin returns the package of the entry. ok is false for a local package, and for a patch of a package that another
+// entry of the resolutions pins.
+func (e yarnEntry) pin(resolutions map[string]bool) (p Package, ok bool) {
+	if e.resolution == "" {
+		name, spec := splitDescriptor(e.descriptors[0])
+		if e.resolved == "" && (strings.HasPrefix(spec, "file:") || strings.HasPrefix(spec, "link:") || localPath(spec)) {
+			return Package{}, false
 		}
-		defer func() { header, version, resolved = "", "", "" }()
-		first, _, _ := strings.Cut(header, ",")
-		first = strings.Trim(strings.TrimSpace(first), `"`)
-		at := strings.LastIndexByte(first, '@')
-		if at <= 0 || version == "" {
-			return
+		if alias, ok := strings.CutPrefix(spec, "npm:"); ok {
+			name, _ = splitDescriptor(alias)
 		}
-		name := first[:at]
-		pkg := Package{Ecosystem: EcosystemNPM, Name: name, Version: version, Spec: version}
-		if isGitOrURLSpec(resolved) {
-			pkg.Problem = problemNotRegistry
-		}
-		out = append(out, pkg)
+		resolved, _, _ := strings.Cut(e.resolved, "#")
+		return npmSource(npmPin(name, e.version), resolved), true
 	}
 
-	for _, raw := range lines {
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" {
-			flush()
+	name, reference := splitDescriptor(e.resolution)
+	protocol, rest, _ := strings.Cut(reference, ":")
+	switch protocol {
+	case "workspace", "portal", "link", "file":
+		return Package{}, false
+	case "patch":
+		source, _, _ := strings.Cut(rest, "#")
+		if source, err := url.PathUnescape(source); err == nil && resolutions[source] {
+			return Package{}, false
+		}
+	case "npm":
+		version, binding, _ := strings.Cut(rest, "::")
+		values, err := url.ParseQuery(binding)
+		if err == nil {
+			return npmSource(npmPin(name, version), values.Get("__archiveUrl")), true
+		}
+	}
+	return Package{Ecosystem: EcosystemNPM, Name: name, Problem: problemNotRegistry}, true
+}
+
+func yarnBerryEntries(data []byte) ([]yarnEntry, error) {
+	var raw map[string]yaml.Node
+	if err := yaml.Unmarshal(data, &raw); err != nil {
+		return nil, err
+	}
+	var out []yarnEntry
+	for _, key := range slices.Sorted(maps.Keys(raw)) {
+		if key == "__metadata" {
 			continue
 		}
-		if strings.HasPrefix(trimmed, "#") {
+		var entry struct {
+			Resolution   string
+			Dependencies map[string]string
+		}
+		node := raw[key]
+		if err := node.Decode(&entry); err != nil {
+			return nil, err
+		}
+		if entry.Resolution == "" {
+			return nil, errManifest
+		}
+		out = append(out, yarnEntry{descriptors: strings.Split(key, ", "), resolution: entry.Resolution, dependencies: entry.Dependencies})
+	}
+	return out, nil
+}
+
+func yarnClassicEntries(text string) []yarnEntry {
+	var out []yarnEntry
+	section := ""
+	for raw := range strings.SplitSeq(text, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		if !strings.HasPrefix(raw, " ") && !strings.HasPrefix(raw, "\t") {
-			flush()
-			if strings.HasSuffix(trimmed, ":") {
-				header = strings.TrimSuffix(trimmed, ":")
+		if raw[0] != ' ' && raw[0] != '\t' {
+			var e yarnEntry
+			for d := range strings.SplitSeq(strings.TrimSuffix(line, ":"), ", ") {
+				e.descriptors = append(e.descriptors, strings.Trim(d, `"`))
 			}
+			e.dependencies = map[string]string{}
+			out, section = append(out, e), ""
 			continue
 		}
-		if header == "" {
+		if len(out) == 0 {
 			continue
 		}
-		if strings.HasPrefix(raw, "  ") && !strings.HasPrefix(raw, "    ") {
-			key, rest, ok := strings.Cut(trimmed, " ")
-			if !ok {
-				continue
-			}
-			val := strings.Trim(strings.TrimSpace(rest), `"`)
+		e := &out[len(out)-1]
+		key, value, _ := strings.Cut(line, " ")
+		key, value = strings.Trim(key, `"`), strings.Trim(strings.TrimSpace(value), `"`)
+		switch {
+		case !strings.HasPrefix(raw, "    "):
+			section = strings.TrimSuffix(key, ":")
 			switch key {
 			case "version":
-				version = val
+				e.version = value
 			case "resolved":
-				resolved = val
+				e.resolved = value
 			}
+		case section == "dependencies" || section == "optionalDependencies":
+			e.dependencies[key] = value
 		}
 	}
-	flush()
 	return out
 }
 

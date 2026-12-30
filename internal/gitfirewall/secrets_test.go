@@ -139,27 +139,23 @@ func TestLocalFolderPushDoesNotHideCommitsFromAServerPush(t *testing.T) {
 	git("add", "a.py")
 	git("commit", "-qm", "add")
 	tip := git("rev-parse", "HEAD")
-	require.NoError(t, os.MkdirAll(filepath.Join(dir, "mirrors", "app.git"), 0o700))
 	tests := []struct {
-		name   string
-		remote string
-		ctx    context.Context
-		want   int
+		name        string
+		remote      string
+		destination string
+		want        int
 	}{
-		{name: "a folder has the commit and the push goes to a server", remote: "/srv/app.git", ctx: t.Context(), want: 1},
-		{name: "a folder has the commit and the push goes to a folder", remote: "/srv/app.git", ctx: WithFolderPush(t.Context())},
-		{name: "a relative folder has the commit and the push goes to a server", remote: "mirrors/app.git", ctx: t.Context(), want: 1},
-		{name: "a file URL has the commit and the push goes to a server", remote: "file://localhost/srv/app.git", ctx: t.Context(), want: 1},
-		{name: "an upstream with a disabled push has the commit", remote: "no_push", ctx: t.Context()},
-		{name: "an SSH server has the commit", remote: "git@git.example.com:acme/app.git", ctx: t.Context()},
-		{name: "a server has the commit", remote: "https://git.example.com/acme/app.git", ctx: t.Context()},
+		{name: "a folder has the commit and the push goes to a server", remote: "/srv/app.git", destination: "ssh://127.0.0.1:1/app.git", want: 1},
+		{name: "a folder has the commit and the push goes to a folder", remote: "/srv/app.git", destination: "/srv/app.git"},
+		{name: "a server that cannot be read has the commit", remote: "ssh://127.0.0.1:1/app.git", destination: "ssh://127.0.0.1:1/app.git", want: 1},
+		{name: "the destination is not known", remote: "https://git.example.com/acme/app.git", want: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			git("config", "remote.other.url", tt.remote)
 			git("update-ref", "refs/remotes/other/main", tip)
 
-			result := CheckLocalSecrets(tt.ctx, dir, []Update{{New: tip, Old: strings.Repeat("0", len(tip)), Ref: "refs/heads/x"}})
+			result := CheckLocalSecrets(WithDestination(t.Context(), tt.destination), dir, []Update{{New: tip, Old: strings.Repeat("0", len(tip)), Ref: "refs/heads/x"}})
 
 			require.Len(t, result.Findings, tt.want)
 		})

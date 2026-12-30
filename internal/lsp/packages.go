@@ -270,7 +270,7 @@ func policyVerdicts(ctx context.Context, checker *pkgpolicy.Checker, deps []depe
 		return out, nil
 	}
 	var err error
-	for _, v := range checker.CheckBatch(ctx, pinned).Verdicts {
+	for _, v := range checker.Check(ctx, pinned).Verdicts {
 		if v.Status == pkgpolicy.StatusUnchecked {
 			err = fmt.Errorf("%w: %s", pkgpolicy.ErrFirewall, v.Problem)
 			continue

@@ -310,7 +310,7 @@ func manifestDeps(kind manifestKind, data []byte) ([]Package, error) {
 	}
 	switch kind {
 	case manifestNPMLock:
-		return npmLockDeps(data, nil)
+		return npmLockDeps(data)
 	case manifestPackageJSON:
 		return packageJSONDeps(data)
 	case manifestRequirements:
@@ -352,17 +352,24 @@ func packageJSONDeps(data []byte) ([]Package, error) {
 			return nil, fmt.Errorf("%s: %w", field, err)
 		}
 		for name, spec := range deps {
-			if strings.HasPrefix(spec, "file:") || strings.HasPrefix(spec, "link:") || strings.HasPrefix(spec, "workspace:") || localPath(spec) {
-				continue
+			if p, ok := npmDependency(name, spec); ok {
+				out = append(out, p)
 			}
-			p := parseNPMArg(name + "@" + spec)
-			if p.Problem != "" {
-				p = Package{Ecosystem: EcosystemNPM, Name: name, Spec: spec, Problem: p.Problem}
-			}
-			out = append(out, p)
 		}
 	}
 	return out, nil
+}
+
+// npmDependency returns the package of a dependency of package.json. ok is false for a local folder or file.
+func npmDependency(name, spec string) (p Package, ok bool) {
+	if strings.HasPrefix(spec, "file:") || strings.HasPrefix(spec, "link:") || strings.HasPrefix(spec, "workspace:") || localPath(spec) {
+		return Package{}, false
+	}
+	p = parseNPMArg(name + "@" + spec)
+	if p.Problem != "" {
+		p = Package{Ecosystem: EcosystemNPM, Name: name, Spec: spec, Problem: p.Problem}
+	}
+	return p, true
 }
 
 func requirementsDeps(text string) []Package {

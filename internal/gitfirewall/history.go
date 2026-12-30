@@ -8,10 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -27,14 +27,16 @@ const (
 	maxChanges  = 5000
 	maxBytes    = 64 << 20
 	maxMetadata = 8 << 20
+	maxFetches  = 3
 )
 
 var (
-	errHistory = errors.New("cannot read the complete outgoing Git history")
-	errLimit   = errors.New("outgoing history exceeds the scan limits")
-	errCommits = fmt.Errorf("%w: more than %d commits are new. If the server already has them, run 'git fetch' for that remote and push again", errLimit, maxCommits)
-	errInput   = errors.New("invalid Git pre-push input")
-	objectID   = regexp.MustCompile(`^(?:[a-f0-9]{40}|[a-f0-9]{64})$`)
+	errHistory    = errors.New("cannot read the complete outgoing Git history")
+	errLimit      = errors.New("outgoing history exceeds the scan limits")
+	errCommits    = fmt.Errorf("%w: more than %d commits are on no branch or tag of the push destination. Run 'git fetch' for that remote if it changed, or push the older commits first", errLimit, maxCommits)
+	errRemoteRefs = fmt.Errorf("%w: more than %d commits can be new, and Git cannot read the branches of the push destination. Check that 'git ls-remote' works for it without a prompt, then push again", errLimit, maxCommits)
+	errInput      = errors.New("invalid Git pre-push input")
+	objectID      = regexp.MustCompile(`^(?:[a-f0-9]{40}|[a-f0-9]{64})$`)
 )
 
 // Update contains the object IDs and destination ref from one pre-push record.
@@ -110,50 +112,18 @@ type repository struct {
 	dir     string
 	opts    []string
 	receive bool
-	// folder is set when the push goes to a folder on this computer.
-	folder bool
 }
 
-type folderPush struct{}
+type destinationKey struct{}
 
-// WithFolderPush returns a context for a push to a folder on this computer, which skips every commit that a remote has.
-// Any other push also checks the commits that only a folder on this computer has.
-func WithFolderPush(ctx context.Context) context.Context {
-	return context.WithValue(ctx, folderPush{}, true)
-}
-
-// pushedRefs are the rev-list arguments that leave out the commits that were pushed before.
-func (r repository) pushedRefs(ctx context.Context) ([]string, error) {
-	if r.folder {
-		return []string{"--not", "--remotes"}, nil
-	}
-	git := localGit{dir: r.dir}
-	names, _, err := git.read(ctx, "remote")
-	if err != nil {
-		return nil, errHistory
-	}
-	args := []string{"--not"}
-	for _, name := range strings.Fields(string(names)) {
-		urls, _, err := git.read(ctx, "remote", "get-url", "--push", "--all", "--", name)
-		if err == nil && !slices.ContainsFunc(strings.Split(strings.TrimSpace(string(urls)), "\n"), r.serverURL) {
-			args = append(args, "--exclude="+name+"/*")
-		}
-	}
-	return append(args, "--remotes"), nil
-}
-
-// serverURL reports whether the push URL of a remote is not a folder on this computer. A placeholder that disables the
-// push, such as no_push, counts as a server, because the commits of that remote came from one.
-func (r repository) serverURL(address string) bool {
-	if LocalPath(address) || strings.HasPrefix(address, "file:") {
-		return false
-	}
-	info, err := os.Stat(filepath.Join(r.dir, address))
-	return err != nil || !info.IsDir()
+// WithDestination returns a context for a push to an address. The check skips the commits that the address already has,
+// as its own refs show. Without an address, or when the refs cannot be read, it skips only the commits of the old tip.
+func WithDestination(ctx context.Context, address string) context.Context {
+	return context.WithValue(ctx, destinationKey{}, address)
 }
 
 func (r repository) git(ctx context.Context, input string, limit int, args ...string) ([]byte, error) {
-	prefix := append([]string{"-C", r.dir, "--no-replace-objects"}, r.opts...)
+	prefix := append([]string{"-C", r.dir, "--no-replace-objects", "-c", "core.commitGraph=false"}, r.opts...)
 	cmd := exec.CommandContext(ctx, gitExecutable(ctx), append(prefix, args...)...)
 	env := slices.DeleteFunc(os.Environ(), func(v string) bool {
 		return strings.HasPrefix(strings.ToUpper(v), "NULLIFY_")
@@ -177,9 +147,7 @@ func (r repository) git(ctx context.Context, input string, limit int, args ...st
 }
 
 func (r repository) commits(ctx context.Context, updates []Update) ([]string, error) {
-	var commits []string
-	seen := make(map[string]bool)
-	var pushed []string
+	var tips, known []string
 	for _, u := range updates {
 		if u.Delete() {
 			continue
@@ -187,38 +155,141 @@ func (r repository) commits(ctx context.Context, updates []Update) ([]string, er
 		if !objectID.MatchString(u.New) || !objectID.MatchString(u.Old) {
 			return nil, errInput
 		}
-		args := []string{"rev-list", "--topo-order", "--max-count=" + strconv.Itoa(maxCommits+1), u.New + "^{commit}"}
+		tips = append(tips, u.New+"^{commit}")
 		if !u.Create() {
-			args = append(args, "^"+u.Old+"^{commit}")
-		} else if r.receive {
-			args = append(args, "--not", "--all")
-		} else {
-			if pushed == nil {
-				var err error
-				if pushed, err = r.pushedRefs(ctx); err != nil {
-					return nil, err
-				}
-			}
-			args = append(args, pushed...)
+			known = append(known, u.Old+"^{commit}")
 		}
-		data, err := r.git(ctx, "", maxMetadata, append(args, "--")...)
+	}
+	if len(tips) == 0 {
+		return nil, nil
+	}
+
+	var commits []string
+	var err error
+	if r.receive {
+		commits, err = r.outgoing(ctx, tips, known, "--not", "--all")
+	} else {
+		commits, err = r.unpublished(ctx, tips, known)
+	}
+	if err == nil && len(commits) > maxCommits {
+		return nil, errCommits
+	}
+	return commits, err
+}
+
+// outgoing lists at most maxCommits+1 commits that the tips reach and the known objects do not.
+func (r repository) outgoing(ctx context.Context, tips, known []string, args ...string) ([]string, error) {
+	var input strings.Builder
+	for _, tip := range tips {
+		input.WriteString(tip + "\n")
+	}
+	for _, oid := range known {
+		input.WriteString("^" + oid + "\n")
+	}
+	args = append([]string{"rev-list", "--topo-order", "--max-count=" + strconv.Itoa(maxCommits+1), "--stdin"}, args...)
+	data, err := r.git(ctx, input.String(), maxMetadata, args...)
+	if err != nil {
+		return nil, err
+	}
+	commits := strings.Fields(string(data))
+	if slices.ContainsFunc(commits, func(oid string) bool { return !objectID.MatchString(oid) }) {
+		return nil, errHistory
+	}
+	return commits, nil
+}
+
+// unpublished lists the commits that no ref of the push destination has. The remote-tracking refs can be old, forged or
+// of a different remote, so they only show when it is useful to ask the destination. A new branch in a folder on this
+// computer is the exception: it leaves out every commit that a remote-tracking ref has.
+func (r repository) unpublished(ctx context.Context, tips, known []string) ([]string, error) {
+	commits, err := r.outgoing(ctx, tips, known)
+	if err != nil {
+		return nil, err
+	}
+	untracked, err := r.outgoing(ctx, tips, known, "--not", "--remotes")
+	if err != nil || slices.Equal(commits, untracked) && len(commits) <= maxCommits {
+		return commits, err
+	}
+
+	address, _ := ctx.Value(destinationKey{}).(string)
+	if LocalPath(address) && len(known) == 0 {
+		return untracked, nil
+	}
+	git := localGit{dir: r.dir}
+	refs, err := git.remoteRefs(ctx, address)
+	if err != nil && len(commits) > maxCommits {
+		return nil, errRemoteRefs
+	}
+	if err != nil {
+		return commits, nil
+	}
+	for range maxFetches + 1 {
+		published, missing, err := r.published(ctx, refs)
 		if err != nil {
 			return nil, err
 		}
-		for _, oid := range strings.Fields(string(data)) {
-			if !objectID.MatchString(oid) {
-				return nil, errHistory
-			}
-			if !seen[oid] {
-				seen[oid] = true
-				commits = append(commits, oid)
-			}
-			if len(commits) > maxCommits {
-				return nil, errCommits
-			}
+		if commits, err = r.outgoing(ctx, tips, append(slices.Clone(known), published...)); err != nil {
+			return nil, err
+		}
+		i := slices.IndexFunc(commits, func(oid string) bool { return !slices.Contains(untracked, oid) })
+		if i < 0 {
+			break
+		}
+		branch := r.movedBranch(ctx, commits[i], refs, missing)
+		if branch == "" || git.fetch(ctx, address, branch) != nil {
+			break
 		}
 	}
 	return commits, nil
+}
+
+// published returns the commits of the destination refs that this repository has, and the refs whose object it lacks.
+func (r repository) published(ctx context.Context, refs map[string]string) (commits []string, missing map[string]bool, err error) {
+	names := slices.Sorted(maps.Keys(refs))
+	if len(names) == 0 {
+		return nil, nil, nil
+	}
+	var input strings.Builder
+	for _, name := range names {
+		input.WriteString(refs[name] + "\n")
+	}
+	data, err := r.git(ctx, input.String(), maxMetadata, "cat-file", "--batch-check=%(objectname) %(objecttype)")
+	if err != nil {
+		return nil, nil, err
+	}
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	if len(lines) != len(names) {
+		return nil, nil, errHistory
+	}
+	missing = map[string]bool{}
+	for i, name := range names {
+		switch lines[i] {
+		case refs[name] + " commit":
+			commits = append(commits, refs[name])
+		case refs[name] + " missing":
+			missing[name] = true
+		}
+	}
+	return commits, missing, nil
+}
+
+// movedBranch returns a branch of the destination whose object this repository lacks and whose remote-tracking ref has
+// the commit. It prefers the default branch.
+func (r repository) movedBranch(ctx context.Context, oid string, refs map[string]string, missing map[string]bool) string {
+	data, err := r.git(ctx, "", maxMetadata, "for-each-ref", "--format=%(refname)", "--contains="+oid, "refs/remotes")
+	if err != nil {
+		return ""
+	}
+	moved := ""
+	for ref := range strings.FieldsSeq(string(data)) {
+		name := strings.TrimPrefix(ref, "refs/remotes/")
+		for i := range len(name) {
+			if branch := "refs/heads/" + name[i+1:]; name[i] == '/' && missing[branch] && (moved == "" || refs[branch] == refs["HEAD"]) {
+				moved = branch
+			}
+		}
+	}
+	return moved
 }
 
 func (r repository) objects(ctx context.Context, kind string, oids []string, limit int) (map[string][]byte, error) {
@@ -253,8 +324,9 @@ func (r repository) objects(ctx context.Context, kind string, oids []string, lim
 }
 
 type commit struct {
-	parent, author, committer string
-	message                   []byte
+	parents           []string
+	author, committer string
+	message           []byte
 }
 
 func parseCommit(raw []byte) (commit, error) {
@@ -271,9 +343,7 @@ func parseCommit(raw []byte) (commit, error) {
 			if !objectID.MatchString(value) {
 				return commit{}, errHistory
 			}
-			if c.parent == "" {
-				c.parent = value
-			}
+			c.parents = append(c.parents, value)
 		case "author", "committer":
 			_, tail, ok := strings.Cut(value, "<")
 			email, _, end := strings.Cut(tail, ">")
@@ -293,12 +363,17 @@ func parseCommit(raw []byte) (commit, error) {
 	return c, nil
 }
 
-func (r repository) changed(ctx context.Context, oid, parent string) ([]Change, error) {
+// changed lists the files that a commit changes. For a merge, these are the files that differ from every parent, because
+// the other files come unchanged from a parent, which the destination has or the push includes.
+func (r repository) changed(ctx context.Context, oid string, parents []string) ([]Change, error) {
 	args := []string{"diff-tree", "--no-commit-id", "--no-abbrev", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--raw", "-r", "-z"}
-	if parent == "" {
+	switch len(parents) {
+	case 0:
 		args = append(args, "--root")
-	} else {
-		args = append(args, parent)
+	case 1:
+		args = append(args, parents[0])
+	default:
+		args = append(args, "-c")
 	}
 	data, err := r.git(ctx, "", maxMetadata, append(args, oid, "--")...)
 	if err != nil {
@@ -309,10 +384,11 @@ func (r repository) changed(ctx context.Context, oid, parent string) ([]Change, 
 		header, rest, ok := bytes.Cut(data, []byte{0})
 		file, rest, found := bytes.Cut(rest, []byte{0})
 		fields := strings.Fields(string(header))
-		if !ok || !found || len(file) == 0 || len(fields) != 5 || !objectID.MatchString(fields[2]) || !objectID.MatchString(fields[3]) {
+		sides := max(len(parents), 1)
+		if !ok || !found || len(file) == 0 || len(fields) != 2*sides+3 || !objectID.MatchString(fields[sides+1]) || !objectID.MatchString(fields[2*sides+1]) {
 			return nil, errHistory
 		}
-		c := Change{Commit: oid, Path: string(file), OldOID: fields[2], NewOID: fields[3]}
+		c := Change{Commit: oid, Path: string(file), OldOID: fields[sides+1], NewOID: fields[2*sides+1]}
 		if strings.Trim(c.OldOID, "0") == "" {
 			c.OldOID = ""
 		}
@@ -427,7 +503,7 @@ func (r repository) inspect(ctx context.Context, p Policy, updates []Update) (fi
 		if !content && !p.Automation.Enabled() {
 			continue
 		}
-		files, err := r.changed(ctx, oid, c.parent)
+		files, err := r.changed(ctx, oid, c.parents)
 		if err != nil {
 			return findings, nil, err
 		}

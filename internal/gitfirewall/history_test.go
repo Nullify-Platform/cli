@@ -1,6 +1,7 @@
 package gitfirewall
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -80,7 +81,7 @@ func TestGitHistoryIntermediateChanges(t *testing.T) {
 	p.Secrets, p.Domains = Block, "work.example"
 	updates := []Update{
 		{New: tip, Old: base, Ref: "refs/heads/topic"},
-		{New: tip, Old: middle, Ref: "refs/heads/other"},
+		{New: tip, Old: base, Ref: "refs/heads/other"},
 	}
 	called := false
 	result := p.Evaluate(t.Context(), dir, "", updates, func(_ context.Context, changes []Change) ([]Finding, error) {
@@ -226,52 +227,121 @@ func TestGitContentIdentity(t *testing.T) {
 	}
 }
 
-func TestGitHistoryNewBranchExcludesRemoteCommits(t *testing.T) {
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+func TestUnpublishedCommits(t *testing.T) {
+	const merged = "c topic && send topic && old=$(git rev-parse HEAD) && main=$(on main main1) && main=$(on $main main2) && send main $main && " +
+		"track main $main && merge $main && "
+	const forged = "c secret && track main HEAD && c next"
+	tests := []struct {
+		name        string
+		script      string
+		destination string
+		want        []string
+		wantErr     error
+	}{
+		{name: "an existing branch leaves out the merged commits of main", script: merged + "c work", want: []string{"work", "merge"}},
+		{name: "main moved on the server after the merge", script: merged + "c work && later main main3 $main", want: []string{"work", "merge"}},
+		{name: "main was rewritten on the server after the merge", script: merged + "later main other $main~1", want: []string{"merge", "main2"}},
+		{name: "a branch was deleted on the server", script: "c gone && track gone HEAD && c next", want: []string{"next", "gone"}},
+		{name: "a forged tracking ref hides nothing", script: forged, want: []string{"next", "secret"}},
+		{name: "a different server has only a part of the commits", script: merged + "git init -q --bare ../fork.git && server=../fork.git && send main main && send topic $old",
+			destination: "ssh://server$ROOT/fork.git", want: []string{"merge", "main2", "main1"}},
+		{name: "a rewrite cannot point the check at a different server", script: forged + " && server=../forged.git && git init -q --bare $server && send main HEAD && git config url.file://$ROOT/forged.git.insteadOf ssh://server$ROOT/server.git",
+			want: []string{"next", "secret", "base"}},
+		{name: "a server that cannot be read", script: merged + "c work", destination: "ssh://server$ROOT/missing.git", want: []string{"work", "merge", "main2", "main1"}},
+		{name: "a new branch in a folder leaves out the tracked commits", script: forged, destination: "$ROOT/server.git", want: []string{"next"}},
+		{name: "the destination is not known", script: forged, destination: "origin", want: []string{"next", "secret", "base"}},
+		{name: "a shallow clone", script: "git fetch -q --depth 1 file://$ROOT/server.git main && git update-ref HEAD FETCH_HEAD && git update-ref -d refs/heads/main && track main FETCH_HEAD && c next",
+			want: []string{"next"}},
+		{name: "a long history and a server that cannot be read", script: "many", destination: "ssh://server$ROOT/missing.git", wantErr: errRemoteRefs},
+	}
+	t.Setenv("GIT_SSH_VARIANT", "simple")
+	t.Setenv("GIT_SSH_COMMAND", `sh -c 'eval "$1"'`)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			work := filepath.Join(root, "work")
+			require.NoError(t, os.Mkdir(work, 0o700))
+			ids := strings.Fields(gitScript(t, work, "git init -q -b main --bare ../server.git && git init -q -b main && c base && send main && git symbolic-ref HEAD refs/heads/topic && git update-ref HEAD main\n"+
+				tt.script+"\necho $(git rev-parse HEAD) ${old:-0000000000000000000000000000000000000000}"))
+			ctx := WithDestination(t.Context(), strings.ReplaceAll(cmp.Or(tt.destination, "ssh://server$ROOT/server.git"), "$ROOT", root))
+
+			commits, err := repository{dir: work}.commits(ctx, []Update{{New: ids[0], Old: ids[1], Ref: "refs/heads/topic"}})
+
+			require.ErrorIs(t, err, tt.wantErr)
+			subjects := strings.Fields(gitScript(t, work, "for id in "+strings.Join(commits, " ")+"; do git log -1 --format=%s $id; done"))
+			require.ElementsMatch(t, tt.want, subjects)
+		})
+	}
+}
+
+// gitScript runs a shell script in dir. In it, c commits the files of the folder on HEAD, on prints a commit on a
+// revision, merge joins a revision to HEAD, many adds 520 commits, send puts a revision on a branch of the server,
+// track sets a remote-tracking ref, and later adds a commit to a server branch that the folder does not have.
+func gitScript(t *testing.T, dir, script string) string {
+	t.Helper()
+	const setup = `set -e
+server=../server.git
+tree() { git add -A; git write-tree; }
+c() { git update-ref HEAD "$(git commit-tree -m "$1" $(git rev-parse -q --verify HEAD | sed 's/^/-p /') "$(tree)")"; }
+on() { git commit-tree -m "$2" -p "$1" "$1^{tree}"; }
+merge() { git update-ref HEAD "$(git commit-tree -m merge -p HEAD -p "$1" "$(tree)")"; }
+many() { for i in $(seq 520); do printf 'commit HEAD\ncommitter t <t@example.com> %s +0000\ndata 4\nbase\n' "$i"; test "$i" != 1 || printf 'from %s\n' "$(git rev-parse HEAD)"; done | git fast-import --quiet; }
+send() { git -C $server fetch -q "$PWD" "+$(git rev-parse "${2:-HEAD}"):refs/heads/$1"; }
+track() { git update-ref "refs/remotes/origin/$1" "$2"; }
+later() { git -C $server update-ref "refs/heads/$1" "$(git -C $server commit-tree -m "$2" -p "$(git rev-parse "$3")" "$(git rev-parse "$3^{tree}")")"; }
+`
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", setup+script)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "ROOT="+filepath.Dir(dir), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com",
+		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	return strings.TrimSpace(string(out))
+}
+
+func TestMergeChanges(t *testing.T) {
+	const parents = "git init -q -b main && echo topic > shared && echo a > a && c topic && git symbolic-ref HEAD refs/heads/other && echo main > shared && echo b > b && c main && " +
+		"other=$(git rev-parse HEAD) && git symbolic-ref HEAD refs/heads/main && "
+	tests := []struct {
+		name   string
+		script string
+		want   map[string]string
+	}{
+		{name: "a merge that takes each file from a parent adds nothing", script: "merge $other", want: map[string]string{}},
+		{name: "a conflict resolution is new content", script: "echo resolved > shared && merge $other", want: map[string]string{"shared": "resolved\n"}},
+		{name: "a file that only the merge adds is new content", script: "echo extra > extra && merge $other", want: map[string]string{"extra": "extra\n"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			ids := strings.Fields(gitScript(t, dir, parents+tt.script+"\ngit rev-parse HEAD"))
+			got := map[string]string{}
+			check := func(_ context.Context, changes []Change) ([]Finding, error) {
+				for _, c := range changes {
+					if c.Commit == ids[0] && c.Path != "COMMIT_EDITMSG" {
+						got[c.Path] = string(c.After)
+					}
+				}
+				return nil, nil
+			}
+			p := offPolicy()
+			p.Secrets = Block
+
+			result := p.Evaluate(t.Context(), dir, "", []Update{{New: ids[0], Old: strings.Repeat("0", 40), Ref: "refs/heads/main"}}, check, nil)
+
+			require.Empty(t, result.Findings)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestReceiveLeavesOutAcceptedCommits(t *testing.T) {
 	dir := t.TempDir()
-	git := func(args ...string) string {
-		t.Helper()
-		prefix := []string{"-C", dir, "-c", "user.name=Tester", "-c", "user.email=test@work.example", "-c", "commit.gpgsign=false"}
-		out, err := exec.CommandContext(t.Context(), "git", append(prefix, args...)...).CombinedOutput()
-		require.NoError(t, err, string(out))
-		return strings.TrimSpace(string(out))
-	}
-	git("init", "-q")
-	emptyTree := git("hash-object", "-t", "tree", os.DevNull)
-	// Build a chain of 520 commits using git commit-tree (fast, no working tree churn).
-	parent := ""
-	for i := range 520 {
-		args := []string{"commit-tree", emptyTree, "-m", "base"}
-		if parent != "" {
-			args = append(args, "-p", parent)
-		}
-		_ = i
-		parent = git(args...)
-	}
-	// Mark commit #520 as already pushed on origin/main.
-	git("update-ref", "refs/remotes/origin/main", parent)
-	// Create 2 new commits on a feature branch off origin/main.
-	feat1 := git("commit-tree", emptyTree, "-p", parent, "-m", "feat 1")
-	feat2 := git("commit-tree", emptyTree, "-p", feat1, "-m", "feat 2")
+	ids := strings.Fields(gitScript(t, dir, "git init -q -b main && c base && topic=$(on HEAD topic) && git update-ref refs/heads/topic $topic && c main && "+
+		"git commit-tree -m merge -p $topic -p HEAD HEAD^{tree} && echo $topic"))
 
-	r := repository{dir: dir}
-	commits, err := r.commits(t.Context(), []Update{{
-		Old: strings.Repeat("0", len(feat2)),
-		New: feat2,
-		Ref: "refs/heads/feat/new-branch",
-	}})
+	commits, err := repository{dir: dir, receive: true}.commits(t.Context(), []Update{{New: ids[0], Old: ids[1], Ref: "refs/heads/topic"}})
+
 	require.NoError(t, err)
-	require.Equal(t, []string{feat2, feat1}, commits)
-
-	git("remote", "add", "origin", "/srv/app.git")
-	_, err = r.commits(t.Context(), []Update{{Old: strings.Repeat("0", len(feat2)), New: feat2, Ref: "refs/heads/feat/new-branch"}})
-	require.ErrorIs(t, err, errLimit)
-	require.ErrorContains(t, err, "git fetch")
-
-	git("remote", "add", "server", "https://git.example.com/acme/app.git")
-	git("update-ref", "refs/remotes/server/main", parent)
-	commits, err = r.commits(t.Context(), []Update{{Old: strings.Repeat("0", len(feat2)), New: feat2, Ref: "refs/heads/feat/new-branch"}})
-	require.NoError(t, err)
-	require.Equal(t, []string{feat2, feat1}, commits)
+	require.Equal(t, ids[:1], commits)
 }

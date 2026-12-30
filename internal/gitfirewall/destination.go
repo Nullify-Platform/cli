@@ -5,11 +5,13 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nullify-platform/cli/internal/lib"
 )
@@ -21,6 +23,11 @@ type localGit struct {
 }
 
 func (g localGit) read(ctx context.Context, args ...string) ([]byte, int, error) {
+	return g.run(ctx, "", 1<<20, args...)
+}
+
+// run starts Git with the transports in protocols, which is empty for a command that must not use the network.
+func (g localGit) run(ctx context.Context, protocols string, maxOutput int, args ...string) ([]byte, int, error) {
 	opts := []string{"--no-pager", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.DevNull}
 	cmd := exec.CommandContext(ctx, gitExecutable(ctx), append(opts, args...)...)
 	cmd.Dir = g.dir
@@ -28,13 +35,12 @@ func (g localGit) read(ctx context.Context, args ...string) ([]byte, int, error)
 		key, _, _ := strings.Cut(v, "=")
 		return strings.HasPrefix(strings.ToUpper(key), "NULLIFY_") || strings.EqualFold(key, "GIT_CONFIG")
 	})
-	cmd.Env = append(env, "GIT_ALLOW_PROTOCOL=", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
-	const maxOutput = 1 << 20
+	cmd.Env = append(env, "GIT_ALLOW_PROTOCOL="+protocols, "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
 	r, err := cmd.StdoutPipe()
 	if err != nil || cmd.Start() != nil {
 		return nil, -1, errDestination
 	}
-	data, err := io.ReadAll(io.LimitReader(r, maxOutput+1))
+	data, err := io.ReadAll(io.LimitReader(r, int64(maxOutput)+1))
 	if err != nil || len(data) > maxOutput {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
@@ -48,6 +54,58 @@ func (g localGit) read(ctx context.Context, args ...string) ([]byte, int, error)
 		return nil, -1, errDestination
 	}
 	return data, 0, nil
+}
+
+const (
+	remoteTransports = "https:http:ssh:git:file"
+	remoteTimeout    = 30 * time.Second
+)
+
+// readable reports whether Git reads from the same place that it pushes to for an address that it already resolved. A
+// configuration that names the address itself, or rewrites it again, can point the read at a different repository.
+func (g localGit) readable(ctx context.Context, address string) bool {
+	if address == "" || strings.HasPrefix(address, "-") || !strings.Contains(address, ":") && !LocalPath(address) {
+		return false
+	}
+	cfg, err := g.settings(ctx)
+	if err != nil {
+		return false
+	}
+	return !slices.ContainsFunc(cfg.rewrites, func(r rewrite) bool { return !r.push && strings.HasPrefix(address, r.from) }) &&
+		!slices.ContainsFunc(slices.Collect(maps.Keys(cfg.values)), func(key string) bool {
+			return strings.HasPrefix(key, "remote."+address+".")
+		})
+}
+
+// remoteRefs asks an address for its refs and the object of each one. The name of a peeled tag ends in ^{}.
+func (g localGit) remoteRefs(ctx context.Context, address string) (map[string]string, error) {
+	if !g.readable(ctx, address) {
+		return nil, errDestination
+	}
+	ctx, cancel := context.WithTimeout(ctx, remoteTimeout)
+	defer cancel()
+	data, _, err := g.run(ctx, remoteTransports, maxMetadata, "ls-remote", "--quiet", "--", address)
+	if err != nil {
+		return nil, err
+	}
+	refs := map[string]string{}
+	for line := range strings.Lines(string(data)) {
+		oid, name, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+		if !ok || !objectID.MatchString(oid) {
+			return nil, errDestination
+		}
+		refs[name] = oid
+	}
+	return refs, nil
+}
+
+// fetch gets the commits of a branch of an address and changes no ref.
+func (g localGit) fetch(ctx context.Context, address, branch string) error {
+	ctx, cancel := context.WithTimeout(ctx, remoteTimeout)
+	defer cancel()
+	args := []string{"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance", "--no-recurse-submodules", "--refmap=", "--", address, branch}
+	_, _, err := g.run(ctx, remoteTransports, maxMetadata, args...)
+	return err
 }
 
 type rewrite struct {
@@ -82,7 +140,7 @@ func (c *pushConfig) resolveURL(raw string) (string, error) {
 }
 
 func (g localGit) settings(ctx context.Context) (*pushConfig, error) {
-	raw, code, err := g.read(ctx, "config", "--null", "--get-regexp", `^(branch\..*\.(pushremote|remote)|remote\.pushdefault|remote\..*\.(url|pushurl|vcs|receivepack)|url\..*\.(pushinsteadof|insteadof)|http\..*\.followredirects)$`)
+	raw, code, err := g.read(ctx, "config", "--null", "--get-regexp", `^(branch\..*\.(pushremote|remote)|remote\.pushdefault|remote\..*\.(url|pushurl|vcs|receivepack|uploadpack)|url\..*\.(pushinsteadof|insteadof)|http\..*\.followredirects)$`)
 	if err != nil && code != 1 {
 		return nil, err
 	}
