@@ -17,21 +17,25 @@ func TestTypeScriptAssignmentContext(t *testing.T) {
 		name, path, source string
 		want               bool
 	}{
-		{"member", "client.ts", "  'X-Api-Key': params.gateway.token,", false},
+		{"member", "client.ts", "const headers = {\n  'X-Api-Key': params.gateway.token,\n}", false},
 		{"quoted", "client.ts", "  'X-Api-Key': 'params.gateway.token',", true},
 		{"plain", "app.env", "API_KEY=params.gateway.token", true},
 		{"enum", "types.ts", "export enum Event {\n public_workload_with_plaintext_secret = \"public_workload_with_plaintext_secret\",\n}", false},
 		{"different", "types.ts", "export enum Event {\n public_workload_with_plaintext_secret = \"different_workload_with_plaintext_secret\",\n}", true},
 		{"outside", "types.ts", " public_workload_with_plaintext_secret = \"public_workload_with_plaintext_secret\",", true},
-		{"type", "agent.ts", "  readonly token: AIGatewayTokenResponse;", false},
-		{"pick", "agent.ts", "  token: Pick<AIGatewayTokenResponse, 'allowedModels' | 'defaultModel'>,", false},
+		{"type", "agent.ts", "interface Session {\n  readonly token: AIGatewayTokenResponse;\n}", false},
+		{"pick", "agent.ts", "function send(\n  token: Pick<AIGatewayTokenResponse, 'allowedModels' | 'defaultModel'>,\n) {}", false},
 		{"quoted type", "agent.ts", "  token: 'AIGatewayTokenResponse';", true},
 		{"encoded reference", "agent.ts", base64.StdEncoding.EncodeToString([]byte("  'X-Api-Key': params.gateway.token,")), true},
 		{"quoted member JSON", "agent.json", "{\"X-Api-Key\": \"params.gateway.token\"}", true},
 		{"non TypeScript", "config.yaml", "  'X-Api-Key': params.gateway.token,", true},
-		{"line endings", "agent.tsx", "  readonly token: AIGatewayTokenResponse;\r\n", false},
+		{"line endings", "agent.tsx", "interface Session {\n  readonly token: AIGatewayTokenResponse;\r\n}", false},
 		{"enum followed by assignment", "event.ts", "enum Event {\n OTHER = 'OTHER',\n}\n public_workload_with_plaintext_secret = 'public_workload_with_plaintext_secret',", true},
-		{"mixed", "agent.ts", "  readonly token: AIGatewayTokenResponse;\n  token: 'AIGatewayTokenResponse';", true},
+		{"standalone", "agent.ts", "  readonly token: AIGatewayTokenResponse;", true},
+		{"template", "agent.ts", "const text = `\ninterface Session {\n  readonly token: AIGatewayTokenResponse;\n}\n`", true},
+		{"comment", "agent.ts", "/*\ninterface Session {\n  readonly token: AIGatewayTokenResponse;\n}\n*/", true},
+		{"JSX text", "agent.tsx", "<pre>\ninterface Session {\n  readonly token: AIGatewayTokenResponse;\n}</pre>", true},
+		{"mixed", "agent.ts", "interface Session {\n  readonly token: AIGatewayTokenResponse;\n  token: 'AIGatewayTokenResponse';", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hits, err := scanner.ScanContext(t.Context(), tc.path, []byte(tc.source))

@@ -7,11 +7,14 @@ import (
 )
 
 var (
-	tsHeader    = regexp.MustCompile(`^(?:'[a-zA-Z0-9_.-]+'|"[a-zA-Z0-9_.-]+")[ \t]*:[ \t]*[a-zA-Z_$][\w$]*(?:\.[a-zA-Z_$][\w$]*)+,$`)
-	tsField     = regexp.MustCompile(`^readonly[ \t]+[\w$]+[ \t]*:[ \t]*[A-Z][\w$]*;$`)
-	tsPick      = regexp.MustCompile(`^[\w$]+[ \t]*:[ \t]*Pick<[A-Z][\w$]*,[ \t]*(?:'[\w$]+'|"[\w$]+")(?:[ \t]*\|[ \t]*(?:'[\w$]+'|"[\w$]+"))*>,$`)
-	tsEnumEntry = regexp.MustCompile(`^([a-zA-Z_$][\w$]*)[ \t]*=[ \t]*(?:"([\w$]+)"|'([\w$]+)'),?$`)
-	tsEnumStart = regexp.MustCompile(`^(?:export[ \t]+)?(?:const[ \t]+)?enum[ \t]+[\w$]+[ \t]*\{$`)
+	tsObjectStart   = regexp.MustCompile(`^(?:(?:export[ \t]+)?(?:const|let|var)[ \t]+[\w$]+[ \t]*=|[\w$]+[ \t]*:|return)[ \t]*\{$`)
+	tsTypeStart     = regexp.MustCompile(`^(?:export[ \t]+)?(?:interface[ \t]+[\w$]+|type[ \t]+[\w$]+[ \t]*=)[ \t]*\{$`)
+	tsFunctionStart = regexp.MustCompile(`^(?:export[ \t]+)?(?:async[ \t]+)?function[ \t]+[\w$]+[ \t]*\($`)
+	tsHeader        = regexp.MustCompile(`^(?:'[a-zA-Z0-9_.-]+'|"[a-zA-Z0-9_.-]+")[ \t]*:[ \t]*[a-zA-Z_$][\w$]*(?:\.[a-zA-Z_$][\w$]*)+,$`)
+	tsField         = regexp.MustCompile(`^readonly[ \t]+[\w$]+[ \t]*:[ \t]*[A-Z][\w$]*;$`)
+	tsPick          = regexp.MustCompile(`^[\w$]+[ \t]*:[ \t]*Pick<[A-Z][\w$]*,[ \t]*(?:'[\w$]+'|"[\w$]+")(?:[ \t]*\|[ \t]*(?:'[\w$]+'|"[\w$]+"))*>,$`)
+	tsEnumEntry     = regexp.MustCompile(`^([a-zA-Z_$][\w$]*)[ \t]*=[ \t]*(?:"([\w$]+)"|'([\w$]+)'),?$`)
+	tsEnumStart     = regexp.MustCompile(`^(?:export[ \t]+)?(?:const[ \t]+)?enum[ \t]+[\w$]+[ \t]*\{$`)
 )
 
 func typeScriptReference(path string, data []byte, start, end int) bool {
@@ -24,10 +27,25 @@ func typeScriptReference(path string, data []byte, start, end int) bool {
 	const lookback = 64 << 10
 	const lookahead = 1024
 
-	offset := max(0, start-lookback)
-	before := data[offset:start]
+	if start > lookback {
+		return false
+	}
+	before := data[:start]
 	pos := bytes.LastIndexByte(before, '\n') + 1
-	if pos == 0 && offset != 0 {
+	prefix := before[:pos]
+	if bytes.ContainsAny(prefix, "`\\") || bytes.Contains(prefix, []byte("/*")) ||
+		(filepath.Ext(path) == ".tsx" && bytes.ContainsRune(prefix, '<')) {
+		return false
+	}
+
+	open := bytes.LastIndexAny(prefix, "{}()")
+	if open < 0 {
+		return false
+	}
+	begin := bytes.LastIndexByte(prefix[:open], '\n') + 1
+	declaration := bytes.TrimSpace(prefix[begin : open+1])
+	rest, _, _ := bytes.Cut(prefix[open+1:], []byte("\n"))
+	if len(bytes.TrimSpace(rest)) != 0 {
 		return false
 	}
 
@@ -40,9 +58,14 @@ func typeScriptReference(path string, data []byte, start, end int) bool {
 		stop = len(tail)
 	}
 
-	line := bytes.TrimSpace(data[offset+pos : end+stop])
-	if tsHeader.Match(line) || tsField.Match(line) || tsPick.Match(line) {
-		return true
+	line := bytes.TrimSpace(data[pos : end+stop])
+	switch {
+	case tsHeader.Match(line):
+		return tsObjectStart.Match(declaration)
+	case tsField.Match(line):
+		return tsTypeStart.Match(declaration)
+	case tsPick.Match(line):
+		return tsFunctionStart.Match(declaration) || tsTypeStart.Match(declaration)
 	}
 
 	entry := tsEnumEntry.FindSubmatch(line)
@@ -50,13 +73,5 @@ func typeScriptReference(path string, data []byte, start, end int) bool {
 		return false
 	}
 
-	prefix := before[:pos]
-	brace := bytes.LastIndexAny(prefix, "{}")
-	if brace < 0 || prefix[brace] != '{' {
-		return false
-	}
-
-	begin := bytes.LastIndexByte(prefix[:brace], '\n') + 1
-
-	return (begin > 0 || offset == 0) && tsEnumStart.Match(bytes.TrimSpace(prefix[begin:brace+1]))
+	return tsEnumStart.Match(declaration)
 }
