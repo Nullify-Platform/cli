@@ -114,6 +114,15 @@ type instance struct {
 	page    string
 	session string
 	notes   []string
+	// people holds the owner of each tab that a person opened.
+	people map[string]PersonTab
+	// opened holds the place of each tab in the order in which they opened, and
+	// places counts them.
+	opened map[string]int
+	places int
+
+	// opening lets one tab of a person open at a time.
+	opening sync.Mutex
 }
 
 // New returns a browser that is not started.
@@ -142,7 +151,24 @@ func (b *Browser) Page() string {
 	return page
 }
 
-// SelectPage makes the tab chosen by a viewer current for the agent.
+// AgentPage returns the tab that the agent uses. It gives the agent another
+// tab when that one closed.
+func (b *Browser) AgentPage(ctx context.Context) (string, error) {
+	b.use.Lock()
+	defer b.use.Unlock()
+	run, err := b.ensure(ctx)
+	if err != nil {
+		return "", err
+	}
+	if err := run.keepTab(ctx); err != nil {
+		return "", err
+	}
+	page, _ := run.current()
+	return page, nil
+}
+
+// SelectPage makes the tab chosen by a viewer current for the agent. It refuses
+// the tab of a person.
 func (b *Browser) SelectPage(ctx context.Context, page string) error {
 	b.use.Lock()
 	defer b.use.Unlock()
@@ -152,6 +178,13 @@ func (b *Browser) SelectPage(ctx context.Context, page string) error {
 	}
 	if current, _ := run.current(); current == page {
 		return nil
+	}
+	_, people, err := run.pages(ctx)
+	if err != nil {
+		return err
+	}
+	if _, taken := people[page]; taken {
+		return ErrPersonTab
 	}
 	return run.show(ctx, page)
 }
@@ -239,7 +272,11 @@ func start(ctx context.Context, path, profile string, persistent bool, extra ...
 		_ = os.Remove(filepath.Join(profile, portFile))
 	}
 	args := append([]string{"--headless=new", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check",
-		"--disable-dev-shm-usage", "--user-data-dir=" + profile, "--window-size=" + windowSize}, extra...)
+		"--disable-dev-shm-usage", "--user-data-dir=" + profile, "--window-size=" + windowSize,
+		"--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding"}, extra...)
+	if !persistent {
+		args = append(args, cdp.DisposableProfile)
+	}
 	cmd := exec.Command(path, append(args, "about:blank")...)
 	ownGroup(cmd)
 	if err := cmd.Start(); err != nil {
@@ -248,7 +285,7 @@ func start(ctx context.Context, path, profile string, persistent bool, extra ...
 		}
 		return nil, err
 	}
-	run := &instance{cmd: cmd, profile: profile, persistent: persistent, exited: make(chan struct{})}
+	run := &instance{cmd: cmd, profile: profile, persistent: persistent, exited: make(chan struct{}), people: map[string]PersonTab{}, opened: map[string]int{}}
 	go func() {
 		_ = cmd.Wait()
 		close(run.exited)
@@ -349,10 +386,22 @@ func (r *instance) show(ctx context.Context, page string) error {
 	return nil
 }
 
+// agentPages returns the open tabs that no person opened.
+func (r *instance) agentPages(ctx context.Context) ([]cdp.Page, error) {
+	pages, people, err := r.pages(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(pages, func(p cdp.Page) bool {
+		_, taken := people[p.ID]
+		return taken
+	}), nil
+}
+
 // keepTab moves to another tab when the current one closed, and opens one
-// when none is left.
+// when only the tabs of people are left.
 func (r *instance) keepTab(ctx context.Context) error {
-	pages, err := r.conn.Pages(ctx)
+	pages, err := r.agentPages(ctx)
 	if err != nil {
 		return err
 	}
@@ -367,7 +416,7 @@ func (r *instance) keepTab(ctx context.Context) error {
 	var opened struct {
 		TargetID string `json:"targetId"`
 	}
-	if err := r.conn.Call(ctx, "", "Target.createTarget", map[string]any{"url": "about:blank"}, &opened); err != nil {
+	if err := r.conn.Call(ctx, "", "Target.createTarget", map[string]any{"url": "about:blank", "newWindow": true}, &opened); err != nil {
 		return err
 	}
 	return r.show(ctx, opened.TargetID)

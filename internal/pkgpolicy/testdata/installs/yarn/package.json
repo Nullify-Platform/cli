@@ -1,0 +1,11 @@
+{
+  "name": "fixture",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "a"
+  ],
+  "dependencies": {
+    "lodash": "^4.18.1"
+  }
+}

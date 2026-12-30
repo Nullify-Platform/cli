@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -18,6 +19,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/nullify-platform/cli/internal/procports"
 )
@@ -32,6 +35,7 @@ var errCommandNotStarted = errors.New("start the command")
 const (
 	processHostReady    = "ready"
 	processHostStartup  = 10 * time.Second
+	processHostEnd      = 10 * time.Second
 	maxProcessRequest   = 16 << 20
 	processRequestFiles = 3
 	maxStopRounds       = 50
@@ -50,6 +54,8 @@ type processHost struct {
 	stdin  io.Closer
 	sock   string
 	exited bool
+	// ended closes when the process of the host ended.
+	ended chan struct{}
 }
 
 // newProcessHost returns a process host. self is the command that runs
@@ -91,6 +97,22 @@ func (h *processHost) Stop() {
 	}
 }
 
+// Wait returns when the host ended, and with it all that it ran. Call it after
+// Stop.
+func (h *processHost) Wait() {
+	h.mu.Lock()
+	ended := h.ended
+	h.mu.Unlock()
+	if ended == nil {
+		return
+	}
+	select {
+	case <-ended:
+	case <-time.After(processHostEnd):
+		fmt.Fprintf(os.Stderr, "nullify: a process host did not end in %s\n", processHostEnd)
+	}
+}
+
 func (h *processHost) ensure() (string, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -122,7 +144,10 @@ func (h *processHost) ensure() (string, error) {
 		_ = os.RemoveAll(dir)
 		return "", fmt.Errorf("start the process host: %w", err)
 	}
+	ended := make(chan struct{})
+	h.ended = ended
 	go func() {
+		defer close(ended)
 		_ = cmd.Wait()
 		h.mu.Lock()
 		if h.cmd == cmd {
@@ -289,6 +314,68 @@ func (s *hostServer) stopAll() {
 	}
 }
 
+// under returns the start of each process under pid, by its id.
+func (s *hostServer) under(pid int) map[int]string {
+	starts := map[int]string{}
+	pids, err := s.descendants(pid)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "nullify: look for the processes of a terminal: %v\n", err)
+	}
+	for _, p := range pids {
+		if start, err := processStart(p); err == nil {
+			starts[p] = start
+		}
+	}
+	return starts
+}
+
+// endTerminal stops what the terminal command pid left: each process of its
+// terminal session, so also a job in the background, each process that was
+// under it when it was told to end, and all that is under one of them. A
+// process that started its own session and left the command before, like a
+// daemon does, goes on until the host ends.
+func (s *hostServer) endTerminal(pid int, before map[int]string) {
+	self := os.Getpid()
+	frozen := map[int]bool{}
+	for range maxStopRounds {
+		left := map[int]bool{}
+		for p, start := range before {
+			now, err := processStart(p)
+			left[p] = err == nil && now == start
+		}
+		for _, root := range []int{self, 1} {
+			for p := range s.under(root) {
+				sid, err := unix.Getsid(p)
+				left[p] = left[p] || err == nil && sid == pid
+			}
+		}
+		maps.DeleteFunc(left, func(p int, ours bool) bool { return !ours || p <= 1 || p == self })
+		for _, p := range slices.Collect(maps.Keys(left)) {
+			for child := range s.under(p) {
+				left[child] = true
+			}
+		}
+		if len(left) == 0 {
+			return
+		}
+
+		fresh := false
+		for p := range left {
+			if !frozen[p] {
+				_ = s.signal(p, syscall.SIGSTOP)
+				frozen[p], fresh = true, true
+			}
+		}
+		if fresh {
+			continue
+		}
+		for p := range left {
+			_ = s.signal(p, syscall.SIGKILL)
+		}
+		time.Sleep(stopRoundPause)
+	}
+}
+
 func (s *hostServer) serve(conn *net.UnixConn) {
 	defer func() { _ = conn.Close() }()
 	enc := json.NewEncoder(conn)
@@ -318,7 +405,14 @@ func (s *hostServer) serve(conn *net.UnixConn) {
 	}
 	pid := p.Pid
 	_ = p.Release()
+	var before map[int]string
 	defer func() {
+		if req.Terminal {
+			s.mu.Lock()
+			left := before
+			s.mu.Unlock()
+			s.endTerminal(pid, left)
+		}
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
 		s.mu.Lock()
 		delete(s.groups, pid)
@@ -336,6 +430,12 @@ func (s *hostServer) serve(conn *net.UnixConn) {
 			var m processSignal
 			if dec.Decode(&m) != nil {
 				return
+			}
+			if req.Terminal && syscall.Signal(m.Signal) == syscall.SIGHUP {
+				left := s.under(pid)
+				s.mu.Lock()
+				before = left
+				s.mu.Unlock()
 			}
 			_ = syscall.Kill(-pid, syscall.Signal(m.Signal))
 		}
@@ -411,23 +511,18 @@ func requestFiles(oob []byte) ([]*os.File, error) {
 	return files, nil
 }
 
-func closeFiles(files []*os.File) {
-	for _, f := range files {
-		_ = f.Close()
-	}
-}
-
 // startInProcessHost asks the process host at sock to start a command with
 // files as its stdin, stdout and stderr. The command ends when the connection
-// closes. The decoder gives the processReply of its end.
-func startInProcessHost(sock string, req processRequest, files ...int) (*net.UnixConn, *json.Decoder, error) {
+// closes. It returns the pid of the command, and the decoder gives the
+// processReply of its end.
+func startInProcessHost(sock string, req processRequest, files ...int) (*net.UnixConn, *json.Decoder, int, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
-		return nil, nil, fmt.Errorf("encode the command: %w", err)
+		return nil, nil, 0, fmt.Errorf("encode the command: %w", err)
 	}
 	conn, err := net.Dial("unix", sock)
 	if err != nil {
-		return nil, nil, fmt.Errorf("reach the process host of this session: %w", err)
+		return nil, nil, 0, fmt.Errorf("reach the process host of this session: %w", err)
 	}
 	uc := conn.(*net.UnixConn)
 	head := binary.BigEndian.AppendUint32(nil, uint32(len(body)))
@@ -437,20 +532,20 @@ func startInProcessHost(sock string, req processRequest, files ...int) (*net.Uni
 	}
 	if err != nil {
 		_ = uc.Close()
-		return nil, nil, fmt.Errorf("send the command to the process host: %w", err)
+		return nil, nil, 0, fmt.Errorf("send the command to the process host: %w", err)
 	}
 
 	dec := json.NewDecoder(uc)
 	var started processReply
 	if err := dec.Decode(&started); err != nil {
 		_ = uc.Close()
-		return nil, nil, fmt.Errorf("%w: %w", errCommandNotStarted, err)
+		return nil, nil, 0, fmt.Errorf("%w: %w", errCommandNotStarted, err)
 	}
 	if started.Error != "" {
 		_ = uc.Close()
-		return nil, nil, fmt.Errorf("%w: %s", errCommandNotStarted, started.Error)
+		return nil, nil, 0, fmt.Errorf("%w: %s", errCommandNotStarted, started.Error)
 	}
-	return uc, dec, nil
+	return uc, dec, started.PID, nil
 }
 
 // RunInProcessHost asks the process host at sock to run argv with the
@@ -463,7 +558,7 @@ func RunInProcessHost(sock string, argv []string) int {
 		fmt.Fprintf(os.Stderr, "nullify: find the command folder: %v\n", err)
 		return 126
 	}
-	uc, dec, err := startInProcessHost(sock, processRequest{Argv: argv, Dir: dir, Env: os.Environ()}, 0, 1, 2)
+	uc, dec, _, err := startInProcessHost(sock, processRequest{Argv: argv, Dir: dir, Env: os.Environ()}, 0, 1, 2)
 	if errors.Is(err, errCommandNotStarted) {
 		fmt.Fprintf(os.Stderr, "nullify: %v\n", err)
 		return 127

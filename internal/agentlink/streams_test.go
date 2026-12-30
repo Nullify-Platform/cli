@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -117,6 +118,41 @@ func linkWithWorkspace(t *testing.T, kind string) (*fakeNullify, *fakeLocal) {
 func workspaceOpen(kind, target string) agentwire.StreamOpen {
 	return agentwire.StreamOpen{StreamID: "s1", Epoch: 1, ControlID: "s1:1", SessionID: "remote-1", Open: agentwire.Open{Kind: kind, Target: target},
 		Interactive: kind == agentwire.StreamShell, Actor: agentwire.Actor{UserID: "user-1"}}
+}
+
+// Nullify sends stream.open and the frames of a viewer on separate paths, so a
+// frame can come first.
+func TestViewerFramesWaitForTheirRun(t *testing.T) {
+	tests := []struct {
+		name  string
+		epoch int64
+		want  []string
+	}{
+		{name: "input before the open of its run", epoch: 1, want: []string{"a", "b", "end"}},
+		{name: "input of a run that did not open", epoch: 2, want: []string{"end"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, local := linkWithWorkspace(t, KindSandbox)
+			open := workspaceOpen(agentwire.StreamPTY, "")
+			open.Interactive = true
+			input := func(epoch, seq int64, text string) {
+				f.viewer(agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameInput, StreamID: "s1", Epoch: epoch, Seq: seq, Data: []byte(text), Actor: &open.Actor})
+			}
+
+			input(tt.epoch, 1, "a")
+			input(tt.epoch, 2, "b")
+			f.push(agentwire.TypeStreamOpen, "row-1", open)
+			require.Equal(t, agentwire.StreamFrameData, f.nextStream().Type)
+			input(1, 3, "end")
+
+			require.Eventually(t, func() bool {
+				local.pty.mu.Lock()
+				defer local.pty.mu.Unlock()
+				return slices.Equal(tt.want, local.pty.inputs)
+			}, 5*time.Second, 5*time.Millisecond)
+		})
+	}
 }
 
 func TestOnlyASandboxOpensAWorkspaceStream(t *testing.T) {
@@ -663,7 +699,7 @@ func TestLinkStartsEachStreamRunOncePerControlID(t *testing.T) {
 	}
 }
 
-func TestLinkAppliesViewerInputOfTheRunInArrivalOrderPerSender(t *testing.T) {
+func TestLinkAppliesViewerInputOfTheRunInSeqOrderPerSender(t *testing.T) {
 	owner := func(sender string) *agentwire.Actor {
 		return &agentwire.Actor{UserID: "user-owner", SenderID: sender}
 	}
@@ -677,9 +713,9 @@ func TestLinkAppliesViewerInputOfTheRunInArrivalOrderPerSender(t *testing.T) {
 	}{
 		{name: "frames in order", frames: []agentwire.StreamFrame{input(1, 1, "c1", "a"), input(1, 2, "c1", "b")}, want: []string{"a", "b"}},
 		{name: "a duplicate is dropped", frames: []agentwire.StreamFrame{input(1, 1, "c1", "a"), input(1, 1, "c1", "a"), input(1, 2, "c1", "b")}, want: []string{"a", "b"}},
-		{name: "a stale frame after a later one is dropped", frames: []agentwire.StreamFrame{input(1, 2, "c1", "b"), input(1, 1, "c1", "a"), input(1, 3, "c1", "c")}, want: []string{"b", "c"}},
-		{name: "a gap is not waited for", frames: []agentwire.StreamFrame{input(1, 1, "c1", "a"), input(1, 5, "c1", "e")}, want: []string{"a", "e"}},
-		{name: "each sender has its own seq", frames: []agentwire.StreamFrame{input(1, 4, "c1", "a"), input(1, 1, "c2", "b"), input(1, 2, "c2", "c")}, want: []string{"a", "b", "c"}},
+		{name: "a late frame goes back into its place", frames: []agentwire.StreamFrame{input(1, 2, "c1", "b"), input(1, 1, "c1", "a"), input(1, 3, "c1", "c")}, want: []string{"a", "b", "c"}},
+		{name: "a gap is waited for only a short time", frames: []agentwire.StreamFrame{input(1, 1, "c1", "a"), input(1, 5, "c1", "e")}, want: []string{"a", "e"}},
+		{name: "each sender has its own seq", frames: []agentwire.StreamFrame{input(1, 1, "c1", "a"), input(1, 1, "c2", "b"), input(1, 2, "c2", "c")}, want: []string{"a", "b", "c"}},
 		{name: "a frame of another epoch is dropped", frames: []agentwire.StreamFrame{input(2, 1, "c1", "a"), input(0, 2, "c1", "b"), input(1, 3, "c1", "c")}, want: []string{"c"}},
 	}
 	for _, tc := range tests {
@@ -691,6 +727,7 @@ func TestLinkAppliesViewerInputOfTheRunInArrivalOrderPerSender(t *testing.T) {
 			for _, sf := range tc.frames {
 				f.viewer(sf)
 			}
+			time.Sleep(2 * agentwire.StreamReorderWait)
 			f.viewer(agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameClose, StreamID: "s1", Epoch: 1})
 			require.Equal(t, closeByViewer, f.nextClose().Reason)
 

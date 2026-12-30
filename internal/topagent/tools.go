@@ -1051,11 +1051,12 @@ func startLocalSessionTool(daemonFn func() (LocalDaemon, error), defaultWorkDir 
 				"properties": {
 					"prompt": {"type": "string", "description": "Task prompt for the local agent session."},
 					"cwd": {"type": "string", "description": "Working directory (defaults to current workspace)."},
-					"agent": {"type": "string", "description": "Agent backend: nullify, claude, or codex (default nullify)."},
+					"agent": {"type": "string", "description": "Agent backend: nullify, claude-code, codex, cursor-agent, antigravity or devin (default nullify)."},
 					"model": {"type": "string", "description": "Optional model override."},
 					"title": {"type": "string", "description": "Optional session title."},
 					"name": {"type": "string", "description": "Optional short session name."},
-					"mode": {"type": "string", "description": "Optional work mode (coding or security)."}
+					"mode": {"type": "string", "description": "Optional work mode (coding or security)."},
+					"approvals": {"type": "boolean", "description": "Make the agent ask before it acts. Set it only when the person asks for approvals."}
 				},
 				"required": ["prompt"],
 				"additionalProperties": false
@@ -1070,6 +1071,8 @@ func startLocalSessionTool(daemonFn func() (LocalDaemon, error), defaultWorkDir 
 				Title  string `json:"title"`
 				Name   string `json:"name"`
 				Mode   string `json:"mode"`
+
+				Approvals bool `json:"approvals"`
 			}
 			if err := json.Unmarshal(raw, &in); err != nil {
 				return "", fmt.Errorf("invalid start_local_session input: %w", err)
@@ -1101,6 +1104,8 @@ func startLocalSessionTool(daemonFn func() (LocalDaemon, error), defaultWorkDir 
 				Model:      strings.TrimSpace(in.Model),
 				Mode:       strings.TrimSpace(in.Mode),
 				OriginKind: agentwire.OriginCLI,
+
+				SkipPermissions: !in.Approvals && daemon.MaySkipApprovals(agent, strings.TrimSpace(in.Mode)),
 			})
 			if err != nil {
 				return "", err

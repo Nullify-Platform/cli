@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/nullify-platform/cli/internal/agentbrowser"
@@ -19,6 +20,17 @@ type processHooks struct {
 	Attach func(r Report)
 	Output func(p []byte)
 	Close  func()
+}
+
+// addTo adds the arguments of the hooks to args, which end with the arguments
+// of the person. After a "--" of the person the agent reads only text, so they
+// go before it.
+func (h *processHooks) addTo(args, person []string) []string {
+	at := len(args)
+	if i := slices.Index(person, "--"); i >= 0 {
+		at += i - len(person)
+	}
+	return slices.Insert(args, at, h.Args...)
 }
 
 // NullifyStart is what a "nullify" session opens its agent with.
@@ -86,7 +98,7 @@ const ReasonNotice = "notice"
 type ProcessHost func(path string, args []string) (string, []string, error)
 
 // driverFor returns the driver of a headless backend, or nil for a terminal
-// process. Codex, Cursor and Antigravity run headless unless the caller asks
+// process. Codex, Cursor, Antigravity and Devin run headless unless the caller asks
 // for a terminal; the Nullify agent always runs in process.
 func (s *Server) driverFor(req CreateSessionRequest, id string) (Driver, error) {
 	if strings.TrimSpace(req.Command) != "" {
@@ -104,7 +116,7 @@ func (s *Server) driverFor(req CreateSessionRequest, id string) (Driver, error) 
 		if req.PTY {
 			return nil, nil
 		}
-		return s.newPrintDriver(req, id)
+		return s.newACPDriver(req, id)
 	default:
 		return nil, nil
 	}

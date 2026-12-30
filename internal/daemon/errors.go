@@ -52,3 +52,9 @@ var (
 	// session headroom to spawn another agent or headless browser.
 	ErrResourceSaturated = errors.New("host resources saturated")
 )
+
+// ModelRefused says why the agent of a session does not change its model for a
+// message.
+type ModelRefused string
+
+func (e ModelRefused) Error() string { return string(e) }

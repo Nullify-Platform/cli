@@ -1,0 +1,1 @@
+{"shells":[{"target":"1","title":"npm test","startedAt":"2026-12-30T01:02:03Z"}],"browser":{"offered":true,"running":true,"agentTab":"A1B2","tabs":[{"targetId":"A1B2","title":"Docs","url":"https://example.com"},{"target":"1","targetId":"C3D4","title":"App","url":"http://localhost:3000"}]},"limits":{"shells":8,"tabs":8},"reply":{"id":"7"}}

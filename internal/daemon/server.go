@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -63,6 +64,9 @@ type ServerOptions struct {
 	NullifyBin   string
 	// Logf receives daemon errors that have no caller to return to.
 	Logf func(string)
+	// Agents holds the settings of the owner of this machine. It is nil in a
+	// sandbox guest.
+	Agents *agentlink.Store
 	// NullifyAgent starts the in-process Nullify agent for "nullify" sessions.
 	NullifyAgent NullifyAgentFactory
 	// Self is the command that runs `nullify daemon`, for the process host
@@ -96,7 +100,7 @@ type subscriber struct {
 type managedSession struct {
 	mu            sync.Mutex
 	journal       *Journal
-	cmd           *exec.Cmd
+	proc          *agentProcess
 	stdin         io.WriteCloser
 	ptyMaster     *os.File
 	pid           int
@@ -113,6 +117,10 @@ type managedSession struct {
 	shells              *shells
 	gwProxy             *sessionGatewayProxy
 	releaseSubscription func()
+
+	turnMu sync.Mutex
+	// saying is set while the last update is a message of the agent that can go on.
+	saying bool
 }
 
 func (s *managedSession) addSubscriber() *subscriber {
@@ -157,15 +165,22 @@ func (s *managedSession) appendAndBroadcast(ev JournalEvent) (JournalEvent, erro
 
 // Server listens on a local Unix socket and supervises concurrent agent sessions.
 type Server struct {
-	baseDir         string
-	socketPath      string
-	pidPath         string
-	ringCap         int
-	maxSessions     int
-	nullifyBin      string
-	epoch           string
-	logger          func(string)
-	links           *LinkSupervisor
+	baseDir     string
+	socketPath  string
+	pidPath     string
+	ringCap     int
+	maxSessions int
+	nullifyBin  string
+	epoch       string
+	logger      func(string)
+	links       *LinkSupervisor
+	agents      *agentlink.Store
+	// restart says why the daemon must start again, or is empty. restartNow
+	// does not wait for the sessions, and restarting refuses new ones.
+	restart                string
+	restartNow, restarting bool
+	// exe is the binary that a restart starts, or empty.
+	exe             string
 	nullifyAI       NullifyAgentFactory
 	browser         *guestBrowser
 	browsers        sync.Map
@@ -237,6 +252,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		nullifyBin:      strings.TrimSpace(opts.NullifyBin),
 		epoch:           ulid.Make().String(),
 		logger:          opts.Logf,
+		agents:          opts.Agents,
 		nullifyAI:       opts.NullifyAgent,
 		self:            self,
 		resourceCheck:   opts.ResourceCheck,
@@ -405,6 +421,9 @@ func (s *Server) prepareSocket() error {
 	return nil
 }
 
+// daemonEnded says why a session of an earlier daemon run is over.
+const daemonEnded = "the session ended when the daemon stopped"
+
 func (s *Server) loadExistingSessions() error {
 	sessionsDir := filepath.Join(s.baseDir, "sessions")
 	entries, err := os.ReadDir(sessionsDir)
@@ -429,6 +448,9 @@ func (s *Server) loadExistingSessions() error {
 			info.Name = entry.Name()
 			_ = j.InitState(info)
 		}
+		if info.AwaitsMessage != nil {
+			_ = j.UpdateInfo(func(si *SessionInfo) { si.AwaitsMessage = nil })
+		}
 
 		acp, err := OpenJournal(s.acpDir(), entry.Name(), s.epoch, s.ringCap)
 		if err != nil {
@@ -438,13 +460,16 @@ func (s *Server) loadExistingSessions() error {
 		sess := &managedSession{
 			journal: j,
 			acp:     acp,
-			pid:     info.PID,
 			done:    make(chan struct{}),
 			subs:    make(map[*subscriber]struct{}),
 		}
 		s.dropOrphanRequests(sess)
 
-		if isActiveStatus(info.Status) && !isProcessAlive(info.PID) {
+		outlived := isActiveStatus(info.Status) && outlived(info)
+		if outlived {
+			sess.pid = info.PID
+			s.wg.Go(func() { s.watchOutlived(sess) })
+		} else if isActiveStatus(info.Status) {
 			_ = j.UpdateInfo(func(si *SessionInfo) {
 				si.Status = StatusStopped
 				si.PID = 0
@@ -452,17 +477,20 @@ func (s *Server) loadExistingSessions() error {
 			_, _ = sess.appendAndBroadcast(JournalEvent{
 				Kind:   EventKindStatus,
 				Status: StatusStopped,
-				Data:   "session exited while daemon was offline",
+				Data:   daemonEnded,
 			})
-			s.recordStatus(sess, StatusStopped, "session exited while daemon was offline")
-			close(sess.done)
-		} else if !isActiveStatus(info.Status) {
+			s.recordStatus(sess, StatusStopped, daemonEnded)
+		}
+		if !outlived {
 			close(sess.done)
 		}
 
 		s.mu.Lock()
 		s.sessions[entry.Name()] = sess
 		s.mu.Unlock()
+		if outlived {
+			s.noteSession(info.ID, outlivedNote)
+		}
 	}
 
 	return nil
@@ -610,6 +638,25 @@ func (s *Server) handleConn(conn net.Conn) {
 
 		case MethodSessionList:
 			if !writeOK(env.ID, ListSessionsResponse{Sessions: s.ListSessions()}) {
+				return
+			}
+
+		case MethodDaemonRestart:
+			var req RestartRequest
+			if err := env.DecodePayload(&req); err != nil {
+				if !writeErr(env.ID, "bad_request", err.Error()) {
+					return
+				}
+				continue
+			}
+			res, err := s.RequestRestart(context.Background(), req)
+			if err != nil {
+				if !writeErr(env.ID, "restart_failed", err.Error()) {
+					return
+				}
+				continue
+			}
+			if !writeOK(env.ID, res) {
 				return
 			}
 
@@ -930,9 +977,12 @@ type attachedStream struct {
 // CreateSession launches a new managed session and registers its durable
 // journals: a terminal process, or a driver for a headless backend.
 func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
-	if req.SkipPermissions && (req.Mode != "" && req.Mode != agentwire.ModeCoding ||
-		req.Command != "" || req.Agent != AgentNullify && req.Agent != "claude-code" && req.Agent != "codex") {
-		return SessionInfo{}, fmt.Errorf("%w: only Codex, Claude Code and Nullify coding sessions support skipPermissions", ErrInvalidAction)
+	if req.Agent = strings.TrimSpace(req.Agent); req.Agent == "" && req.Command == "" {
+		req.Agent = defaultAgent
+	}
+	approvalsNote, err := s.approvals(&req)
+	if err != nil {
+		return SessionInfo{}, err
 	}
 	id := strings.TrimSpace(req.ID)
 	if id == "" {
@@ -1045,7 +1095,7 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 		}
 	}
 
-	if s.guest == nil && s.browser == nil && req.Command == "" && usesSessionBrowser(agentLabel) {
+	if s.guest == nil && s.browser == nil && req.Command == "" && slices.Contains(AgentBackends, agentLabel) {
 		s.mu.RLock()
 		links := s.links
 		s.mu.RUnlock()
@@ -1124,7 +1174,7 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 			return SessionInfo{}, fmt.Errorf("start %s session: %w", agentLabel, err)
 		}
 		sess.pid = drv.PID()
-		_ = j.UpdateInfo(func(si *SessionInfo) { si.PID = sess.pid })
+		_ = j.UpdateInfo(func(si *SessionInfo) { si.setPID(sess.pid) })
 		if err := s.commitSession(id, sess); err != nil {
 			_ = drv.Stop(true)
 			closeJournals()
@@ -1133,6 +1183,12 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 		committed = true
 		s.announceStart(sess, fmt.Sprintf("started %s", agentLabel))
 		go s.superviseDriver(sess)
+		if approvalsNote != "" {
+			s.noteSession(id, approvalsNote)
+		}
+		if req.Prompt == "" {
+			reporter{s: s, sess: sess}.Turn(func() bool { return true })
+		}
 		s.sendFirstPrompt(sess, req.Prompt)
 		return sess.journal.Info(), nil
 	}
@@ -1143,7 +1199,7 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 		return SessionInfo{}, err
 	}
 	if hooks != nil {
-		args = append(args, hooks.Args...)
+		args = hooks.addTo(args, req.Args)
 		req.PTY = true
 		req.Env = mergeEnv(req.Env, hooks.Env)
 		sess.hooks = hooks
@@ -1166,88 +1222,31 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 		}
 	}
 
-	cmd := exec.Command(program, args...)
-	cmd.Dir = workDir
-	cmd.Env = buildSessionEnv(baseEnv, req.Env)
-
-	var (
-		stdinCloser io.WriteCloser
-		stdoutPipe  io.ReadCloser
-		stderrPipe  io.ReadCloser
-		ptyMaster   *os.File
-		ptySlave    *os.File
-	)
-	if req.PTY {
-		master, slave, ptyErr := openPTY(req.Cols, req.Rows)
-		if ptyErr == nil {
-			ptyMaster = master
-			ptySlave = slave
-			stdinCloser = master
-			stdoutPipe = master
-			configurePTYCommand(cmd, slave)
-		}
+	if req.Cols == 0 || req.Rows == 0 {
+		req.Cols, req.Rows = terminalCols, terminalRows
 	}
-	if ptyMaster == nil {
-		configureProcessGroup(cmd)
-		stdinPipe, err := cmd.StdinPipe()
-		if err != nil {
-			closeJournals()
-			return SessionInfo{}, fmt.Errorf("create stdin pipe: %w", err)
-		}
-		outPipe, err := cmd.StdoutPipe()
-		if err != nil {
-			_ = stdinPipe.Close()
-			closeJournals()
-			return SessionInfo{}, fmt.Errorf("create stdout pipe: %w", err)
-		}
-		errPipe, err := cmd.StderrPipe()
-		if err != nil {
-			_ = stdinPipe.Close()
-			closeJournals()
-			return SessionInfo{}, fmt.Errorf("create stderr pipe: %w", err)
-		}
-		stdinCloser = stdinPipe
-		stdoutPipe = outPipe
-		stderrPipe = errPipe
-	}
-
-	if err := cmd.Start(); err != nil {
-		if ptySlave != nil {
-			_ = ptySlave.Close()
-		}
-		_ = stdinCloser.Close()
+	s.claudeResized(id, req.Cols, req.Rows)
+	proc, err := startAgentProcess(s.self, processSpec{
+		argv: append([]string{program}, args...), dir: workDir, env: buildSessionEnv(baseEnv, req.Env),
+		terminal: req.PTY, cols: req.Cols, rows: req.Rows,
+	})
+	if err != nil {
 		closeJournals()
 		return SessionInfo{}, fmt.Errorf("start session process %q: %w", program, err)
 	}
-	if ptySlave != nil {
-		_ = ptySlave.Close()
-	}
-
-	info.PID = cmd.Process.Pid
-	if err := j.InitState(info); err != nil {
-		_ = terminateProcessGroup(cmd.Process.Pid, true, 0)
-		_ = cmd.Wait()
-		_ = stdinCloser.Close()
+	abandon := func() {
+		proc.Kill()
+		_, _ = proc.Wait()
 		closeJournals()
+	}
+	info.setPID(proc.pid)
+	if err := j.InitState(info); err != nil {
+		abandon()
 		return SessionInfo{}, err
 	}
-
-	sess.cmd = cmd
-	sess.stdin = stdinCloser
-	sess.ptyMaster = ptyMaster
-	sess.pid = cmd.Process.Pid
-
+	sess.proc, sess.stdin, sess.ptyMaster, sess.pid = proc, proc.stdin, proc.terminal, proc.pid
 	if err := s.commitSession(id, sess); err != nil {
-		_ = stdinCloser.Close()
-		if stdoutPipe != nil && ptyMaster == nil {
-			_ = stdoutPipe.Close()
-		}
-		if stderrPipe != nil {
-			_ = stderrPipe.Close()
-		}
-		_ = terminateProcessGroup(cmd.Process.Pid, true, 0)
-		_ = cmd.Wait()
-		closeJournals()
+		abandon()
 		return SessionInfo{}, err
 	}
 	committed = true
@@ -1255,9 +1254,13 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 	if hooks != nil && hooks.Attach != nil {
 		hooks.Attach(reporter{s: s, sess: sess})
 	}
-	s.announceStart(sess, fmt.Sprintf("started %s (pid %d)", agentLabel, cmd.Process.Pid))
+	s.announceStart(sess, fmt.Sprintf("started %s (pid %d)", agentLabel, proc.pid))
 
-	go s.superviseSession(sess, stdoutPipe, stderrPipe)
+	if approvalsNote != "" {
+		s.noteSession(id, approvalsNote)
+	}
+
+	go s.superviseSession(sess)
 
 	if hooks != nil && hooks.Prompt {
 		_, _ = sess.appendAndBroadcast(JournalEvent{Kind: EventKindInput, Data: req.Prompt})
@@ -1265,7 +1268,7 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 		s.sendFirstPrompt(sess, req.Prompt)
 	}
 	if hooks != nil && !info.Custom {
-		go s.checkClaudeVersion(id, cmd.Env)
+		go s.checkClaudeVersion(id, proc.spec.env)
 	}
 	return sess.journal.Info(), nil
 }
@@ -1324,6 +1327,9 @@ func (s *Server) reserveSession(id string) error {
 	defer s.mu.Unlock()
 	if s.closed {
 		return ErrServerClosed
+	}
+	if s.restarting {
+		return ErrRestarting
 	}
 	if s.guest != nil {
 		if err := s.guest.take(id); err != nil {
@@ -1553,34 +1559,16 @@ func (s *Server) resolveAgentCommand(req CreateSessionRequest) (string, []string
 		program = req.Command
 		args = append([]string(nil), req.Args...)
 	} else {
-		agent := strings.TrimSpace(req.Agent)
-		if agent == "" {
-			agent = "claude-code"
-		}
+		agent := req.Agent
 		label = agent
 
 		switch agent {
 		case "claude-code":
-			program, args = "claude", append([]string(nil), req.Args...)
-			if req.SkipPermissions {
-				args = append([]string{"--dangerously-skip-permissions"}, args...)
-			}
-		case "codex":
-			program, args = "codex", append([]string(nil), req.Args...)
-			if req.SkipPermissions {
-				args = append([]string{"--dangerously-bypass-approvals-and-sandbox"}, args...)
-			}
-		case "cursor-agent":
-			program, args = "cursor-agent", append([]string(nil), req.Args...)
+			program = "claude"
+		case "codex", "cursor-agent", "devin":
+			program = agent
 		case "antigravity":
-			if _, err := exec.LookPath("antigravity"); err == nil {
-				program = "antigravity"
-			} else {
-				program = "agy"
-			}
-			args = append([]string(nil), req.Args...)
-		case "devin":
-			program, args = "devin", append([]string(nil), req.Args...)
+			program = antigravityBin()
 		case "gateway":
 			return nullifyBin, append([]string{"chat", "--backend", "gateway"}, req.Args...), agent, nil
 		case "shell":
@@ -1588,10 +1576,20 @@ func (s *Server) resolveAgentCommand(req CreateSessionRequest) (string, []string
 			if shell == "" {
 				shell = "/bin/sh"
 			}
-			program, args = shell, append([]string(nil), req.Args...)
+			program = shell
 		default:
 			return "", nil, "", fmt.Errorf("%w: unknown agent %q", ErrInvalidAction, agent)
 		}
+		if req.SkipPermissions {
+			args = append(args, skipFlags[agent]...)
+		}
+		if req.mustAsk {
+			args = append(args, askFlags[agent]...)
+		}
+		if model := strings.TrimSpace(req.Model); model != "" && slices.Contains(AgentBackends, agent) {
+			args = append(args, "--model", model)
+		}
+		args = append(args, req.Args...)
 	}
 
 	if req.ViaGateway {
@@ -1601,7 +1599,7 @@ func (s *Server) resolveAgentCommand(req CreateSessionRequest) (string, []string
 	return program, args, label, nil
 }
 
-func (s *Server) superviseSession(sess *managedSession, stdout, stderr io.ReadCloser) {
+func (s *Server) superviseSession(sess *managedSession) {
 	defer s.wg.Done()
 	defer close(sess.done)
 
@@ -1609,33 +1607,12 @@ func (s *Server) superviseSession(sess *managedSession, stdout, stderr io.ReadCl
 	stderrTail := newTailBuffer(failureTailMaxBytes)
 
 	var ioWG sync.WaitGroup
-	if stdout != nil {
-		ioWG.Add(1)
-		go func() {
-			defer ioWG.Done()
-			streamPipe(stdout, EventKindStdout, "stdout", sess, sess.hooks, stdoutTail)
-		}()
+	ioWG.Go(func() { streamPipe(sess.proc.stdout, EventKindStdout, "stdout", sess, sess.hooks, stdoutTail) })
+	if sess.proc.stderr != nil {
+		ioWG.Go(func() { streamPipe(sess.proc.stderr, EventKindStderr, "stderr", sess, nil, stderrTail) })
 	}
-	if stderr != nil {
-		ioWG.Add(1)
-		go func() {
-			defer ioWG.Done()
-			streamPipe(stderr, EventKindStderr, "stderr", sess, nil, stderrTail)
-		}()
-	}
-
+	exitCode, waitErr := sess.proc.Wait()
 	ioWG.Wait()
-	waitErr := sess.cmd.Wait()
-
-	exitCode := 0
-	if waitErr != nil {
-		var exitErr *exec.ExitError
-		if errors.As(waitErr, &exitErr) {
-			exitCode = exitErr.ExitCode()
-		} else {
-			exitCode = 1
-		}
-	}
 
 	sess.mu.Lock()
 	wasStopped := sess.stopRequested
@@ -1772,7 +1749,12 @@ func (s *Server) GetSession(id string) (SessionInfo, error) {
 
 // SendInput writes content to a running session's stdin, or gives it to the
 // session's driver, and logs an input event.
-func (s *Server) SendInput(id, content string) error {
+func (s *Server) SendInput(id, content string) error { return s.sendMessage(id, content, "") }
+
+// sendMessage sends content to the agent of a session. A model that is not empty
+// applies from this message on, and an agent that cannot change it returns a
+// ModelRefused.
+func (s *Server) sendMessage(id, content, model string) error {
 	sess, err := s.lookupSession(id)
 	if err != nil {
 		return err
@@ -1782,11 +1764,19 @@ func (s *Server) SendInput(id, content string) error {
 		if !isActiveStatus(info.Status) {
 			return fmt.Errorf("%w: session %s is %s", ErrInvalidAction, id, info.Status)
 		}
-		if err := sess.drv.Send(context.Background(), content); err != nil {
+		if err := sess.drv.Send(context.Background(), content, model); err != nil {
 			return fmt.Errorf("send to session %s: %w", id, err)
+		}
+		if model != "" {
+			if err := sess.journal.UpdateInfo(func(si *SessionInfo) { si.Model = model }); err != nil {
+				s.logf("save the model of %s: %v", id, err)
+			}
 		}
 		_, err = sess.appendAndBroadcast(JournalEvent{Kind: EventKindInput, Data: content})
 		return err
+	}
+	if model != "" {
+		return ModelRefused("This agent keeps the model that it started with. Start a new session to use another model.")
 	}
 	if delivered, err := s.claudeDeliver(id, content); err != nil {
 		return err
@@ -1966,6 +1956,7 @@ func (s *Server) ResizeSession(id string, cols, rows uint16) error {
 	if master == nil {
 		return fmt.Errorf("%w: session %s is not attached to a PTY", ErrInvalidAction, id)
 	}
+	s.claudeResized(id, cols, rows)
 	return resizePTY(master, cols, rows)
 }
 

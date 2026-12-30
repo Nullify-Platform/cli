@@ -16,6 +16,7 @@ import (
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/daemon"
 	"github.com/nullify-platform/cli/internal/gateway"
+	"github.com/nullify-platform/cli/internal/guestcli"
 	"github.com/nullify-platform/cli/internal/localtools"
 	nullifymcp "github.com/nullify-platform/cli/internal/mcp"
 	"github.com/nullify-platform/cli/internal/permissions"
@@ -244,7 +245,11 @@ func guestNullifyAgent(g daemon.Guest) daemon.NullifyAgentFactory {
 		if err != nil {
 			return daemon.NullifySetup{}, err
 		}
-		config := gateway.SessionConfig{Client: client, Model: start.Model, SystemPrompt: chat.PersonaSystemPrompt(guestPersona[g.Start.Mode])}
+		prompt := chat.PersonaSystemPrompt(guestPersona[g.Start.Mode])
+		if guestcli.Detected(os.Getenv) {
+			prompt += "\n\n" + guestcli.AgentInstructions()
+		}
+		config := gateway.SessionConfig{Client: client, Model: start.Model, SystemPrompt: prompt}
 
 		runner, defs, off, err := guestLocalTools(ctx, g.Workspace, start)
 		if err != nil {

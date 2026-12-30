@@ -15,6 +15,7 @@ import (
 	"github.com/nullify-platform/cli/internal/commands"
 	"github.com/nullify-platform/cli/internal/deployment"
 	"github.com/nullify-platform/cli/internal/gatewayclient"
+	"github.com/nullify-platform/cli/internal/guestcli"
 	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/nullify-platform/cli/internal/logger"
 	"github.com/nullify-platform/cli/internal/review"
@@ -101,7 +102,9 @@ func prepareCommand(cmd *cobra.Command, _ []string) error {
 			return withExitCode(1, err)
 		}
 	}
-	autoUpdate(cmd)
+	if !inGuest() {
+		autoUpdate(cmd)
+	}
 	return nil
 }
 
@@ -123,6 +126,9 @@ func executeWithFirewall(ctx context.Context) error {
 
 func execute(ctx context.Context) error {
 	wrapRuntimeCommands.Do(func() {
+		if inGuest() {
+			guestcli.Apply(rootCmd)
+		}
 		refuseUnknownSubcommands(rootCmd)
 		commandOutputDefaults = captureCommandOutput(rootCmd)
 		setRuntimeErrorBehavior(rootCmd)

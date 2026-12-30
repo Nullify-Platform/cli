@@ -15,8 +15,14 @@ import (
 // raiseRequest opens a request: the session waits, `nullify session attach`
 // shows it and the agent link sends it to Nullify.
 func (s *Server) raiseRequest(sess *managedSession, req agentwire.Request, answer Answerer) {
+	id := sess.journal.Info().ID
+	req, stops := withStopOption(req)
+	if stops {
+		answer = s.orStop(id, req.Options[0], answer)
+	}
 	if err := req.Validate(); err != nil {
-		s.logf("drop request of session %s: %v", sess.journal.Info().ID, err)
+		s.errorf("the agent of session %s waits for an answer that Nullify cannot ask for: %v", id, err)
+		s.noteSession(id, "The agent waits for an answer that Nullify cannot ask for ("+err.Error()+"). Answer it in the terminal of the session, or stop the session.")
 		return
 	}
 	req = redactRequest(req)
@@ -53,6 +59,40 @@ func (s *Server) raiseRequest(sess *managedSession, req agentwire.Request, answe
 		s.logf("journal request: %v", err)
 	}
 	s.changed(sess)
+}
+
+// optionStop is the answer that stops the session.
+const optionStop = "stop_session"
+
+// withStopOption adds an answer that stops the session to a request with one
+// answer alone, because a person needs a choice. It reports whether it did.
+func withStopOption(req agentwire.Request) (agentwire.Request, bool) {
+	if len(req.Options) != 1 {
+		return req, false
+	}
+	req.Options = append(slices.Clone(req.Options), agentwire.RequestOption{ID: optionStop, Label: "Stop the session", Kind: agentwire.OptionRejectOnce})
+	return req, true
+}
+
+// orStop returns an answerer that stops session id for optionStop, after it gave
+// the agent the only answer of its own when that answer refuses.
+func (s *Server) orStop(id string, only agentwire.RequestOption, answer Answerer) Answerer {
+	return func(ctx context.Context, value agentlink.AnswerValue) error {
+		if value.OptionID != optionStop {
+			return answer(ctx, value)
+		}
+		if only.Kind == agentwire.OptionRejectOnce || only.Kind == agentwire.OptionRejectAlways {
+			if err := answer(ctx, agentlink.AnswerValue{OptionID: only.ID}); err != nil {
+				s.logf("refuse a request of %s before its session stops: %v", id, err)
+			}
+		}
+		go func() {
+			if err := s.StopSession(id, false); err != nil {
+				s.errorf("stop session %s: %v", id, err)
+			}
+		}()
+		return nil
+	}
 }
 
 // AnswerRequest gives the first answer to an open request to the backend and

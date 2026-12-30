@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-func configureProcessGroup(_ *exec.Cmd) {}
-
 const pauseSupported = false
 
 func pauseProcessGroup(_ int) error {

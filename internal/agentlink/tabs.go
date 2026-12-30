@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nullify-platform/cli/internal/agentbrowser"
 	"github.com/nullify-platform/cli/internal/agentwire"
 	"github.com/nullify-platform/cli/internal/cdp"
 )
@@ -81,10 +82,39 @@ func (sc *screencast) selectTab(ctx context.Context, id string) error {
 	return sc.show(ctx, id)
 }
 
+// tabOwners returns the person who opened each tab. A tab of the agent has none.
+func tabOwners(tabs []agentbrowser.Tab) map[string]string {
+	out := map[string]string{}
+	for _, tab := range tabs {
+		out[tab.ID] = tab.Person.UserID
+	}
+	return out
+}
+
+// otherTab returns the tab to use after the tab closing: the next one that no
+// person opened, or a new one.
+func (sc *screencast) otherTab(ctx context.Context, pages []cdp.Page, owners map[string]string, closing string) (string, error) {
+	i := slices.IndexFunc(pages, func(p cdp.Page) bool { return p.ID == closing })
+	for _, p := range slices.Concat(pages[i+1:], pages[:i]) {
+		if owners[p.ID] == "" {
+			return p.ID, nil
+		}
+	}
+	return sc.createTab(ctx, "about:blank")
+}
+
 func (sc *screencast) tabInput(ctx context.Context, in browserInput) error {
 	pages, err := sc.conn.Pages(ctx)
 	if err != nil {
 		return err
+	}
+	owners := map[string]string{}
+	if sc.browser != nil {
+		tabs, _, _, err := sc.browser.Tabs(ctx)
+		if err != nil {
+			return err
+		}
+		owners = tabOwners(tabs)
 	}
 	switch in.method {
 	case "Target.createTarget":
@@ -97,9 +127,11 @@ func (sc *screencast) tabInput(ctx context.Context, in browserInput) error {
 		}
 	case "Target.activateTarget", "Target.closeTarget":
 		id := in.params.(string)
-		i := slices.IndexFunc(pages, func(p cdp.Page) bool { return p.ID == id })
-		if i < 0 {
+		if !hasPage(pages, id) {
 			break
+		}
+		if owner := owners[id]; owner != "" && owner != in.userID {
+			return errOthersTab
 		}
 		if in.method == "Target.activateTarget" {
 			if err := sc.selectTab(ctx, id); err != nil {
@@ -108,12 +140,9 @@ func (sc *screencast) tabInput(ctx context.Context, in browserInput) error {
 			break
 		}
 		if sc.activePage() == id || len(pages) == 1 {
-			next := pages[(i+1)%len(pages)].ID
-			if next == id {
-				next, err = sc.createTab(ctx, "about:blank")
-				if err != nil {
-					return err
-				}
+			next, err := sc.otherTab(ctx, pages, owners, id)
+			if err != nil {
+				return err
 			}
 			if err := sc.selectTab(ctx, next); err != nil {
 				return err
@@ -137,13 +166,15 @@ func (sc *screencast) tabInput(ctx context.Context, in browserInput) error {
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
-	active := sc.activePage()
-	if len(pages) > 0 && !slices.ContainsFunc(pages, func(p cdp.Page) bool { return p.ID == active }) {
-		active = pages[0].ID
-		if err := sc.selectTab(ctx, active); err != nil {
+	if !sc.pinned && !hasPage(pages, sc.activePage()) {
+		if err := sc.showWanted(ctx, ""); err != nil {
+			return err
+		}
+		if pages, err = sc.conn.Pages(ctx); err != nil {
 			return err
 		}
 	}
+	active := sc.activePage()
 	for i := range pages {
 		pages[i].URL = clipLabel(pages[i].URL, 1024)
 		pages[i].Title = clipLabel(pages[i].Title, 192)

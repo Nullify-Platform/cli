@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -119,7 +120,7 @@ func TestLinkProactiveReconnectBeforeMaxConnAge(t *testing.T) {
 
 func TestBuildBatchTerminatesOnOversizedItem(t *testing.T) {
 	c := newConn(New(Options{Creds: Guest{SessionID: "s-1"}}), nil, Enrolment{HostID: "h-1"})
-	c.syncLevel = agentwire.SyncFull
+	c.l.syncLevel = agentwire.SyncFull
 
 	// Build a session update whose Entries alone exceed MaxMessageBytes even after stripUpdate.
 	entries := make([]agentwire.PlanEntry, 15000)
@@ -379,6 +380,7 @@ func TestLinkSkipsRequestCancelForLocalOnlyTransientWithdrawal(t *testing.T) {
 		Title:      "Bash",
 		Question:   "Run command?",
 		AnswerType: agentwire.AnswerApproveDeny,
+		Options:    []agentwire.RequestOption{PermissionOption(OptionAllowOnce, "Allow"), PermissionOption(OptionRejectOnce, "Deny")},
 	})
 	local.mu.Unlock()
 	link.Wake()
@@ -416,7 +418,7 @@ func TestLinkCleansPendingOnAcksAndSentRequestsOnAnswer(t *testing.T) {
 	local := newFakeLocal([]Session{{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning}}, nil)
 	link := New(Options{Creds: Guest{SessionID: "remote-1"}, Local: local})
 	c := newConn(link, nil, Enrolment{HostID: "h-1", Kind: KindServer})
-	c.remoteToLocal["remote-1"] = "work-1"
+	link.live.set(c)
 
 	// Duplicate hello.ok must not block readLoop.
 	helloEnv, err := agentwire.NewEnvelope(ulid.Make().String(), "", agentwire.HelloOK{HostID: "h-1", Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}})
@@ -452,7 +454,7 @@ func TestLinkCleansPendingOnAcksAndSentRequestsOnAnswer(t *testing.T) {
 	require.NotContains(t, c.pending, reqEnvID)
 	require.True(t, link.wasRequestSent(key))
 
-	c.answer(context.Background(), agentwire.Answer{SessionID: "remote-1", RequestID: "req-1", By: "user-1"})
+	link.answer(context.Background(), agentwire.Answer{SessionID: "remote-1", RequestID: "req-1", By: "user-1"})
 	require.False(t, link.wasRequestSent(key))
 	require.NotContains(t, c.sentRequests, key)
 
@@ -487,17 +489,29 @@ func TestBlankBrowserFallbackUsesOnlyTemporaryProfile(t *testing.T) {
 	require.NoDirExists(t, filepath.Join(base, "persistent"))
 }
 
-func TestLinkReplaysAfterMissingOrRejectedEventAck(t *testing.T) {
-	for _, scenario := range []string{"gap", "timeout", "error"} {
-		t.Run(scenario, func(t *testing.T) {
+func TestLinkRepairsAMissingEventAckOnTheSameConnection(t *testing.T) {
+	tests := []struct {
+		name     string
+		answer   func(f *fakeNullify, batch agentwire.Envelope, late func())
+		wantNext int64
+	}{
+		{name: "Nullify misses events before the batch", answer: func(f *fakeNullify, _ agentwire.Envelope, _ func()) { f.ack("remote", epochA, 17) }, wantNext: 18},
+		{name: "no ack comes", answer: func(_ *fakeNullify, _ agentwire.Envelope, late func()) { late() }, wantNext: 21},
+		{name: "Nullify could not store the batch", answer: func(f *fakeNullify, batch agentwire.Envelope, late func()) {
+			f.mu.Lock()
+			ws := f.conn
+			f.mu.Unlock()
+			f.reply(context.Background(), ws, agentwire.TypeError, "", agentwire.Error{Code: "internal", Message: "later", RefID: batch.ID})
+			late()
+		}, wantNext: 21},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			f := newFakeNullify(t)
 			f.autoAck = false
-			var helloCount atomic.Int32
 			f.helloOK = func(h agentwire.Hello) agentwire.HelloOK {
 				sessions := acceptAll(h)
-				if helloCount.Add(1) > 1 {
-					sessions[0].AckedSeq = 17
-				}
+				sessions[0].AckedSeq = 20
 				return agentwire.HelloOK{HostID: "host-1", Sessions: sessions, Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
 			}
 			local := newFakeLocal([]Session{{LocalID: "work", RemoteID: "remote", Status: agentwire.StatusRunning, LastSeq: 374}}, map[string][]Item{"work": items(epochA, 1, 374)})
@@ -508,21 +522,12 @@ func TestLinkReplaysAfterMissingOrRejectedEventAck(t *testing.T) {
 			done := make(chan error, 1)
 			go func() { done <- link.Run(ctx) }()
 			defer func() { cancel(); <-done }()
-			first := f.waitFor(agentwire.TypeEvents, 1)[0]
-			switch scenario {
-			case "gap":
-				f.ack("remote", epochA, 17)
-			case "timeout":
+
+			tt.answer(f, f.waitFor(agentwire.TypeEvents, 1)[0], func() {
 				elapsed.Store(int64(eventAckTimeout + time.Second))
 				link.Wake()
-			case "error":
-				f.mu.Lock()
-				ws := f.conn
-				f.mu.Unlock()
-				f.reply(ctx, ws, agentwire.TypeError, "", agentwire.Error{Code: agentwire.ErrorCodeInvalid, Message: "rejected", RefID: first.ID})
-			}
-			f.waitFor(agentwire.TypeHello, 1)
-			for next := int64(18); next <= 374; {
+			})
+			for next := tt.wantNext; next <= 374; {
 				events, err := decodeBody[agentwire.Events](f.waitFor(agentwire.TypeEvents, 1)[0])
 				require.NoError(t, err)
 				require.Equal(t, next, events.FromSeq)
@@ -534,6 +539,89 @@ func TestLinkReplaysAfterMissingOrRejectedEventAck(t *testing.T) {
 				defer local.mu.Unlock()
 				return local.acked["work"].Seq == 374
 			}, time.Second, 10*time.Millisecond)
+			require.Len(t, f.connCh, 1, "the link must not reconnect")
+		})
+	}
+}
+
+// A refused message names its type and session in the log, so that the person
+// at the host can tell what Nullify did not take.
+func TestLinkNamesARefusedMessage(t *testing.T) {
+	f := newFakeNullify(t)
+	request := agentwire.Request{RequestID: "r-1", Kind: agentwire.RequestQuestion, Question: "Go on?", AnswerType: agentwire.AnswerFreeText}
+	local := newFakeLocal([]Session{{LocalID: "work", RemoteID: "remote", Status: agentwire.StatusRunning, Requests: []agentwire.Request{request}}}, nil)
+	link := newTestLink(t, f, local, testEnrolment(KindServer, ""), Config{}, nil)
+	logs := make(chan string, 64)
+	link.opts.Logf = func(line string) { logs <- line }
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- link.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+
+	sent := f.waitFor(agentwire.TypeRequest, 1)[0]
+	f.mu.Lock()
+	ws := f.conn
+	f.mu.Unlock()
+	f.reply(ctx, ws, agentwire.TypeError, "", agentwire.Error{Code: agentwire.ErrorCodeInvalid, Message: "options is empty", RefID: sent.ID})
+
+	require.Eventually(t, func() bool {
+		return <-logs == "ERROR agent link: Nullify refused request "+sent.ID+" of session remote, request r-1: invalid: options is empty"
+	}, 5*time.Second, time.Millisecond)
+}
+
+// The streams of a person outlive a connection: no output is lost, nothing
+// closes and the source starts once.
+func TestStreamsOutliveTheConnection(t *testing.T) {
+	tests := []struct {
+		name   string
+		maxAge time.Duration
+		drop   func(*fakeNullify)
+	}{
+		{name: "the connection drops", maxAge: time.Hour, drop: (*fakeNullify).drop},
+		{name: "a planned reconnect", maxAge: 400 * time.Millisecond, drop: func(*fakeNullify) {}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFakeNullify(t)
+			f.helloOK = func(h agentwire.Hello) agentwire.HelloOK {
+				return agentwire.HelloOK{HostID: "host-1", Sessions: acceptAll(h), Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
+			}
+			local := newFakeLocal([]Session{{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning}}, nil)
+			link := newTestLink(t, f, local, testEnrolment(KindLaptop, "user-owner"), Config{SyncLevel: agentwire.SyncFull}, nil)
+			link.opts.MaxConnAge = tt.maxAge
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() { done <- link.Run(ctx) }()
+			defer func() { cancel(); <-done }()
+			f.waitFor(agentwire.TypeHello, 1)
+			<-f.connCh
+			f.push(agentwire.TypeStreamOpen, "row-1", ptyOpen(1))
+			f.nextStream()
+
+			want := "$ "
+			output := map[int64]string{1: "$ "}
+			tt.drop(f)
+			for i := range 20 {
+				line := strconv.Itoa(i) + "\n"
+				want += line
+				local.pty.mu.Lock()
+				local.pty.emit([]byte(line))
+				local.pty.mu.Unlock()
+				time.Sleep(50 * time.Millisecond)
+			}
+			for got := ""; got != want; {
+				sf := f.nextStream()
+				require.Equal(t, agentwire.StreamFrameData, sf.Type)
+				output[sf.Seq] = string(sf.Data)
+				var all strings.Builder
+				for seq := int64(1); output[seq] != ""; seq++ {
+					all.WriteString(output[seq])
+				}
+				got = all.String()
+			}
+			f.waitFor(agentwire.TypeHello, 1)
+			require.False(t, local.pty.isClosed())
+			require.Equal(t, 1, local.pty.opens)
 		})
 	}
 }

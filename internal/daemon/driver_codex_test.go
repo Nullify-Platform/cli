@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -54,7 +55,7 @@ func replayCodex(path string) int {
 		if !in.Scan() {
 			return 4
 		}
-		var want, got codexMessage
+		var want, got peerMessage
 		_ = json.Unmarshal(rec.Msg, &want)
 		_ = json.Unmarshal(in.Bytes(), &got)
 		if got.Method == codexThreadStart {
@@ -92,6 +93,15 @@ type recordedReport struct {
 	answer    string
 	answerErr []error
 	toolCalls []json.RawMessage
+	// turns holds each change of whether the agent waits for a message.
+	turns []bool
+}
+
+func (r *recordedReport) Turn(waits func() bool) {
+	now := waits()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.turns = slices.Compact(append(r.turns, now))
 }
 
 func (r *recordedReport) add(e string) {
@@ -190,11 +200,11 @@ func TestCodexDriverReplaysRecordedTurn(t *testing.T) {
 			fixture, err := filepath.Abs(tt.fixture)
 			require.ErrorIs(t, err, nil)
 			t.Setenv(codexReplayEnv, fixture)
-			drv := newCodexAppServer([]string{os.Args[0], "-test.run=^TestCodexReplayProcess$"}, t.TempDir(), "", os.Environ())
+			drv := newCodexAppServer([]string{os.Args[0], "daemon"}, []string{os.Args[0], "-test.run=^TestCodexReplayProcess$"}, t.TempDir(), "", os.Environ())
 			r := &recordedReport{answer: tt.answer}
 
 			require.ErrorIs(t, drv.Start(context.Background(), r), nil)
-			require.ErrorIs(t, drv.Send(context.Background(), tt.prompt), nil)
+			require.ErrorIs(t, drv.Send(context.Background(), tt.prompt, ""), nil)
 			require.Eventually(t, func() bool {
 				r.mu.Lock()
 				defer r.mu.Unlock()
@@ -213,6 +223,7 @@ func TestCodexDriverReplaysRecordedTurn(t *testing.T) {
 
 			require.NoError(t, drv.Stop(false))
 			require.NoError(t, <-exited)
+			require.Equal(t, []bool{false, true}, r.turns)
 			require.Zero(t, drv.PID())
 
 			r.mu.Lock()
@@ -223,6 +234,33 @@ func TestCodexDriverReplaysRecordedTurn(t *testing.T) {
 			var fileCall map[string]json.RawMessage
 			require.ErrorIs(t, json.Unmarshal(r.toolCalls[1], &fileCall), nil)
 			require.JSONEq(t, tt.wantChanges, string(fileCall["changes"]))
+		})
+	}
+}
+
+func TestCodexUsesTheModelRelayOnlyInASandbox(t *testing.T) {
+	request := CreateSessionRequest{WorkDir: "/work", Env: map[string]string{"OPENAI_BASE_URL": "http://127.0.0.1:4102/v1"}}
+	tests := []struct {
+		name  string
+		guest *guestSlot
+		want  any
+	}{
+		{name: "a sandbox", guest: &guestSlot{id: "s1"}, want: map[string]any{
+			"model_provider": "nullify_relay",
+			"model_providers": map[string]any{"nullify_relay": map[string]any{
+				"name": "Nullify", "base_url": "http://127.0.0.1:4102/v1", "env_key": "OPENAI_API_KEY", "wire_api": "responses",
+			}},
+		}},
+		{name: "the machine of a person"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+
+			driver, err := (&Server{guest: tt.guest}).newCodexDriver(request, "s1")
+
+			require.ErrorIs(t, err, nil)
+			require.Equal(t, tt.want, driver.(*codexDriver).threadParams()["config"])
 		})
 	}
 }

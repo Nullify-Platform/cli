@@ -30,6 +30,12 @@ const (
 	KindSandbox = "sandbox"
 )
 
+// Answers of the owner of a machine that Config keeps.
+const (
+	ConsentAccepted = "accepted"
+	ConsentRefused  = "refused"
+)
+
 // Enrolment is the host credential of one Nullify instance.
 type Enrolment struct {
 	// Instance is the instance key (instance.Key) of the host that enrolled.
@@ -65,6 +71,13 @@ type Config struct {
 	// MembersMayWatch lets shared members of a laptop session watch its live
 	// terminal or browser streams when Nullify authorizes them.
 	MembersMayWatch bool `json:"membersMayWatch,omitempty"`
+	// RequireApprovals makes each agent on this machine ask before it acts,
+	// whatever the start of the session says.
+	RequireApprovals bool `json:"requireApprovals,omitempty"`
+	// ClaudeConsent is the answer of the owner to the question of Claude Code
+	// about running with no approvals on this machine: ConsentAccepted or
+	// ConsentRefused, and empty while Claude Code did not ask.
+	ClaudeConsent string `json:"claudeConsent,omitempty"`
 	// SubscriptionPools lists named logins by enrolled instance and backend.
 	SubscriptionPools map[string]map[string][]string `json:"subscriptionPools,omitempty"`
 	// SubscriptionUsageCLI is an optional local CLI for subscription usage.
@@ -212,10 +225,20 @@ func (s Store) LoadConfig() (Config, error) {
 
 // SaveConfig stores cfg.
 func (s Store) SaveConfig(cfg Config) error {
+	return s.UpdateConfig(func(now *Config) { *now = cfg })
+}
+
+// UpdateConfig changes the stored config with change. No other change is lost.
+func (s Store) UpdateConfig(change func(*Config)) error {
 	if err := s.ensureDir(); err != nil {
 		return err
 	}
 	return statefile.WithLock(s.configPath(), func() error {
+		cfg, err := s.LoadConfig()
+		if err != nil {
+			return err
+		}
+		change(&cfg)
 		raw, err := json.MarshalIndent(cfg, "", "  ")
 		if err != nil {
 			return fmt.Errorf("encode agent config: %w", err)

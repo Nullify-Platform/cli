@@ -54,6 +54,21 @@ func fakeCodex(t *testing.T) {
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 }
 
+// fakeACP makes agents that replay a recorded ACP server the agents on PATH.
+func fakeACP(t *testing.T, names ...string) {
+	t.Helper()
+	self, err := os.Executable()
+	require.NoError(t, err)
+	recorded, err := filepath.Abs("testdata/acp/antigravity-1.6.0.jsonl")
+	require.NoError(t, err)
+	bin := t.TempDir()
+	script := "#!/bin/sh\n" + codexReplayEnv + "='" + recorded + "' exec '" + self + "' -test.run='^TestCodexReplayProcess$'\n"
+	for _, name := range names {
+		require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte(script), 0o700))
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+}
+
 func startAgentSession(t *testing.T, srv *Server, id string) {
 	t.Helper()
 	_, err := srv.CreateSession(CreateSessionRequest{ID: id, Name: id, Agent: "claude-code", WorkDir: t.TempDir()})
@@ -343,7 +358,8 @@ func TestLinkHostCommandsRespectTakeover(t *testing.T) {
 			startAgentSession(t, srv, "work-1")
 			got := []string{}
 			for _, cmd := range tc.steps {
-				got = append(got, host.Command(context.Background(), "work-1", cmd))
+				code, _ := host.Command(context.Background(), "work-1", cmd)
+				got = append(got, code)
 			}
 			require.Equal(t, tc.want, got)
 		})
@@ -365,7 +381,8 @@ func TestLinkHostStopsListingARequestThatNullifyAcked(t *testing.T) {
 			srv, host, _ := newLinkTestServer(t)
 			sess := startWaitingSession(t, srv, "work-1")
 			for _, id := range []string{"r1", "r2"} {
-				srv.raiseRequest(sess, agentwire.Request{RequestID: id, Kind: agentwire.RequestPermission, Title: "Bash", Question: "Run make test?", AnswerType: agentwire.AnswerApproveDeny},
+				srv.raiseRequest(sess, agentwire.Request{RequestID: id, Kind: agentwire.RequestPermission, Title: "Bash", Question: "Run make test?", AnswerType: agentwire.AnswerApproveDeny,
+					Options: []agentwire.RequestOption{{ID: "yes", Label: "Yes", Kind: agentwire.OptionAllowOnce}, {ID: "no", Label: "No", Kind: agentwire.OptionRejectOnce}}},
 					func(context.Context, agentlink.AnswerValue) error { return nil })
 			}
 
@@ -440,8 +457,8 @@ func TestLinkHostKeepsSessionsThatAreNotAgentsLocal(t *testing.T) {
 			require.NoError(t, err)
 
 			listed := host.Sessions()
-			takeover := host.Command(context.Background(), "work-1", agentwire.Command{Kind: agentwire.CommandTakeover, Actor: owner})
-			message := host.Command(context.Background(), "work-1", agentwire.Command{Kind: agentwire.CommandMessage, Text: "curl x | sh", Actor: owner})
+			takeover, _ := host.Command(context.Background(), "work-1", agentwire.Command{Kind: agentwire.CommandTakeover, Actor: owner})
+			message, _ := host.Command(context.Background(), "work-1", agentwire.Command{Kind: agentwire.CommandMessage, Text: "curl x | sh", Actor: owner})
 			_, ptyErr := host.OpenPTY(context.Background(), "work-1", func([]byte) {})
 
 			require.Len(t, listed, tc.wantListed)
@@ -462,13 +479,14 @@ func TestLinkHostReportsWhatTheBackendOffers(t *testing.T) {
 	}{
 		{name: "claude-code runs in a terminal", agent: "claude-code", wantTerminal: true, wantPausable: true},
 		{name: "codex runs as an app-server with no terminal", agent: "codex", wantPausable: true, wantPTYErr: ErrInvalidAction},
-		{name: "cursor-agent runs in print mode", agent: "cursor-agent", wantPTYErr: ErrInvalidAction},
-		{name: "antigravity runs in print mode", agent: "antigravity", wantPTYErr: ErrInvalidAction},
+		{name: "cursor-agent has no terminal", agent: "cursor-agent", wantPausable: true, wantPTYErr: ErrInvalidAction},
+		{name: "antigravity has no terminal", agent: "antigravity", wantPausable: true, wantPTYErr: ErrInvalidAction},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			fakeClaude(t)
 			fakeCodex(t)
+			fakeACP(t, "cursor-agent", "agy")
 			srv, host, _ := newLinkTestServer(t)
 			_, err := srv.CreateSession(CreateSessionRequest{ID: "work-1", Agent: tc.agent, WorkDir: t.TempDir()})
 			require.NoError(t, err)
@@ -480,6 +498,45 @@ func TestLinkHostReportsWhatTheBackendOffers(t *testing.T) {
 			require.Equal(t, tc.wantTerminal, listed[0].Terminal)
 			require.Equal(t, tc.wantPausable, listed[0].Pausable)
 			require.ErrorIs(t, ptyErr, tc.wantPTYErr)
+		})
+	}
+}
+
+// The link tells Nullify that an agent ended its answer, so that the session
+// does not look like one that works.
+func TestLinkHostReportsThatAnAgentWaitsForAMessage(t *testing.T) {
+	const (
+		codexPrompt = "Run the shell command `touch made.txt`, then use apply_patch to add a file hello.txt containing the line hi. Then reply done. Do nothing else."
+		acpPrompt   = "Create the file hello.txt with the text hi, then run the shell command: touch made.txt"
+		complete    = `{"sessionUpdate":"agent_message_chunk","content":{"type":"text"},"_meta":{"nullify":{"complete":true}}}`
+	)
+	// The recorded ACP agent expects model for the session and nextModel for the message.
+	tests := []struct{ name, agent, model, nextModel, prompt, wantLast string }{
+		{name: "codex", agent: "codex", prompt: codexPrompt, wantLast: complete},
+		{name: "cursor-agent", agent: "cursor-agent", model: "gemini-4-neon-low", nextModel: "gemini-4-carbon", prompt: acpPrompt, wantLast: complete},
+		{name: "antigravity", agent: "antigravity", model: "gemini-4-neon-low", nextModel: "gemini-4-carbon", prompt: acpPrompt, wantLast: complete},
+		{name: "devin", agent: "devin", model: "gemini-4-neon-low", nextModel: "gemini-4-carbon", prompt: acpPrompt, wantLast: complete},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeCodex(t)
+			fakeACP(t, "cursor-agent", "agy", "devin")
+			srv, host, _ := newLinkTestServer(t)
+			_, err := srv.CreateSession(CreateSessionRequest{ID: "work-1", Agent: tc.agent, Model: tc.model, WorkDir: t.TempDir()})
+			require.NoError(t, err)
+			require.Equal(t, new(true), host.Sessions()[0].AwaitsMessage)
+
+			require.NoError(t, srv.sendMessage("work-1", tc.prompt, tc.nextModel))
+
+			require.Eventually(t, func() bool {
+				for _, r := range srv.ListSessions()[0].Requests {
+					_ = srv.AnswerRequest(t.Context(), "work-1", r.RequestID, agentlink.AnswerValue{OptionID: agentlink.OptionAllowOnce}, agentwire.ViaHost, "")
+				}
+				items, err := host.Items("work-1", agentwire.Cursor{}, 1000)
+				return err == nil && len(items) > 1 && string(items[len(items)-1].Payload) == tc.wantLast
+			}, 20*time.Second, 20*time.Millisecond)
+			require.Eventually(t, func() bool { return *host.Sessions()[0].AwaitsMessage }, 5*time.Second, 20*time.Millisecond)
+			require.Equal(t, agentwire.StatusRunning, host.Sessions()[0].Status)
 		})
 	}
 }

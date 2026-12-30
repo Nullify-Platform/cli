@@ -523,6 +523,13 @@ func (c *Client) AgentStatus(ctx context.Context) (AgentStatusResponse, error) {
 	return resp, err
 }
 
+// Restart asks the daemon to start itself again.
+func (c *Client) Restart(ctx context.Context, req RestartRequest) (RestartResponse, error) {
+	var resp RestartResponse
+	err := c.callUnary(ctx, MethodDaemonRestart, "", req, &resp)
+	return resp, err
+}
+
 // GetSession retrieves metadata for one session.
 func (c *Client) GetSession(ctx context.Context, sessionID string) (SessionInfo, error) {
 	var info SessionInfo

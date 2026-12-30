@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/nullify-platform/cli/internal/guestcli"
 )
 
 type externalExitError struct{}
@@ -27,6 +29,7 @@ func TestExitCodeForError(t *testing.T) {
 		{"findings error", withExitCode(ExitFindings, errors.New("nope")), ExitFindings},
 		{"explicit code 1", withExitCode(1, errors.New("x")), 1},
 		{"wrapped coded error", fmt.Errorf("ctx: %w", authError("nope")), ExitAuthError},
+		{"sandbox guest error", &terminalError{err: fmt.Errorf("ctx: %w", guestcli.ErrApprovalRequired)}, guestcli.ExitApprovalRequired},
 		{"external coded error", externalExitError{}, 30},
 	}
 

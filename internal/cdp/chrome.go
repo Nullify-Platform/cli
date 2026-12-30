@@ -32,6 +32,11 @@ func chromePath(configured, platform string, lookup func(string) (string, error)
 	return ""
 }
 
+// DisposableProfile is the flag of a browser with a disposable profile. It
+// keeps no login, so it needs no key from the keyring of the desktop. Without
+// the flag, a locked keyring stops every page for 25 seconds.
+const DisposableProfile = "--password-store=basic"
+
 // TempProfile creates a private disposable profile. Snap Chromium has a separate
 // temporary filesystem, so both processes need a shared path for DevToolsActivePort.
 func TempProfile(browser, pattern string) (string, error) {

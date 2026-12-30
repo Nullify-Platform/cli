@@ -25,6 +25,9 @@ type processHost struct{}
 
 func newProcessHost([]string) *processHost { return &processHost{} }
 
+// Wait returns at once: this system has no process host.
+func (h *processHost) Wait() {}
+
 // Wrap returns the command unchanged.
 func (h *processHost) Wrap(path string, args []string) (string, []string, error) {
 	return path, args, nil

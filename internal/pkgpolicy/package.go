@@ -141,7 +141,7 @@ func exactVersion(e Ecosystem, spec string) (string, bool) {
 	switch e {
 	case EcosystemNPM:
 		v := strings.TrimPrefix(strings.TrimPrefix(spec, "="), "v")
-		if _, ok := parseVersion(v); ok && strings.Count(v, ".") == 2 && !strings.ContainsAny(v, " <>|^~*xX") {
+		if semver.IsValid("v"+v) && semver.Canonical("v"+v)+semver.Build("v"+v) == "v"+v {
 			return v, true
 		}
 	case EcosystemPyPI, EcosystemPyTorch:

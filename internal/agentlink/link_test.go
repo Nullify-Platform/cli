@@ -391,7 +391,8 @@ func TestLinkSendsARequestAgainOnReconnectUntilNullifyAcksIt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeNullify(t)
 			f.requestAck = tc.requestAck
-			req := agentwire.Request{RequestID: "perm-9", Kind: agentwire.RequestPermission, Title: "Run tests", Question: "May I run make test?", AnswerType: agentwire.AnswerApproveDeny}
+			req := agentwire.Request{RequestID: "perm-9", Kind: agentwire.RequestPermission, Title: "Run tests", Question: "May I run make test?", AnswerType: agentwire.AnswerApproveDeny,
+				Options: []agentwire.RequestOption{PermissionOption(OptionAllowOnce, "Allow"), PermissionOption(OptionRejectOnce, "Deny")}}
 			local := newFakeLocal([]Session{{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning, Requests: []agentwire.Request{req}}}, nil)
 			startLink(t, f, local, testEnrolment(KindServer, ""), Config{})
 
@@ -529,18 +530,18 @@ func TestLinkRemembersCommandsForTheirLifetime(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			now := start
 			l := New(Options{Creds: Guest{SessionID: "s-1"}, Now: func() time.Time { return now }})
-			_, _, fresh := l.reserve("ctl-1")
+			_, _, fresh := l.claim("ctl-1")
 			require.True(t, fresh)
 			for _, id := range tc.done {
 				l.remember(agentwire.CommandAck{ControlID: id, OK: true})
 			}
 			for i := range tc.others {
-				l.reserve("other-" + strconv.Itoa(i))
+				l.claim("other-" + strconv.Itoa(i))
 				l.remember(agentwire.CommandAck{ControlID: "other-" + strconv.Itoa(i), OK: true})
 			}
 
 			now = start.Add(tc.after)
-			_, running, fresh := l.reserve("ctl-1")
+			_, running, fresh := l.claim("ctl-1")
 
 			require.Equal(t, tc.wantFresh, fresh)
 			require.Equal(t, tc.wantRuns, running)
@@ -571,19 +572,19 @@ func TestLinkReportsWhatEachSessionOffers(t *testing.T) {
 		sync    string
 		want    []string
 	}{
-		{name: "a sandbox that shares its workspace", kind: KindSandbox, session: shared, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "shell", "fs"}},
+		{name: "a sandbox that shares its workspace", kind: KindSandbox, session: shared, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "shell", "fs", "tabs"}},
 		{name: "a sandbox that sends metadata only", kind: KindSandbox, session: shared, sync: agentwire.SyncMetadata, want: []string{"pause", "takeover"}},
-		{name: "a server offers an owner shell without files", session: machine, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "shell"}},
+		{name: "a server offers an owner shell without files", session: machine, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "shell", "tabs"}},
 		{name: "a server never shares its workspace", session: shared, sync: agentwire.SyncFull, want: []string{"pause", "takeover"}},
-		{name: "a terminal session on a host with a browser", session: running, browser: &fakeSource{}, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "pty", "cdp", "port"}},
-		{name: "a session with no terminal", session: noTerminal, browser: &fakeSource{}, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "cdp", "port"}},
-		{name: "a host with no Chromium for port previews", session: running, browser: &fakeSource{noBrowser: true}, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "pty", "cdp"}},
-		{name: "a managed browser does not require process port discovery", session: noProcesses, browser: &fakeSource{}, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "pty", "cdp"}},
+		{name: "a terminal session on a host with a browser", session: running, browser: &fakeSource{}, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "pty", "cdp", "browser", "port", "tabs"}},
+		{name: "a session with no terminal", session: noTerminal, browser: &fakeSource{}, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "cdp", "browser", "port", "tabs"}},
+		{name: "a host with no Chromium for port previews", session: running, browser: &fakeSource{noBrowser: true}, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "pty", "cdp", "browser", "tabs"}},
+		{name: "a managed browser does not require process port discovery", session: noProcesses, browser: &fakeSource{}, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "pty", "cdp", "browser", "tabs"}},
 		{name: "a missing session browser does not disable port previews", session: noBrowser, browser: &fakeSource{}, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "pty", "port"}},
 		{name: "a missing session browser and no launcher", session: noBrowser, browser: &fakeSource{noBrowser: true}, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "pty"}},
 		{name: "a host with no browser streams", session: running, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "pty"}},
 		{name: "metadata sync refuses every stream", session: running, browser: &fakeSource{}, sync: agentwire.SyncMetadata, want: []string{"pause", "takeover"}},
-		{name: "a session that this platform cannot pause", session: noPause, browser: &fakeSource{}, sync: agentwire.SyncFull, want: []string{"takeover", "pty", "cdp", "port"}},
+		{name: "a session that this platform cannot pause", session: noPause, browser: &fakeSource{}, sync: agentwire.SyncFull, want: []string{"takeover", "pty", "cdp", "browser", "port", "tabs"}},
 		{name: "a session that ended", session: ended, browser: &fakeSource{}, sync: agentwire.SyncFull, want: []string{}},
 	}
 	for _, tc := range tests {
@@ -599,17 +600,19 @@ func TestLinkReportsWhatEachSessionOffers(t *testing.T) {
 			var got agentwire.Heartbeat
 			require.NoError(t, json.Unmarshal(sent[0].Body, &got))
 			require.Len(t, got.Sessions, 2)
-			require.Equal(t, agentwire.HeartbeatSession{SessionID: "remote-1", Status: tc.session.Status, Capabilities: tc.want}, got.Sessions[0])
+			require.Equal(t, agentwire.HeartbeatSession{SessionID: "remote-1", Status: tc.session.Status, Capabilities: tc.want, SkipPermissions: &tc.session.SkipPermissions}, got.Sessions[0])
 		})
 	}
 }
 
-func TestLinkReportsCapabilitiesOnlyWhenTheyChange(t *testing.T) {
+func TestLinkReportsASessionAtOnceWhenItChanges(t *testing.T) {
 	running := Session{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning, Terminal: true}
 	noTerminal, waiting, other := running, running, running
 	other.LocalID, other.RemoteID = "work-2", "remote-2"
 	noTerminal.Terminal = false
 	waiting.Status = agentwire.StatusPaused
+	works, answered := running, running
+	works.AwaitsMessage, answered.AwaitsMessage = new(false), new(true)
 	tests := []struct {
 		name  string
 		first []Session
@@ -619,6 +622,8 @@ func TestLinkReportsCapabilitiesOnlyWhenTheyChange(t *testing.T) {
 		{name: "a new session", first: []Session{other}, next: []Session{running, other}, want: 1},
 		{name: "a session that lost its terminal", first: []Session{running}, next: []Session{noTerminal}, want: 1},
 		{name: "a session that only changed status", first: []Session{running}, next: []Session{waiting}, want: 0},
+		{name: "an agent that ended its answer", first: []Session{works}, next: []Session{answered}, want: 1},
+		{name: "an agent that got a message", first: []Session{answered}, next: []Session{works}, want: 1},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -666,7 +671,7 @@ func TestLinkAcksWhatItCannotDecode(t *testing.T) {
 		{
 			name: "a stream of a kind this CLI does not know", typ: agentwire.TypeStreamOpen,
 			row:     map[string]any{"sessionId": "remote-1", "streamId": "s1", "epoch": 1, "controlId": "s1:1", "kind": "vnc", "actor": actor},
-			wantAck: []agentwire.CommandAck{{ControlID: "s1:1", SessionID: "remote-1", Error: agentwire.ErrorCodeUnsupported, Reason: `update the nullify CLI on this host: kind "vnc" is not one of [pty port cdp shell fs]`}},
+			wantAck: []agentwire.CommandAck{{ControlID: "s1:1", SessionID: "remote-1", Error: agentwire.ErrorCodeUnsupported, Reason: `update the nullify CLI on this host: kind "vnc" is not one of [pty port cdp shell fs browser tabs]`}},
 		},
 		{
 			name: "a message type this CLI does not know", typ: "session.fork",
