@@ -411,7 +411,10 @@ configuration, a live enforcement canary and public registry reachability.
 Use `nullify-pkg status` to investigate a refusal.
 
 The deny setting covers unavailable or missing policies, unsupported ecosystems,
-unreadable inputs and checks above 50 packages or 4 MiB of install inputs.
+unreadable inputs and install inputs over 4 MiB. The package manager launcher
+checks larger installs in batches of up to 50 packages. All batches share
+the same 20-second deadline. Missing decisions stop the launcher even when
+earlier batches passed. Interactive and hook checks retain the 50-package limit.
 Preflight checks read inputs under the working directory, including npm
 lockfiles, pip requirements, basic Pixi manifests, Go module requirements,
 Cargo dependencies and literal Gemfile entries. Use exact versions for Go,
