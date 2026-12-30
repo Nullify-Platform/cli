@@ -107,13 +107,14 @@ func TestABlockedJobDoesNotStartLater(t *testing.T) {
 		wantText string
 	}{
 		{name: "backup", wantText: "so it does not start later", run: func(ctx context.Context, k *kube) error {
-			return runBackupCronJob(ctx, k, &chartValues{}, 10*time.Minute)
+			_, err := runBackupCronJob(ctx, k, &chartValues{}, 10*time.Minute)
+			return err
 		}},
 		{name: "migration", wantText: "so it does not start later", run: func(ctx context.Context, k *kube) error {
 			return runMigrationJob(ctx, k, &chartJob{name: "nullify-migrate", manifest: []byte("{}")}, io.Discard)
 		}},
 		{name: "restore", wantText: "so it does not start later", run: func(ctx context.Context, k *kube) error {
-			return restoreStamp(ctx, k, &chartJob{name: "nullify-restore-1", manifest: []byte(`{"kind":"Job","metadata":{"name":"nullify-restore-1"},"spec":{"template":{"spec":{"containers":[{"name":"restore"}]}}}}`)}, "5m")
+			return runRestoreJob(ctx, k, &chartJob{name: "nullify-restore-1", manifest: []byte(`{"kind":"Job","metadata":{"name":"nullify-restore-1"},"spec":{"template":{"spec":{"containers":[{"name":"restore"}]}}}}`)}, "5m", io.Discard, func() error { return nil })
 		}},
 		{name: "object store users", wantText: "so it does not start later", run: func(ctx context.Context, k *kube) error {
 			return rerunBucketJob(ctx, k, objectStoreValues("nullify-minio-users"))

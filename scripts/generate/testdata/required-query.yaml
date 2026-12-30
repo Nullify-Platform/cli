@@ -1,0 +1,41 @@
+openapi: 3.0.3
+info:
+  title: Required query fixture
+  version: "1"
+paths:
+  /context/required-query-fixture:
+    get:
+      summary: List fixture records
+      parameters:
+        - name: projectId
+          in: query
+          required: true
+          description: Project ID
+          schema:
+            type: string
+        - name: includeArchived
+          in: query
+          required: true
+          description: Include archived records
+          schema:
+            type: boolean
+        - name: limit
+          in: query
+          required: true
+          description: Result limit
+          schema:
+            type: integer
+        - name: label
+          in: query
+          description: Filter by label
+          schema:
+            type: string
+        - name: installationId
+          in: query
+          required: true
+          description: Installation scope
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Fixture records

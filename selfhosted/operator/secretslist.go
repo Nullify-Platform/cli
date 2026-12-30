@@ -76,6 +76,16 @@ func listSecrets(ctx context.Context, k *kube) ([]SecretUse, error) {
 	}
 	users := map[string]map[string]*secretUsers{k.namespace: {}}
 	var wrappingSecrets []string
+	if len(revisions) == 0 {
+		values, _, err := installedValues(ctx, k)
+		if err != nil {
+			return nil, err
+		}
+		wrappingSecrets = append(wrappingSecrets, values.Advanced.Keys.ExistingSecret)
+		if err := addLiveSecretUsers(ctx, k.withJobs(values), users); err != nil {
+			return nil, err
+		}
+	}
 	for _, revision := range revisions {
 		values, _, err := revisionValues(ctx, k, "--revision", strconv.Itoa(revision))
 		if err != nil {
@@ -126,13 +136,17 @@ func (s SecretUse) encryptionKeys(wrappingSecrets []string) []string {
 }
 
 // runningRevisions returns the newest revision of the release and, when that one
-// is not deployed, also the last one that was: its Pods can still run.
+// is not deployed, also the last one that was: its Pods can still run. It returns
+// none for a release that helm does not know.
 func runningRevisions(ctx context.Context, k *kube) ([]int, error) {
-	installed, err := k.releaseInstalled(ctx)
+	record, err := k.installRecord(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if !installed {
+	switch record {
+	case recordFacts:
+		return nil, nil
+	case recordNone:
 		return nil, fmt.Errorf("%w: %s in namespace %s", ErrReleaseMissing, k.release, k.namespace)
 	}
 	out, err := k.helm(ctx, "history", k.release, "--output", "json")
@@ -202,6 +216,23 @@ func namespaceSecrets(ctx context.Context, k *kube, users map[string]*secretUser
 type secretUsers struct {
 	objects  []string
 	required bool
+}
+
+// addLiveSecretUsers adds to users the workloads of the cluster that name a
+// Secret, for a release whose manifest helm does not have.
+func addLiveSecretUsers(ctx context.Context, k *kube, users map[string]map[string]*secretUsers) error {
+	var live struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	if err := k.getRelease(ctx, &live, "deployment,statefulset,daemonset,cronjob"); err != nil {
+		return fmt.Errorf("read the workloads of release %s: %w", k.release, err)
+	}
+	for _, object := range live.Items {
+		if err := addSecretUsers(users, object, k.namespace); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // addSecretUsers adds to users, by namespace and Secret, the objects of a

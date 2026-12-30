@@ -16,9 +16,16 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Edit|MultiEdit|Write",
+        "matcher": "Edit|MultiEdit|Write|NotebookEdit",
         "hooks": [
           { "type": "command", "command": "C:\\Program Files\\Nullify\\bin\\nullify.exe", "args": ["secrets", "scan-file", "--hook", "claude-code"], "timeout": 30 }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "C:\\Program Files\\Nullify\\bin\\nullify.exe", "args": ["hooks", "stop", "--hook", "claude-code"], "timeout": 30 }
         ]
       }
     ]

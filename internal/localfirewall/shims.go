@@ -19,6 +19,20 @@ func BinDir(home string) string {
 	return filepath.Join(home, ".nullify", "firewall", "bin")
 }
 
+// InvokedBinDir returns the launcher directory that argv0 runs from, which is not the one of home when a process has
+// another HOME. It returns the directory of home when argv0 does not run from a launcher directory.
+func InvokedBinDir(home, argv0 string) string {
+	path, err := exec.LookPath(argv0)
+	if err != nil {
+		return BinDir(home)
+	}
+	dir := filepath.Dir(path)
+	if owner := filepath.Dir(filepath.Dir(filepath.Dir(dir))); BinDir(owner) == dir {
+		return dir
+	}
+	return BinDir(home)
+}
+
 // shimmedManagerEcosystems is the single source of truth for package manager executables
 // intercepted by the local firewall shims and their mapped package ecosystems.
 var shimmedManagerEcosystems = map[string]string{

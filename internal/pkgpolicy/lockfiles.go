@@ -230,7 +230,11 @@ func parsePackageLockJSON(data []byte) ([]Package, error) {
 			dep := deps[name]
 			ver := strings.TrimSpace(dep.Version)
 			if ver != "" && !strings.HasPrefix(ver, "file:") {
-				pkg := Package{Ecosystem: EcosystemNPM, Name: name, Version: ver, Spec: ver}
+				target, pin := name, ver
+				if alias, ok := strings.CutPrefix(ver, "npm:"); ok {
+					target, pin = splitAt(alias)
+				}
+				pkg := Package{Ecosystem: EcosystemNPM, Name: target, Version: pin, Spec: pin}
 				if isGitOrURLSpec(dep.Resolved) || strings.HasPrefix(ver, "git+") || strings.HasPrefix(ver, "github:") {
 					pkg.Problem = problemNotRegistry
 				}
@@ -308,6 +312,9 @@ func parsePNPMLockKey(key, fallbackName, fallbackVersion string) (name, version 
 	if idx := strings.IndexByte(s, '('); idx >= 0 {
 		s = s[:idx]
 	}
+	if _, target, ok := strings.Cut(s, "@npm:"); ok {
+		s = target
+	}
 	if idx := strings.IndexByte(s, '_'); idx >= 0 {
 		slashOrAt := strings.LastIndexAny(s[:idx], "/@")
 		if slashOrAt >= 0 && strings.Contains(s[idx+1:], "@") {
@@ -372,6 +379,9 @@ func parseYarnBerryLock(data []byte) ([]Package, error) {
 		if idx := strings.Index(entry.Resolution, "@npm:"); idx > 0 {
 			name := entry.Resolution[:idx]
 			ver := entry.Resolution[idx+len("@npm:"):]
+			if target, pin := splitAt(ver); pin != "" {
+				name, ver = target, pin
+			}
 			if ver == "" {
 				ver = entry.Version
 			}
@@ -408,6 +418,9 @@ func parseYarnClassicLock(text string) []Package {
 			return
 		}
 		name := first[:at]
+		if _, target, ok := strings.Cut(first, "@npm:"); ok {
+			name, _ = splitAt(target)
+		}
 		pkg := Package{Ecosystem: EcosystemNPM, Name: name, Version: version, Spec: version}
 		if isGitOrURLSpec(resolved) {
 			pkg.Problem = problemNotRegistry

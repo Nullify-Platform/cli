@@ -21,10 +21,6 @@ import (
 // Keys of the Secrets that the usage export reads.
 const (
 	licenseSecretKey = "license.json"
-	// revocationsSecretKey is the key of the signed revocation list in the
-	// licence Secret. The release reads it next to license.json.
-	revocationsSecretKey = "revocations.json"
-	revocationsFormat    = "nullify-revocations/v1"
 	// pendingSecretKey is the key of the licence Secret with a newer licence that the licence sync did not
 	// install, because it changes settings of the release.
 	pendingSecretKey    = "pending-license.json"
@@ -42,8 +38,35 @@ type usageExportOptions struct {
 
 func licenseCommand(s *settings) *cobra.Command {
 	cmd := &cobra.Command{Use: "license", Short: "Work with the licence of an installed release"}
-	cmd.AddCommand(licenseInstallCommand(s), licenseShowCommand(s), licensePublicKeyCommand(s), pullSecretCommand(s))
+	cmd.AddCommand(licenseInstallCommand(s), licenseShowCommand(s), licensePublicKeyCommand(s), licenseValuesCommand(s), pullSecretCommand(s))
 	return cmd
+}
+
+func licenseValuesCommand(s *settings) *cobra.Command {
+	return &cobra.Command{
+		Use:   "values [<" + LicenseFileName + ">]",
+		Short: "Print the chart values that the licence decides, for the Git repository of a GitOps install",
+		Long: "values prints the settings of the licence (billing mode, AI mode, region and the like) and the name of the licence\n" +
+			"Secret as a values file. It reads the licence file, which needs no cluster, or without a file the licence of the\n" +
+			"installed release. A release that the CLI installs or upgrades gets these values by itself. For a release that\n" +
+			"Argo CD or Flux syncs, commit them. It changes nothing.",
+		Example: "  nullify selfhosted license values " + LicenseFileName + " > license-values.yaml",
+		Args:    cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			path := s.g.license
+			if len(args) == 1 {
+				path = args[0]
+			}
+			raw, err := s.valuesOfLicense(cmd.Context(), func() (*kube, error) { return s.kube(cmd) }, path)
+			if err != nil {
+				return err
+			}
+			return emit(cmd, map[string]string{"values": string(raw)}, func(w io.Writer) error {
+				_, err := w.Write(raw)
+				return err
+			})
+		},
+	}
 }
 
 func licensePublicKeyCommand(s *settings) *cobra.Command {
@@ -83,13 +106,13 @@ type licenseInstallOptions struct {
 	generatedSecret string
 	signingSecret   string
 	signingKeyName  string
-	revocations     string
 	// pending installs the licence that the licence sync put in the licence Secret under pendingSecretKey.
 	pending bool
 }
 
 func licenseInstallCommand(s *settings) *cobra.Command {
 	o := licenseInstallOptions{}
+	ai := &aiChange{}
 	var apply bool
 	cmd := &cobra.Command{
 		Use:   "install <" + LicenseFileName + ">",
@@ -97,7 +120,7 @@ func licenseInstallCommand(s *settings) *cobra.Command {
 		Long: "install reads the licence bundle (" + LicenseFileName + ") or a signed licence file (as a positional argument\n" +
 			"or with --license), and a Job of the release checks the licence signature, the install id and, when the\n" +
 			"licence names an install public key, its match to the usage signing key. It also checks that the install will\n" +
-			"accept the licence: the revocation list, the dates and the newest licence that the install accepted. The\n" +
+			"accept the licence: the dates and the newest licence that the install accepted. The\n" +
 			"command then writes the licence bundle to the licence Secret of the release under " + licenseSecretKey + ".\n" +
 			"The Secret names come from the values of the installed release.\n" +
 			"A renewal bundle without a credential keeps the credential of the installed bundle.\n" +
@@ -105,13 +128,17 @@ func licenseInstallCommand(s *settings) *cobra.Command {
 			"install, because it changes settings of the release. It takes no licence file.\n" +
 			"When the new licence decides other settings (billing mode, AI mode, region), it upgrades the\n" +
 			"release on its installed chart with them, which restarts the Pods that read them.\n" +
+			"A licence that moves the models to the Nullify AI gateway also removes your providers from the release, in the\n" +
+			"same upgrade. A licence that moves them to your own providers needs --ai-providers and the flags of these\n" +
+			"providers, as config set takes them. The chart must accept the new values before the command writes the licence.\n" +
 			"To request an install licence or a renewal, send Nullify the token that nullify selfhosted license request\n" +
 			"prints. It holds the install id and the install public key. A download licence, which names no install, only\n" +
 			"gets the release and the registry credentials: no install accepts it.\n" +
 			"Without --apply it checks the licence against the Secrets of the cluster, prints the unverified licence and the\n" +
 			"Secret it would write, and changes nothing.",
 		Example: "  nullify selfhosted license install " + LicenseFileName + " --apply\n" +
-			"  nullify selfhosted license install --license " + LicenseFileName + " --apply",
+			"  nullify selfhosted license install --license " + LicenseFileName + " --apply\n" +
+			"  nullify selfhosted license install --pending --ai-providers anthropic --anthropic-api-key env:ANTHROPIC_API_KEY --apply",
 		Args:         cobra.MaximumNArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -145,7 +172,7 @@ func licenseInstallCommand(s *settings) *cobra.Command {
 			if o.pending {
 				bundle, err = pendingLicense(cmd.Context(), k, o.secret)
 				if apply && refs.Installed && errors.Is(err, errNoPendingLicense) {
-					return s.finishPendingLicense(cmd, k, err)
+					return s.finishPendingLicense(cmd, k, o, ai, err)
 				}
 			} else {
 				bundle, err = readLicenseBundle(licensePath)
@@ -157,28 +184,12 @@ func licenseInstallCommand(s *settings) *cobra.Command {
 				if err := checkLicenseInstall(cmd.Context(), k, o, bundle, time.Now()); err != nil {
 					return err
 				}
+				if err := s.previewAISource(cmd, k, o, refs, bundle, ai); err != nil {
+					return err
+				}
 				return previewLicenseInstall(cmd, k, o, bundle)
 			}
-			if o.pending && refs.Installed {
-				if err := checkReleaseFree(cmd.Context(), k, time.Now()); err != nil {
-					return fmt.Errorf("%w. Nothing changed", err)
-				}
-			}
-			if err := installLicense(cmd.Context(), k, o, bundle); err != nil {
-				return err
-			}
-			if !refs.Installed {
-				return nil
-			}
-			if err := checkReleaseFree(cmd.Context(), k, time.Now()); err != nil {
-				return fmt.Errorf("the licence is stored in Secret %s, but its settings are not applied to the release: %w. "+
-					"After that, run the same license install command again", o.secret, err)
-			}
-			if err := s.applyLicenseSettings(cmd, k); err != nil {
-				return fmt.Errorf("the licence is stored in Secret %s and stays there; only its settings are not applied to the release: %w. "+
-					"To try again, run the same license install command again", o.secret, err)
-			}
-			return nil
+			return s.installLicenseBundle(cmd, k, o, refs, bundle, ai)
 		},
 	}
 	f := cmd.Flags()
@@ -188,8 +199,138 @@ func licenseInstallCommand(s *settings) *cobra.Command {
 	f.StringVar(&o.signingSecret, "signing-secret", "", "Secret with the install usage signing key (default: billing.cloud.installKeySecret of the release, else --generated-secret)")
 	f.StringVar(&o.signingKeyName, "signing-key", "", "key in the signing Secret (default "+usageSigningKeyName+")")
 	f.BoolVar(&o.pending, "pending", false, "install the newer licence that the licence sync received and did not install")
-	f.StringVar(&o.revocations, "revocations", "", "signed revocation list ("+revocationsSecretKey+") from Nullify to write next to the licence (default: keep the installed list)")
+	ai.flags(cmd)
 	return cmd
+}
+
+// installLicenseBundle verifies the licence of bundle, writes it to the licence
+// Secret, and gives the installed release the settings that it decides. o and
+// refs name the Secrets (withDefaults). ai is the change of the AI providers that a
+// licence with another AI source needs.
+func (s *settings) installLicenseBundle(cmd *cobra.Command, k *kube, o licenseInstallOptions, refs releaseSecrets, bundle LicenseBundle, ai *aiChange) error {
+	if o.pending && refs.Installed {
+		if err := checkReleaseFree(cmd.Context(), k, time.Now()); err != nil {
+			return fmt.Errorf("%w. Nothing changed", err)
+		}
+	}
+	inGit := false
+	if refs.Installed {
+		var err error
+		if inGit, err = refuseLicenseBeforeGit(cmd.Context(), k, bundle); err != nil {
+			return err
+		}
+	}
+	var source *aiSourceChange
+	if refs.Installed && !inGit {
+		claims, err := bundle.claims()
+		if err != nil {
+			return err
+		}
+		if source, err = s.planAISource(cmd, k, o, claims, ai); err != nil {
+			return err
+		}
+	}
+	if err := installLicense(cmd.Context(), k, o, bundle); err != nil {
+		return err
+	}
+	if !refs.Installed {
+		return nil
+	}
+	s.warnUnknownRepositories(cmd.Context(), k, bundle)
+	if inGit {
+		return nil
+	}
+
+	if err := checkReleaseFree(cmd.Context(), k, time.Now()); err != nil {
+		return fmt.Errorf("the licence is stored in Secret %s, but its settings are not applied to the release: %w. "+
+			"After that, run the same command again", o.secret, err)
+	}
+	if source != nil {
+		if err := s.applyAISource(cmd, *source); err != nil {
+			return fmt.Errorf("the licence is stored in Secret %s and stays there; the AI providers of the release are not changed: %w. "+
+				"To try again, run the same command again", o.secret, err)
+		}
+		return nil
+	}
+	if err := s.applyLicenseSettings(cmd, k); err != nil {
+		return fmt.Errorf("the licence is stored in Secret %s and stays there; only its settings are not applied to the release: %w. "+
+			"To try again, run the same command again", o.secret, err)
+	}
+	return nil
+}
+
+// aiSourceChange is the change of the AI values for a licence with another AI source.
+type aiSourceChange struct {
+	ai      aiChange
+	keys    []string
+	license newLicense
+}
+
+func (c aiSourceChange) options() configChangeOptions {
+	return configChangeOptions{ai: c.ai, license: &c.license, brief: true, testTimeout: "10m"}
+}
+
+// planAISource returns the change of the AI values that a licence needs, or nil. The installed chart must accept the values with the settings of the licence.
+func (s *settings) planAISource(cmd *cobra.Command, k *kube, o licenseInstallOptions, claims LicenseClaims, ai *aiChange) (*aiSourceChange, error) {
+	_, computed, err := installedValues(cmd.Context(), k)
+	if err != nil {
+		return nil, err
+	}
+	again := "nullify selfhosted license install <" + LicenseFileName + ">"
+	if o.pending {
+		again = "nullify selfhosted license install --pending"
+	}
+	if changes, err := ai.forLicense(claims, computed, again); err != nil || !changes {
+		return nil, err
+	}
+
+	if err := ai.readCatalog(cmd, s, k); err != nil {
+		return nil, err
+	}
+	keys, err := ai.resolve()
+	if err != nil {
+		return nil, err
+	}
+	change := aiSourceChange{ai: *ai, keys: keys, license: newLicense{claims: claims, secret: o.secret}}
+	check := change.options()
+	check.checkOnly = true
+	if err := s.changeConfig(cmd, check, keys, change.ai.change, false); err != nil {
+		return nil, fmt.Errorf("the release cannot take the AI source of licence %s: %w", claims.ID, err)
+	}
+	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "nullify selfhosted: licence %s changes the AI source of the release: AI is %s, with %s\n", claims.ID, onOff(change.ai.answers.aiProviders != "off"), change.ai.sourceText())
+	return &change, nil
+}
+
+func onOff(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
+}
+
+// applyAISource upgrades the release one time with the settings of its new licence
+// and the AI values for them.
+func (s *settings) applyAISource(cmd *cobra.Command, change aiSourceChange) error {
+	o := change.options()
+	o.apply = true
+	return s.changeConfig(cmd, o, change.keys, change.ai.change, false)
+}
+
+// previewAISource checks the change of the AI values for the preview of a licence.
+// The values of a GitOps release are in its Git repository.
+func (s *settings) previewAISource(cmd *cobra.Command, k *kube, o licenseInstallOptions, refs releaseSecrets, bundle LicenseBundle, ai *aiChange) error {
+	if !refs.Installed {
+		return nil
+	}
+	if owner, err := detectReleaseOwner(cmd.Context(), k); err != nil || owner.IsGitOps() {
+		return err
+	}
+	claims, err := bundle.claims()
+	if err != nil {
+		return err
+	}
+	_, err = s.planAISource(cmd, k, o, claims, ai)
+	return err
 }
 
 // withDefaults fills the Secret names that the flags leave empty from the release.
@@ -225,16 +366,33 @@ func pendingLicense(ctx context.Context, k *kube, secret string) (LicenseBundle,
 // finishPendingLicense applies the settings of a pending licence that an
 // earlier run installed. It returns none, the error of a Secret without a
 // pending licence, when the release has them.
-func (s *settings) finishPendingLicense(cmd *cobra.Command, k *kube, none error) error {
-	drift, err := s.releaseLicenseDrift(cmd.Context(), k)
+func (s *settings) finishPendingLicense(cmd *cobra.Command, k *kube, o licenseInstallOptions, ai *aiChange, none error) error {
+	drift, _, err := s.releaseLicenseDrift(cmd.Context(), k)
 	if err != nil {
 		return err
 	}
 	if len(drift) == 0 {
 		return none
 	}
+	if err := refuseGitOpsChange(cmd.Context(), k); err != nil {
+		return fmt.Errorf("release %s does not have the licence settings %s, which nullify selfhosted license values prints: %w", k.release, strings.Join(drift, ", "), err)
+	}
 	if err := checkReleaseFree(cmd.Context(), k, time.Now()); err != nil {
 		return fmt.Errorf("%w. Nothing changed", err)
+	}
+
+	claims, found, err := releaseLicense(cmd.Context(), k, "", o.secret)
+	if err != nil {
+		return err
+	}
+	if found {
+		source, err := s.planAISource(cmd, k, o, claims, ai)
+		if err != nil {
+			return err
+		}
+		if source != nil {
+			return s.applyAISource(cmd, *source)
+		}
 	}
 	return s.applyLicenseSettings(cmd, k)
 }
@@ -244,9 +402,12 @@ func (s *settings) finishPendingLicense(cmd *cobra.Command, k *kube, none error)
 // that a signal ended leaves a pending revision, which helm refuses to upgrade: it is
 // marked failed, so that the same command can run again.
 func (s *settings) applyLicenseSettings(cmd *cobra.Command, k *kube) error {
-	drift, err := s.releaseLicenseDrift(cmd.Context(), k)
+	drift, limited, err := s.releaseLicenseDrift(cmd.Context(), k)
 	if err != nil || len(drift) == 0 {
 		return err
+	}
+	if limited {
+		return errOwnProvidersNeeded
 	}
 	if err := checkReleaseFree(cmd.Context(), k, time.Now()); err != nil {
 		return err
@@ -262,6 +423,12 @@ func (s *settings) applyLicenseSettings(cmd *cobra.Command, k *kube) error {
 		return errors.Join(err, endPendingRevision(cleanup, k))
 	})
 }
+
+// errOwnProvidersNeeded is returned when the licence of the release takes the models
+// from the providers of the customer, and the release still uses the Nullify AI
+// gateway: only the operator can name the providers.
+var errOwnProvidersNeeded = fmt.Errorf("%w: the licence takes the models from your own providers, and ai.mode of the release is nullifyGateway, so the services refuse to start. "+
+	"Name the providers with their keys: %s --ai-providers anthropic,fireworks --anthropic-api-key env:ANTHROPIC_API_KEY --fireworks-api-key env:FIREWORKS_API_KEY", ErrLicenseConflict, applyLicenseCommand)
 
 // applyLicenseCommand applies the settings of the stored licence to the release.
 const applyLicenseCommand = "nullify selfhosted license install --pending --apply"
@@ -438,15 +605,17 @@ func installLicense(ctx context.Context, k *kube, o licenseInstallOptions, bundl
 	if err != nil {
 		return err
 	}
-	if o.revocations != "" {
-		if data[revocationsSecretKey], err = readRevocations(o.revocations); err != nil {
-			return err
+
+	summary, err := k.licenseAuthority().Verify(ctx, LicenseRequest{License: bundle.License, InstallID: string(installID), Admit: true})
+	verified := err == nil
+	record := recordNone
+	if errors.Is(err, ErrReleaseMissing) {
+		var recordErr error
+		if record, recordErr = k.installRecord(ctx); recordErr != nil {
+			return recordErr
 		}
 	}
-
-	summary, err := k.licenseAuthority().Verify(ctx, LicenseRequest{License: bundle.License, Revocations: data[revocationsSecretKey], InstallID: string(installID), Admit: true})
-	verified := err == nil
-	if errors.Is(err, ErrReleaseMissing) {
+	if errors.Is(err, ErrReleaseMissing) && record != recordFacts {
 		summary, err = unverifiedLicenseSummary(bundle, string(installID))
 	}
 	if err != nil {
@@ -498,8 +667,7 @@ func unverifiedLicenseSummary(bundle LicenseBundle, installID string) (LicenseSu
 // installed with bundle. It refuses a licence that the install would refuse
 // as older than the installed one, and a licence whose grace period has
 // ended. A bundle without a credential keeps the credential of the installed
-// bundle, and the installed revocation list stays. It refuses to lose a
-// credential that it cannot read. split is as in licenseSecretData.
+// bundle. It refuses to lose a credential that it cannot read. split is as in licenseSecretData.
 func renewedLicenseData(bundle LicenseBundle, installed map[string][]byte, split bool, now time.Time) (map[string][]byte, error) {
 	next, err := bundle.claims()
 	if err != nil {
@@ -515,9 +683,9 @@ func renewedLicenseData(bundle LicenseBundle, installed map[string][]byte, split
 	}
 	if current, err := parseLicenseBundle(installed[licenseSecretKey]); err == nil {
 		if claims, err := current.claims(); err == nil && olderLicense(next, claims) {
-			return nil, fmt.Errorf("%w: licence %s (serial %d, issued %s) is older than the installed licence %s (serial %d, issued %s), "+
+			return nil, fmt.Errorf("%w: licence %s (issued %s) is older than the installed licence %s (issued %s), "+
 				"and the install refuses an older licence. Nothing changed: the installed licence stays. It came from Nullify as a file or through the licence sync, and nullify selfhosted license show prints it",
-				ErrLicenseInvalid, next.ID, next.Serial, next.IssuedAt.UTC().Format(time.DateOnly), claims.ID, claims.Serial, claims.IssuedAt.UTC().Format(time.DateOnly))
+				ErrLicenseInvalid, next.ID, next.IssuedAt.UTC().Format(time.DateOnly), claims.ID, claims.IssuedAt.UTC().Format(time.DateOnly))
 		}
 	}
 
@@ -527,49 +695,16 @@ func renewedLicenseData(bundle LicenseBundle, installed map[string][]byte, split
 				"Nothing changed. Install the first licence file of this installation, which holds the credential", err)
 		}
 	}
-	data, err := bundle.licenseSecretData(split)
-	if err != nil {
-		return nil, err
-	}
-	keepRevocations(data, installed)
-	return data, nil
+	return bundle.licenseSecretData(split)
 }
 
 // olderLicense reports whether next comes before installed in the order of
-// the install: a lower serial, or the same serial and an earlier issue time.
+// the install: an earlier issue time, or the same issue time and a lower id.
 func olderLicense(next, installed LicenseClaims) bool {
-	if next.ID == installed.ID {
-		return false
+	if next.IssuedAt.Equal(installed.IssuedAt) {
+		return next.ID < installed.ID
 	}
-	if next.Serial != installed.Serial {
-		return next.Serial < installed.Serial
-	}
-	return next.IssuedAt.Before(installed.IssuedAt)
-}
-
-// keepRevocations copies the revocation list of the installed licence Secret
-// into data. A licence that names a revocation floor needs the list, and a
-// list that is removed would undo no revocation but stop the install.
-func keepRevocations(data, installed map[string][]byte) {
-	if list, ok := installed[revocationsSecretKey]; ok && len(list) > 0 {
-		data[revocationsSecretKey] = list
-	}
-}
-
-// readRevocations reads a signed revocation list file. The release checks
-// its signature; this checks only that it is a revocation list.
-func readRevocations(path string) ([]byte, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read the revocation list: %w", err)
-	}
-	var doc struct {
-		Format string `json:"format"`
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil || doc.Format != revocationsFormat {
-		return nil, fmt.Errorf("%w: %s is not a signed revocation list (%s)", ErrLicenseInvalid, path, revocationsFormat)
-	}
-	return raw, nil
+	return next.ID != installed.ID && next.IssuedAt.Before(installed.IssuedAt)
 }
 
 type pullSecretOptions struct {
@@ -818,66 +953,35 @@ func mergeAnnotation(annotations map[string]string, key, value string) map[strin
 	return merged
 }
 
-func usageExport(ctx context.Context, k *kube, o usageExportOptions, now time.Time) error {
-	from, to, err := usagePeriod(o.from, o.to, now)
-	if err != nil {
-		return err
-	}
-
+// usageExport writes the usage bundle of the release to o.output and returns its summary. The Job of the release
+// checks the period and chooses the days that the flags leave out.
+func usageExport(ctx context.Context, k *kube, o usageExportOptions) (UsageSummary, error) {
 	refs, err := readReleaseSecrets(ctx, k)
 	if err != nil {
-		return err
+		return UsageSummary{}, err
 	}
 	signingSecret, signingKey := refs.signingRef(o.signingSecret, o.signingKeyName)
 	licenseSecret := firstNonEmpty(o.licenseSecret, refs.License)
 	for _, input := range []jobInput{{secret: licenseSecret, key: licenseSecretKey}, {secret: signingSecret, key: signingKey}} {
 		if _, err := secretValue(ctx, k, input.secret, input.key); err != nil {
-			return fmt.Errorf("the usage export needs this Secret: %w", err)
+			return UsageSummary{}, fmt.Errorf("the usage export needs this Secret: %w", err)
 		}
 	}
 
 	report, summary, err := clusterUsageExporter{k: k}.Export(ctx, UsageRequest{
-		From:           from,
-		To:             to,
+		From:           o.from,
+		To:             o.to,
 		LicenseSecret:  licenseSecret,
 		SigningSecret:  signingSecret,
 		SigningKeyName: signingKey,
 	})
 	if err != nil {
-		return fmt.Errorf("export the usage of release %s: %w", k.release, err)
+		return UsageSummary{}, fmt.Errorf("export the usage of release %s: %w", k.release, err)
 	}
 	if err := os.WriteFile(o.output, report, 0o600); err != nil {
-		return fmt.Errorf("write the usage bundle: %w", err)
+		return UsageSummary{}, fmt.Errorf("write the usage bundle: %w", err)
 	}
-	if charge := summary.PlatformMicrocredits; charge != nil {
-		_, _ = fmt.Fprintf(k.stdout, "wrote %s for licence %s, %s to %s, %d AI usage lines, %d scan lines, %d.%06d platform credits\n", o.output, summary.LicenseID, from.Format(time.DateOnly), to.Format(time.DateOnly), summary.AILines, summary.ScanLines, *charge/1_000_000, *charge%1_000_000)
-		return nil
-	}
-	_, _ = fmt.Fprintf(k.stdout, "wrote %s for licence %s, %s to %s, %d AI usage lines, %d scan lines\n",
-		o.output, summary.LicenseID, from.Format(time.DateOnly), to.Format(time.DateOnly), summary.AILines, summary.ScanLines)
-	return nil
-}
-
-// usagePeriod returns [from, to) from the flag values. The default is the previous calendar month.
-func usagePeriod(fromFlag, toFlag string, now time.Time) (time.Time, time.Time, error) {
-	thisMonth := time.Date(now.UTC().Year(), now.UTC().Month(), 1, 0, 0, 0, 0, time.UTC)
-	from, to := thisMonth.AddDate(0, -1, 0), thisMonth
-
-	var err error
-	if fromFlag != "" {
-		if from, err = time.Parse(time.DateOnly, fromFlag); err != nil {
-			return time.Time{}, time.Time{}, fmt.Errorf("--from: %w", err)
-		}
-	}
-	if toFlag != "" {
-		if to, err = time.Parse(time.DateOnly, toFlag); err != nil {
-			return time.Time{}, time.Time{}, fmt.Errorf("--to: %w", err)
-		}
-	}
-	if !to.After(from) {
-		return time.Time{}, time.Time{}, fmt.Errorf("--to %s must be after --from %s", to.Format(time.DateOnly), from.Format(time.DateOnly))
-	}
-	return from, to, nil
+	return summary, nil
 }
 
 func readUsageSigningKey(ctx context.Context, k *kube, secret, keyName string) (ed25519.PrivateKey, error) {

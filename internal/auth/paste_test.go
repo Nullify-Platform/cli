@@ -26,6 +26,7 @@ func TestParsePastedCallback(t *testing.T) {
 			want: cliCallback{SessionID: "sid", RedemptionSecret: testSecret}},
 		{name: "localhost", raw: "  http://localhost:4321/callback?redemption_secret=" + testSecret + "&session_id=sid",
 			want: cliCallback{SessionID: "sid", RedemptionSecret: testSecret}},
+		{name: "a refusal", raw: "http://127.0.0.1:4321/callback?session_id=sid&error=licence_expired", want: cliCallback{SessionID: "sid", Error: "licence_expired"}},
 		{name: "another session", raw: "http://127.0.0.1:4321/callback?session_id=other&redemption_secret=" + testSecret, wantErr: errNotCallback},
 		{name: "another port", raw: "http://127.0.0.1:9999/callback?session_id=sid&redemption_secret=" + testSecret, wantErr: errNotCallback},
 		{name: "another host", raw: "http://evil.example:4321/callback?session_id=sid&redemption_secret=" + testSecret, wantErr: errNotCallback},

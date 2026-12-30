@@ -19,6 +19,7 @@ import (
 
 	"github.com/nullify-platform/cli/internal/api"
 	cliclient "github.com/nullify-platform/cli/internal/client"
+	"github.com/nullify-platform/cli/internal/commands"
 	climcp "github.com/nullify-platform/cli/internal/mcp"
 )
 
@@ -111,12 +112,26 @@ func TestMCPWriteFixtures(t *testing.T) {
 	}
 }
 
+// pinnedSpec returns the bundle with the package firewall routes, which have
+// their own spec.
+func pinnedSpec(t *testing.T) *apiSpec {
+	t.Helper()
+	bundle, err := loadSpec("../../spec/nullify-openapi-bundle.yaml")
+	require.NoError(t, err)
+	text, err := os.ReadFile("../../spec/command-surface.tsv")
+	require.NoError(t, err)
+	surface, err := commands.ParseSurface(string(text))
+	require.NoError(t, err)
+	spec, err := withServiceSpecs(bundle, []serviceSpec{{prefix: "/pkgfirewall", file: "../../spec/pkgfirewall-openapi-public.yaml"}}, surface)
+	require.NoError(t, err)
+	return spec
+}
+
 func TestAllMCPWriteToolsAgainstPinnedSpec(t *testing.T) {
 	capture, err := newCaptureServer(t.TempDir())
 	require.NoError(t, err)
 	defer capture.Close()
-	spec, err := loadSpec("../../spec/nullify-openapi-bundle.yaml")
-	require.NoError(t, err)
+	spec := pinnedSpec(t)
 	text, err := os.ReadFile("../../spec/mcp-tools.tsv")
 	require.NoError(t, err)
 	snapshot, err := climcp.ParseToolSurface(string(text))
@@ -282,15 +297,14 @@ func TestMCPWriteBuiltBinary(t *testing.T) {
 	capture, err := newCaptureServer(home)
 	require.NoError(t, err)
 	defer capture.Close()
-	spec, err := loadSpec("../../spec/nullify-openapi-bundle.yaml")
-	require.NoError(t, err)
+	spec := pinnedSpec(t)
 	text, err := os.ReadFile("../../spec/mcp-tools.tsv")
 	require.NoError(t, err)
 	snapshot, err := climcp.ParseToolSurface(string(text))
 	require.NoError(t, err)
 	results, err := checkMCPWriteBinary(context.Background(), bin, snapshot, &shapeChecker{spec: spec, capture: capture}, home, 5*time.Second)
 	require.NoError(t, err)
-	require.Len(t, results, 133)
+	require.Len(t, results, 136)
 	for _, result := range results {
 		require.Equal(t, statusPass, result.Status, "%+v", result)
 	}

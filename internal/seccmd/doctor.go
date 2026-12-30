@@ -64,7 +64,14 @@ var mcpClientConfigs = []struct{ client, path string }{
 	{"Claude Desktop", "Library/Application Support/Claude/claude_desktop_config.json"},
 	{"Claude Desktop", ".config/Claude/claude_desktop_config.json"},
 	{"Cursor", ".cursor/mcp.json"},
-	{"Windsurf", ".codeium/windsurf/mcp_config.json"},
+	{"GitHub Copilot", ".copilot/mcp-config.json"},
+	{"Gemini CLI", ".gemini/settings.json"},
+	{"Google Antigravity", ".gemini/config/mcp_config.json"},
+	{"OpenCode", ".config/opencode/opencode.json"},
+	{"Kiro", ".kiro/settings/mcp.json"},
+	{"Devin", ".config/devin/mcp_config.json"},
+	{"Devin", ".codeium/windsurf/mcp_config.json"},
+	{"Junie", ".junie/mcp/mcp.json"},
 	{"VS Code", "Library/Application Support/Code/User/mcp.json"},
 	{"VS Code", ".config/Code/User/mcp.json"},
 }
@@ -266,12 +273,8 @@ func checkPackageFirewall(ctx context.Context, d DoctorDeps) DoctorCheck {
 		return notChecked(name)
 	}
 	switch err := d.PackageFirewall(ctx); {
-	case errors.Is(err, pkgpolicy.ErrNoFirewall):
-		return DoctorCheck{Name: name, Detail: "This Nullify server does not offer Developer firewall package checks, so packages are not checked."}
-	case errors.Is(err, pkgpolicy.ErrNoPolicy):
-		return DoctorCheck{Name: name, OK: true, Detail: "Your organisation has no package policy, so packages are not checked."}
-	case errors.Is(err, pkgpolicy.ErrAccessRefused):
-		return DoctorCheck{Name: name, Detail: fmt.Sprintf("Nullify refused access to the package policy: %s. Run nullify auth login and choose the right organisation.", chat.SafeLine(err.Error()))}
+	case errors.Is(err, pkgpolicy.ErrNoFirewall), errors.Is(err, pkgpolicy.ErrNoPolicy), errors.Is(err, pkgpolicy.ErrAccessRefused):
+		return DoctorCheck{Name: name, Detail: pkgpolicy.PackagePolicyProblem(err)}
 	case err != nil:
 		return DoctorCheck{Name: name, Detail: fmt.Sprintf("Cannot reach the Developer firewall package service: %s. Check your network and proxy.", chat.SafeLine(err.Error()))}
 	}

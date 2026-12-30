@@ -121,7 +121,7 @@ func parsePushOptions(args []string) (pushOptions, error) {
 	return options, nil
 }
 
-func gitScopeArgs() []string {
+func gitScopeArgs() ([]string, error) {
 	selectedHost, selectedOrg := host, orgFlag
 	if selectedHost == "" {
 		selectedHost = os.Getenv("NULLIFY_HOST")
@@ -129,19 +129,27 @@ func gitScopeArgs() []string {
 	if selectedOrg == "" {
 		selectedOrg = os.Getenv("NULLIFY_ORG")
 	}
+	bundle, _, err := enteredCABundle()
+	if err != nil {
+		return nil, err
+	}
 	var args []string
-	for _, flag := range []struct{ name, value string }{{"host", selectedHost}, {"org", selectedOrg}, {"ca-bundle", configuredCABundle()}} {
+	for _, flag := range []struct{ name, value string }{{"host", selectedHost}, {"org", selectedOrg}, {"ca-bundle", bundle}} {
 		if flag.value != "" {
 			args = append(args, "--"+flag.name+"="+flag.value)
 		}
 	}
-	return args
+	return args, nil
 }
 
 func preflightGitPush(ctx context.Context, cmd *cobra.Command, self, dir, target string, single bool, overrideReason string) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	args := append(gitScopeArgs(), "git")
+	args, err := gitScopeArgs()
+	if err != nil {
+		return err
+	}
+	args = append(args, "git")
 	if gitNoCache(cmd) {
 		args = append(args, "--no-cache")
 	}
@@ -173,16 +181,20 @@ func checkGitDestination(ctx context.Context, cmd *cobra.Command, single bool) e
 	if gitNoCache(cmd) {
 		ctx = gitfirewall.WithNoCache(ctx)
 	}
-	authCtx, err := resolveCommandAuth(ctx)
+	target := string(raw)
+	local := !single && !managedPush() && gitfirewall.LocalDestination(ctx, ".", target)
+	timeout := pushPolicyTimeout
+	if local {
+		timeout = personalPolicyTimeout
+	}
+	authCtx, p, err := gitPolicyWithin(ctx, timeout)
+	if err != nil && local {
+		return nil
+	}
 	if err != nil {
-		return authError("cannot authenticate the Developer firewall. Run 'nullify auth login'")
+		return err
 	}
 	client := authCtx.APIClient()
-	p, err := gitfirewall.FetchPolicyCached(ctx, client)
-	if err != nil {
-		return networkError("%w", err)
-	}
-	target := string(raw)
 	decision := p.CheckDestinations(ctx, ".", target, single)
 	for _, f := range decision.Findings {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Developer firewall [destination] %s\n", f.Message)

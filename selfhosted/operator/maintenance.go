@@ -5,9 +5,21 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 )
+
+// windowOptions are the flags of maintenance on.
+type windowOptions struct {
+	// temporal also stops the bundled Temporal.
+	temporal bool
+	// stopImport and stopWork accept that the window stops the first
+	// vulnerability data import, and running scans and tasks.
+	stopImport, stopWork bool
+	// syncOff is the word of the operator that no GitOps tool syncs the release.
+	syncOff bool
+}
 
 // maintenanceOn takes the maintenance Lease and stops everything of the
 // release that writes to the databases, for work that needs the release
@@ -17,7 +29,10 @@ import (
 // databases. After a failed upgrade, it stops everything and keeps the journal
 // of the upgrade. It refuses while the first vulnerability data import runs,
 // unless stopImport is true.
-func maintenanceOn(ctx context.Context, k *kube, timeout string, temporal, stopImport bool) error {
+func maintenanceOn(ctx context.Context, k *kube, timeout string, o windowOptions) error {
+	if err := refuseGitOpsRecovery(ctx, k, recoverMaintenance, o.syncOff); err != nil {
+		return err
+	}
 	values, err := installedRelease(ctx, k)
 	if err != nil {
 		return err
@@ -35,8 +50,13 @@ func maintenanceOn(ctx context.Context, k *kube, timeout string, temporal, stopI
 	if err := refuseUnfinished(ctx, k); err != nil {
 		return err
 	}
-	if !stopImport {
+	if !o.stopImport {
 		if err := refuseRunningImport(ctx, k); err != nil {
+			return err
+		}
+	}
+	if !o.stopWork {
+		if err := refuseRunningWork(ctx, k, values); err != nil {
 			return err
 		}
 	}
@@ -50,8 +70,8 @@ func maintenanceOn(ctx context.Context, k *kube, timeout string, temporal, stopI
 	}
 	holder := j.Holder
 	err = runHeld(sig, k, holder, operationMaintenance, func(ctx context.Context) error {
-		if temporal {
-			return stopWorkloads(ctx, k, values, timeout, bundledTemporal(values, k.release))
+		if o.temporal {
+			return stopWorkloads(ctx, k, values, timeout, bundledTemporal(values, k.release), false)
 		}
 		return quiesce(ctx, k, values, timeout)
 	})
@@ -104,7 +124,7 @@ func stopFailedUpgrade(ctx context.Context, k *kube, values *chartValues, j *jou
 	sig := catchSignals(ctx, k.stderr, operationUpgrade)
 	defer sig.stop()
 	err := runHeld(sig, k, holder, operationUpgrade, func(ctx context.Context) error {
-		return stopWorkloads(ctx, k, values, timeout, bundledTemporal(values, k.release))
+		return stopWorkloads(ctx, k, values, timeout, bundledTemporal(values, k.release), false)
 	})
 	if err != nil {
 		return fmt.Errorf("stop the workloads of the failed upgrade: %w. Some can still run: run nullify selfhosted maintenance on --apply again before you restore a snapshot", err)
@@ -140,6 +160,9 @@ func checkMaintenanceOff(ctx context.Context, k *kube, force bool) (*journal, er
 		if err := checkMigratedRelease(ctx, k, j); err != nil {
 			return nil, err
 		}
+		if err := checkRestoreJobEnded(ctx, k, j); err != nil {
+			return nil, err
+		}
 		if held {
 			_, _ = fmt.Fprintf(k.stderr, "WARNING: %s, and renewed the lock at %s. maintenance off --force takes the lock: use it only when that run no longer runs\n",
 				lease.describe(), lease.renewed().Format(time.RFC3339))
@@ -159,6 +182,27 @@ func checkMaintenanceOff(ctx context.Context, k *kube, force bool) (*journal, er
 		return nil, lockedError(ctx, k, lease)
 	}
 	return j, nil
+}
+
+// checkRestoreJobEnded fails while the restore Job of the unfinished journal
+// loads the databases: the Job goes on when the CLI ends, and workloads that
+// start now would write to databases that it replaces.
+func checkRestoreJobEnded(ctx context.Context, k *kube, j *journal) error {
+	if !j.unfinished() || j.Operation != operationRestore && j.Operation != operationRollback {
+		return nil
+	}
+	var jobs jobList
+	if err := k.getJSON(ctx, &jobs, "jobs", "--selector", releaseSelector(k.release)+",app.kubernetes.io/component=restore"); err != nil {
+		return fmt.Errorf("list the restore Jobs: %w", err)
+	}
+	i := slices.IndexFunc(jobs.Items, func(job job) bool { return !job.finished() && job.Metadata.DeletionTimestamp == "" })
+	if i < 0 {
+		return nil
+	}
+	ended := *j
+	ended.State = journalFailed
+	return fmt.Errorf("%w: Job %s of the %s still loads the databases of release %s. Nothing changed. Wait until the Job ends, or run %s, which waits for it and finishes the %s",
+		ErrUnfinishedJournal, jobs.Items[i].Metadata.Name, j.Operation, k.release, ended.continueCommand(), j.Operation)
 }
 
 // checkMigratedRelease fails when the start of the workloads would start the
@@ -244,11 +288,23 @@ func maintenanceOff(ctx context.Context, k *kube, timeout string, force bool) er
 	if err := j.save(cleanup, k, time.Now()); err != nil {
 		return lockKept{fmt.Errorf("%w. The workloads of release %s run, but it keeps the maintenance lock: run %s", err, k.release, startAndUnlock)}
 	}
+	outcome := stoppedByMode(cleanup, k)
 	if err := freeLock(cleanup, k, holder, j.Operation); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(k.stdout, "release %s left maintenance mode\n", k.release)
-	return nil
+	return outcome
+}
+
+// stoppedByMode returns the outcome of maintenance off for a release whose values
+// still stop the workloads. The lock is free, because the command that changes the
+// values needs it.
+func stoppedByMode(ctx context.Context, k *kube) error {
+	values, _, err := installedValues(ctx, k)
+	if err != nil || values.Advanced.Maintenance.Mode != maintenanceStopped {
+		return nil //nolint:nilerr // the workloads started, and health reports values that cannot be read
+	}
+	return &outcomeError{code: ExitNeedsAction, err: fmt.Errorf("the workloads of release %s stay stopped, because its values have %s: %s. Start them with %s", k.release, maintenanceModeValue, maintenanceStopped, leaveMode)}
 }
 
 // endedByMaintenanceOff returns the journal state after maintenance off
@@ -272,6 +328,9 @@ type maintenanceState struct {
 	Lease   *maintenanceLease `json:"lease,omitempty"`
 	Expires *time.Time        `json:"expires,omitempty"`
 	Journal *journal          `json:"journal,omitempty"`
+	// Mode is advanced.maintenance.mode of the values. It is empty for a release
+	// that serves, and when the values cannot be read.
+	Mode string `json:"mode,omitempty"`
 }
 
 // readMaintenanceState reads the Lease and the journal of the release.
@@ -288,12 +347,18 @@ func readMaintenanceState(ctx context.Context, k *kube) (maintenanceState, error
 			state.Lock = "expired"
 		}
 	}
+	if values, _, err := installedValues(ctx, k); err == nil {
+		state.Mode = values.Advanced.Maintenance.Mode
+	}
 	state.Journal, err = readJournal(ctx, k)
 	return state, err
 }
 
 // print writes the state as text.
 func (s maintenanceState) print(out io.Writer) {
+	if s.Mode != "" {
+		_, _ = fmt.Fprintf(out, "mode: %s (%s)\n", s.Mode, maintenanceModeValue)
+	}
 	switch s.Lock {
 	case "free":
 		_, _ = fmt.Fprintln(out, "lock: free")
@@ -357,6 +422,9 @@ func checkLastUpgrade(ctx context.Context, k *kube, r *report) {
 // status that the run itself prints does not fail for this.
 func (s maintenanceState) judge(ctx context.Context, k *kube) checkResult {
 	result := s.result(k)
+	if result.status == statusPass {
+		result = s.modeResult(result)
+	}
 	if s.Lease == nil && s.closedEarly() {
 		return stoppedByEndedRun(ctx, k, s.Journal, result)
 	}
@@ -385,6 +453,23 @@ func (s maintenanceState) judge(ctx context.Context, k *kube) checkResult {
 		result.detail += "; the CronJobs " + strings.Join(suspended, ", ") + " are suspended until it ends"
 	}
 	return result
+}
+
+// modeResult warns about a release that does not serve because of its values, or
+// returns open.
+func (s maintenanceState) modeResult(open checkResult) checkResult {
+	warn := checkResult{check: maintenanceCheck, status: statusWarn}
+	switch s.Mode {
+	case maintenanceStopped:
+		warn.detail = "the values stop the workloads and the CronJobs (" + maintenanceModeValue + ": " + maintenanceStopped + ")"
+		warn.fix = leaveMode + " starts them"
+	case maintenanceRehearsal:
+		warn.detail = "the release is a rehearsal copy: it reads the restored data and changes nothing (" + maintenanceModeValue + ": " + maintenanceRehearsal + ")"
+		warn.fix = "delete the copy after the rehearsal with nullify selfhosted uninstall --purge"
+	default:
+		return open
+	}
+	return warn
 }
 
 // closedEarly reports a run that closed its journal, because nothing is left to
@@ -504,6 +589,8 @@ func (s maintenanceState) afterUnlock(ctx context.Context, k *kube) (string, err
 		return "run nullify selfhosted migrate up --apply again with the same options", nil
 	case operationRotate:
 		return "run the same nullify selfhosted secrets rotate command again: until then, the workloads can have different values", nil
+	case operationKeys:
+		return "run the nullify selfhosted keys rotate command that the stopped run printed: it continues at the step that failed. Do not start at the first step again, because it adds another key version", nil
 	case operationConfig:
 		return "check the release with nullify selfhosted health, then run the same command again: it applies the values that the release does not have yet. When that command was an upgrade or a rollback, run " + applyLicenseCommand + " instead: only the licence settings were left. If that run changed Secret keys, make the application read them with " +
 			k.kubectlHint("rollout restart deployment --selector "+releaseSelector(k.release)), nil

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -13,8 +14,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	_ "time/tzdata"
@@ -26,17 +29,16 @@ import (
 
 // Thresholds of the health checks.
 const (
-	certificateWarning = 30 * 24 * time.Hour
-	jobPendingLimit    = 10 * time.Minute
-	volumeWarnRatio    = 0.8
-	volumeFailRatio    = 0.9
+	jobPendingLimit = 10 * time.Minute
+	volumeWarnRatio = 0.8
+	volumeFailRatio = 0.9
 )
 
 // healthCheck runs every health check of an installed release and the more
 // checks, and prints them as one table.
 func healthCheck(ctx context.Context, k *kube, more ...func(context.Context, *kube, *report)) error {
 	r := &report{out: k.stdout, table: true, interrupted: func() error { return interruption(ctx) }}
-	addHealthChecks(ctx, k, r, append([]func(context.Context, *kube, *report){checkMaintenance, checkReleaseLicence}, more...)...)
+	addHealthChecks(ctx, k, releaseCheckOptions{pods: true}, r, append([]func(context.Context, *kube, *report){checkReleaseLicence}, more...)...)
 	return cmp.Or(checksInterrupted(ctx), r.result())
 }
 
@@ -59,33 +61,62 @@ func checkReleaseLicence(ctx context.Context, k *kube, r *report) {
 	checkInstalledLicense(ctx, k, values, r)
 }
 
-// runHealthChecks runs the health checks and the more checks, and prints
-// their table.
+// runHealthChecks runs the health checks of a running upgrade and the more
+// checks, and prints their table.
 func runHealthChecks(ctx context.Context, k *kube, more ...func(context.Context, *kube, *report)) *report {
 	r := &report{out: k.stdout, table: true}
-	addHealthChecks(ctx, k, r, more...)
+	addHealthChecks(ctx, k, releaseCheckOptions{pods: true, upgrading: true}, r, more...)
 	return r
 }
 
-func addHealthChecks(ctx context.Context, k *kube, r *report, more ...func(context.Context, *kube, *report)) {
+func addHealthChecks(ctx context.Context, k *kube, o releaseCheckOptions, r *report, more ...func(context.Context, *kube, *report)) {
 	defer r.flush()
 	for _, check := range more {
 		check(ctx, k, r)
 	}
 
 	if !checkRelease(ctx, k, r) {
+		checkMaintenance(ctx, k, r)
 		return
 	}
+	owner, _ := detectReleaseOwner(ctx, k)
+	r.revise = owner.reviseFix
 	values, err := installedRelease(ctx, k)
 	if err != nil {
 		r.fail("values", err.Error())
 		return
 	}
+	releaseChecks(ctx, k, values, o, r)
+}
+
+// releaseCheckOptions selects the checks of an installed release.
+type releaseCheckOptions struct {
+	// pods starts a toolbox Pod for the checks from inside the cluster.
+	pods bool
+	// inCluster adds the other dependencies and the paths to the object store.
+	inCluster bool
+	// upgrading leaves out the rows of the last upgrade and of the running
+	// work: the command that asks is the upgrade.
+	upgrading bool
+}
+
+// releaseChecks checks the installed release, for health, for doctor and for
+// the end of an upgrade.
+func releaseChecks(ctx context.Context, k *kube, values *chartValues, o releaseCheckOptions, r *report) {
 	k = k.withJobs(values)
 	now := time.Now()
 
+	if err := values.facts.checkCLI(k.opts.CLIVersion); err != nil {
+		r.add(checkResult{check: "cli version", status: statusWarn, detail: err.Error(), fix: "nullify selfhosted version shows which CLI to install"})
+	}
+	if !o.upgrading {
+		checkLastUpgrade(ctx, k, r)
+		checkRunningWork(ctx, k, values, r)
+	}
+	checkLicenseSync(ctx, k, values, r)
+
 	pods, podsErr := releasePods(ctx, k)
-	checkExpectedWorkloads(ctx, k, values, r)
+	checkWorkloadFacts(ctx, k, values, r)
 	checkRollout(ctx, k, r)
 	checkCronJobs(ctx, k, now, r)
 	checkPullCredentials(ctx, k, values, now, r)
@@ -96,15 +127,39 @@ func addHealthChecks(ctx context.Context, k *kube, r *report, more ...func(conte
 		r.add(crashLoopResult(pods))
 		r.add(podStartupResult(pods, now, values.managedPullRegistry()))
 	}
+	checkMigrations(ctx, k, values.facts.MigrationKey, r)
 	checkBackfill(ctx, k, r)
+	checkWrappingKey(ctx, k, values, r)
 	checkClientSecret(ctx, k, http.DefaultClient, values, r)
 	checkAdmissionPolicies(ctx, k, r)
 	checkPostgresCluster(ctx, k, values, r)
-	checkToolboxHealth(ctx, k, values, r)
+	checkBackups(ctx, k, values, false, now, r)
 	checkTemporalNamespace(ctx, k, values, r)
-	if values.Advanced.VulnDatabase.Enabled {
+
+	if values.Advanced.Maintenance.Mode == maintenanceStopped {
+		r.notChecked("running release", "the values stop the workloads ("+maintenanceModeValue+": "+maintenanceStopped+"), so nothing answers", leaveMode)
+	} else {
+		checkServing(ctx, k, values, o, pods, podsErr == nil, r)
+	}
+
+	checkCertificates(ctx, k, values, now, r)
+	checkPendingJobs(ctx, k, values, now, r)
+	if podsErr == nil {
+		checkVolumes(ctx, k, pods, r)
+	}
+	checkGitMirror(ctx, k, r)
+}
+
+// checkServing runs the checks that need the workloads: what the servers of the
+// release answer, and what a Pod of the release reaches.
+func checkServing(ctx context.Context, k *kube, values *chartValues, o releaseCheckOptions, pods podList, podsRead bool, r *report) {
+	checkAPI(ctx, k, r)
+	checkPublicAddress(ctx, k, values, r)
+	checkToolbox(ctx, k, values, o, r)
+	if values.Advanced.VulnDatabase.Enabled && !values.facts.rendersNoVulnDatabase() {
 		checkVulnDatabase(ctx, k, r)
-		if podsErr == nil {
+		if podsRead {
+			now := time.Now()
 			if state, err := readFirstImport(ctx, k, pods, now); err != nil {
 				r.fail(vulnDataImportCheck, err.Error())
 			} else {
@@ -115,12 +170,107 @@ func addHealthChecks(ctx context.Context, k *kube, r *report, more ...func(conte
 	if values.AI.Enabled {
 		checkAIGateway(ctx, k, r)
 	}
-	checkCertificates(ctx, k, values, now, r)
-	checkPendingJobs(ctx, k, values, now, r)
-	if podsErr == nil {
-		checkVolumes(ctx, k, pods, r)
+}
+
+// rendersNoVulnDatabase reports a chart that lists its workloads and has no
+// vulnerability database, because no feature of the values reads it.
+func (f chartFacts) rendersNoVulnDatabase() bool {
+	return len(f.Workloads) > 0 && !slices.ContainsFunc(f.Workloads, func(w workloadFact) bool { return w.Component == vulnDatabaseComponent })
+}
+
+// checkRunningWork tells which scans and tasks run now. ErrWorkRuns names health
+// as the command that shows them.
+func checkRunningWork(ctx context.Context, k *kube, values *chartValues, r *report) {
+	const check = "running work"
+	running, err := runningWork(ctx, k, values, func(job) bool { return false })
+	if err != nil {
+		r.notChecked(check, err.Error(), "")
+		return
 	}
-	checkGitMirror(ctx, k, r)
+	r.pass(check, firstNonEmpty(running, "none"))
+}
+
+func checkWrappingKey(ctx context.Context, k *kube, values *chartValues, r *report) {
+	const check = "wrapping key"
+	secret := values.facts.KeySecret
+	if secret == "" {
+		r.notChecked(check, "the chart does not name its Secret", upgradeForFacts)
+		return
+	}
+	if exists(ctx, k, r, check, "secret", secret, true) {
+		r.pass(check, "Secret "+secret+" exists")
+	}
+}
+
+// upgradeForFacts is the fix of a check that needs a fact which an older chart
+// does not publish.
+const upgradeForFacts = "upgrade the release: its chart does not publish what this check reads"
+
+// apiReadyCheck and apiDependenciesCheck are the rows of what the API says about
+// itself and about what it needs.
+const (
+	apiReadyCheck        = "api"
+	apiDependenciesCheck = "api dependencies"
+)
+
+// checkAPI asks the API whether it is ready, and whether it reaches what it
+// needs. Only the internal port tells the second.
+func checkAPI(ctx context.Context, k *kube, r *report) {
+	service := "svc/" + name(k.release, "api")
+	const logs = "nullify selfhosted logs api"
+	status, body, err := getForwarded(ctx, k, service, "8080", "/readyz")
+	r.add(readyResult(apiReadyCheck, status, body, err, logs))
+	if errors.Is(err, errNoForward) {
+		return
+	}
+	status, body, err = getForwarded(ctx, k, service, "internal", "/readyz/dependencies")
+	r.add(readyResult(apiDependenciesCheck, status, body, err, logs+"; doctor --in-cluster tests each address"))
+}
+
+// readyResult judges the answer of a readiness path. The body names what is
+// not ready.
+func readyResult(check string, status int, body []byte, err error, fix string) checkResult {
+	var answer struct {
+		Failures []string `json:"failures"`
+	}
+	switch {
+	case errors.Is(err, errNoForward):
+		return checkResult{check: check, status: statusNotChecked, detail: err.Error(), fix: "the rows rollout and pods show whether the Pods run; kubectl port-forward needs create on pods/portforward"}
+	case err != nil:
+		return checkResult{check: check, status: statusFail, detail: err.Error(), fix: fix}
+	case status == http.StatusNotFound:
+		return checkResult{check: check, status: statusNotChecked, detail: "this release does not tell it", fix: "upgrade the release"}
+	case status == http.StatusOK:
+		return checkResult{check: check, status: statusPass, detail: "ready"}
+	}
+	detail := fmt.Sprintf("answered %d", status)
+	if json.Unmarshal(body, &answer) == nil && len(answer.Failures) > 0 {
+		detail += ", not ready: " + strings.Join(answer.Failures, ", ")
+	}
+	return checkResult{check: check, status: statusFail, detail: detail, fix: fix}
+}
+
+// checkPublicAddress asks the address that people open. An answer of the load
+// balancer without the product is a failure; this machine can be on a network
+// without a way to the address, which is only a warning.
+func checkPublicAddress(ctx context.Context, k *kube, values *chartValues, r *report) {
+	const check = "public address"
+	address := values.appURL()
+	if parsed, err := url.Parse(address); err != nil || parsed.Hostname() == "" || loopbackHost(parsed.Hostname()) {
+		r.skip(check, "the release has no public address")
+		return
+	}
+	status, err := k.opts.network().Get(ctx, address)
+	switch {
+	case err != nil:
+		r.add(checkResult{check: check, status: statusWarn, detail: "no answer to this machine: " + err.Error(),
+			fix: "nullify selfhosted domains checks the DNS records and the certificates; run health on a machine that opens " + address})
+	case status >= http.StatusInternalServerError:
+		r.add(checkResult{check: check, status: statusFail, detail: fmt.Sprintf("%s answered %d: the load balancer answers, and the product does not", address, status),
+			fix: "check the ingress controller or the Gateway, its health check, and ingress.allowFrom; the row " + apiReadyCheck + " shows whether the API is ready"})
+	default:
+		r.pass(check, fmt.Sprintf("%s answered %d", address, status))
+	}
 }
 
 type rolloutList struct {
@@ -131,8 +281,10 @@ type rolloutList struct {
 type rolloutItem struct {
 	Kind     string `json:"kind"`
 	Metadata struct {
-		Name       string `json:"name"`
-		Generation int64  `json:"generation"`
+		Name        string            `json:"name"`
+		Generation  int64             `json:"generation"`
+		Labels      map[string]string `json:"labels"`
+		Annotations map[string]string `json:"annotations"`
 	} `json:"metadata"`
 	Spec struct {
 		Replicas *int `json:"replicas"`
@@ -233,65 +385,93 @@ func checkRollout(ctx context.Context, k *kube, r *report) {
 	}
 }
 
-// expectedWorkload is a workload that the chart renders for the values.
-type expectedWorkload struct {
-	kind string
-	name string
+// The rows of the workloads that the values render. A stopped workload has its
+// own row, because the row rollout starts the rollback of an upgrade.
+const (
+	expectedWorkloadsCheck = "expected workloads"
+	stoppedWorkloadsCheck  = "stopped workloads"
+)
+
+// checkWorkloadFacts compares the workloads that the chart published with those
+// of the cluster: each one exists, and none is stopped.
+func checkWorkloadFacts(ctx context.Context, k *kube, values *chartValues, r *report) {
+	facts := values.facts.Workloads
+	if len(facts) == 0 {
+		r.notChecked(expectedWorkloadsCheck, "the chart does not list its workloads", upgradeForFacts)
+		return
+	}
+	var list rolloutList
+	if err := k.getJSON(ctx, &list, "deployment,statefulset,daemonset,cronjob", "--selector", releaseSelector(k.release)); err != nil {
+		r.fail(expectedWorkloadsCheck, err.Error())
+		return
+	}
+	r.add(expectedWorkloadsResult(facts, list))
+	r.add(stoppedWorkloadsResult(k, facts, list, values.Advanced.Maintenance.Mode))
 }
 
-// expectedWorkloads lists core workloads and those enabled by the release values.
-func expectedWorkloads(values *chartValues, release string) []expectedWorkload {
-	workloads := []expectedWorkload{
-		{"deployment", name(release, "api")},
-		{"deployment", name(release, "scanworker")},
-		{"cronjob", name(release, "tenant-retention")},
+// matches reports the object of a workload. The name of a versioned worker ends
+// with its build, so its component names it.
+func (f workloadFact) matches(item rolloutItem) bool {
+	if !strings.EqualFold(item.Kind, f.Kind) {
+		return false
 	}
-	if values.Observability.Mode == "bundled" {
-		workloads = append(workloads, expectedWorkload{"daemonset", name(release, "alloy")})
-	}
-	if values.Features.PackageFirewall {
-		workloads = append(workloads,
-			expectedWorkload{"deployment", name(release, "pkgfirewall")},
-			expectedWorkload{"cronjob", name(release, "pkgfirewall-retention")},
-			expectedWorkload{"cronjob", name(release, "pkgfirewall-expiry")})
-	}
-	if values.Features.DAST && values.Advanced.DAST.InboundMail.Enabled {
-		workloads = append(workloads, expectedWorkload{"deployment", name(release, "inbound-mail")})
-	}
-	if values.Webhooks == "relay" {
-		workloads = append(workloads, expectedWorkload{"deployment", name(release, "scm-relay")})
-		if values.GitHub.Enabled {
-			workloads = append(workloads, expectedWorkload{"deployment", name(release, "github-delivery-poller")})
-		}
-	}
-	if values.Advanced.Gitmirror.Enabled {
-		workloads = append(workloads,
-			expectedWorkload{"deployment", name(release, "gitmirror-router")},
-			expectedWorkload{"statefulset", name(release, "gitmirror-shard")})
-	}
-	return workloads
+	return item.Metadata.Name == f.Name || f.Versioned && item.Metadata.Labels["app.kubernetes.io/component"] == f.Component
 }
 
-// checkExpectedWorkloads checks that every workload the values turn on exists.
-func checkExpectedWorkloads(ctx context.Context, k *kube, values *chartValues, r *report) {
-	workloads := expectedWorkloads(values, k.release)
+func expectedWorkloadsResult(facts []workloadFact, list rolloutList) checkResult {
 	var missing []string
-	for _, workload := range workloads {
-		out, err := k.kubectlIn(ctx, "get", workload.kind, workload.name, "--ignore-not-found", "--output=name")
-		if err != nil {
-			r.fail("expected workloads", err.Error())
-			return
-		}
-		if strings.TrimSpace(string(out)) == "" {
-			missing = append(missing, workload.kind+"/"+workload.name)
+	for _, fact := range facts {
+		if !slices.ContainsFunc(list.Items, fact.matches) {
+			missing = append(missing, fact.Kind+"/"+fact.Name)
 		}
 	}
 	if len(missing) > 0 {
-		r.add(checkResult{check: "expected workloads", status: statusFail, detail: "missing: " + strings.Join(missing, ", "),
-			fix: "nullify selfhosted upgrade with the same values renders them again"})
-		return
+		return checkResult{check: expectedWorkloadsCheck, status: statusFail, detail: "missing: " + strings.Join(missing, ", "),
+			fix: "nullify selfhosted upgrade with the same values renders them again"}
 	}
-	r.pass("expected workloads", fmt.Sprintf("%d exist", len(workloads)))
+	return checkResult{check: expectedWorkloadsCheck, status: statusPass, detail: fmt.Sprintf("%d exist", len(facts))}
+}
+
+// stoppedWorkloadsResult finds the workloads with 0 replicas. One that the values
+// want to run is a failure; one that the values or a maintenance operation of the
+// CLI stopped is a warning.
+func stoppedWorkloadsResult(k *kube, facts []workloadFact, list rolloutList, mode string) checkResult {
+	var faults, fixes, held, planned []string
+	for _, fact := range facts {
+		i := slices.IndexFunc(list.Items, func(item rolloutItem) bool { return item.Metadata.Name == fact.Name && fact.matches(item) })
+		if i < 0 || list.Items[i].Spec.Replicas == nil || *list.Items[i].Spec.Replicas > 0 {
+			continue
+		}
+		workload := fact.Kind + "/" + fact.Name
+		switch {
+		case list.Items[i].Metadata.Annotations[replicasAnnotation] != "":
+			held = append(held, workload)
+		case fact.Replicas != nil && *fact.Replicas == 0:
+			planned = append(planned, workload)
+		default:
+			wanted := 1
+			if fact.Replicas != nil {
+				wanted = *fact.Replicas
+			}
+			faults = append(faults, workload)
+			fixes = append(fixes, k.kubectlHint(fmt.Sprintf("scale %s --replicas=%d", workload, wanted)))
+		}
+	}
+
+	warn := checkResult{check: stoppedWorkloadsCheck, status: statusWarn}
+	switch {
+	case len(faults) > 0:
+		return checkResult{check: stoppedWorkloadsCheck, status: statusFail, detail: "scaled to 0, and the values want them to run: " + strings.Join(faults, ", "), fix: strings.Join(fixes, "; ")}
+	case len(held) > 0:
+		warn.detail, warn.fix = "a maintenance operation stopped "+strings.Join(held, ", "), "nullify selfhosted maintenance status"
+	case len(planned) > 0 && mode != "":
+		warn.detail, warn.fix = fmt.Sprintf("%s: %s keeps %d workloads at 0", maintenanceModeValue, mode, len(planned)), leaveMode+" starts them"
+	case len(planned) > 0:
+		warn.detail = "the values keep at 0: " + strings.Join(planned, ", ")
+	default:
+		return checkResult{check: stoppedWorkloadsCheck, status: statusPass, detail: "none"}
+	}
+	return warn
 }
 
 // cronJobProblems lists suspended CronJobs and runs that failed, missed
@@ -419,8 +599,10 @@ const pullSecretFix = "nullify selfhosted registry pull-secret refresh --apply"
 // hour, and the chart allows at most 45 minutes between two refreshes.
 const pullSecretLate = 10 * time.Minute
 
-// checkPullCredentials reads the type and expiration of the managed image pull Secrets.
+// checkPullCredentials reads the type and expiration of the managed image pull Secrets, and compares the copies of
+// the image pull Secrets of the customer.
 func checkPullCredentials(ctx context.Context, k *kube, values *chartValues, now time.Time, r *report) {
+	checkPullSecretCopies(ctx, k, values, r)
 	credentials := values.Advanced.Images.PullCredentials
 	if !credentials.Enabled {
 		return
@@ -481,10 +663,18 @@ type pod struct {
 	Spec struct {
 		NodeName string `json:"nodeName"`
 		Volumes  []struct {
+			Name                  string `json:"name"`
 			PersistentVolumeClaim *struct {
 				ClaimName string `json:"claimName"`
 			} `json:"persistentVolumeClaim"`
 		} `json:"volumes"`
+		Containers []struct {
+			Name         string `json:"name"`
+			VolumeMounts []struct {
+				Name      string `json:"name"`
+				MountPath string `json:"mountPath"`
+			} `json:"volumeMounts"`
+		} `json:"containers"`
 	} `json:"spec"`
 	Status struct {
 		Phase                 string            `json:"phase"`
@@ -639,20 +829,48 @@ func crashLoopResult(pods podList) checkResult {
 	return checkResult{check: "crash loops", status: statusPass, detail: "no container in CrashLoopBackOff"}
 }
 
-// checkToolboxHealth runs the in-cluster checks from one toolbox Pod with the
-// configuration of the api: the k8s-preflight checks of PostgreSQL, the
-// migrations and the buckets, the AI provider preflight and the TCP reach of
-// Temporal.
-func checkToolboxHealth(ctx context.Context, k *kube, values *chartValues, r *report) {
+// temporalCheck and aiProvidersCheck are rows of checkToolbox.
+const (
+	temporalCheck    = "temporal"
+	aiProvidersCheck = "ai providers"
+)
+
+// checkToolbox runs the checks from inside the cluster in one toolbox Pod with
+// the configuration of the api: the k8s-preflight checks of PostgreSQL, the
+// migrations and the buckets, the sign-ins of the database roles, what the
+// database tells of the release, the AI providers and the TCP reach of Temporal.
+// Without pods it names the rows that it leaves out.
+func checkToolbox(ctx context.Context, k *kube, values *chartValues, o releaseCheckOptions, r *report) {
+	if !o.pods {
+		rows := []string{databaseCheck, blobCheck, signInCheck, alertsCheck, errorReportsCheck, sandboxStartsCheck, tokenExpiryCheck, temporalCheck}
+		if values.AI.Enabled {
+			rows = append(rows, aiProvidersCheck)
+		}
+		if o.inCluster {
+			rows = append(rows, "in-cluster dependencies")
+		}
+		for _, row := range rows {
+			r.notChecked(row, "--no-pods", "run doctor without --no-pods")
+		}
+		return
+	}
 	box, err := startToolboxMode(ctx, k, values, toolboxWorkload)
 	if err != nil {
-		r.add(checkResult{check: "toolbox Pod", status: statusFail, detail: err.Error(), fix: "nullify selfhosted status; the toolbox Pod runs the schema-runner image of the api Deployment"})
+		r.add(checkResult{check: "toolbox Pod", status: statusFail, detail: err.Error(),
+			fix: "nullify selfhosted status; the toolbox Pod runs the schema-runner image of the api Deployment. When no Pod may be created, run nullify selfhosted doctor --no-pods"})
+		if o.inCluster {
+			probeInstalledIssuer(ctx, k, values, r)
+		}
 		return
 	}
 	defer box.stop(ctx)
 
 	probeKubeAPI(ctx, k, box, values, r)
-	out, err := box.output(ctx, "/usr/local/bin/k8s-preflight", "-phase", "health", "-format", "json", "-checks", "postgres,objectstore")
+	groups := "postgres," + blobFeatures
+	if o.inCluster {
+		groups += "," + blobSample
+	}
+	out, err := box.output(ctx, "/usr/local/bin/k8s-preflight", "-phase", "health", "-format", "json", "-checks", groups)
 	for _, result := range databaseResults(preflightResults(out, err)) {
 		r.add(result)
 	}
@@ -660,25 +878,36 @@ func checkToolboxHealth(ctx context.Context, k *kube, values *chartValues, r *re
 	checkAlerts(ctx, box, values, r)
 	checkErrorReports(ctx, box, values, r)
 	checkSandboxStarts(ctx, box, values, r)
+	checkTokenExpiry(ctx, box, values.tenants(), r)
 
 	if values.AI.Enabled {
 		out, err := box.output(ctx, "/usr/local/bin/llm-preflight")
 		r.add(llmPreflightResult(out, err))
 	}
 
-	address := values.facts.TemporalAddress
+	checkTemporal(ctx, box, values.facts.TemporalAddress, r)
+	if o.inCluster {
+		probeInstalledIssuer(ctx, k, values, r)
+		probeDependencies(ctx, k, box, values, r)
+		checkObjectStorePaths(ctx, k, values, r)
+	}
+}
+
+func checkTemporal(ctx context.Context, box *toolbox, address string, r *report) {
 	host, port, err := hostPort(address)
 	if err == nil {
 		_, err = box.dial(ctx, host, port)
 	}
 	if errors.Is(err, ErrConnectionLost) {
-		r.add(dialNotTested("temporal", address, err))
-	} else if err != nil {
-		r.add(checkResult{check: "temporal", status: statusFail, detail: "no TCP connection to " + address + ": " + err.Error(),
-			fix: "nullify selfhosted logs temporal; with advanced.temporal.mode external check the address, the firewall and the NetworkPolicy egress"})
-	} else {
-		r.pass("temporal", "TCP "+address+" reachable")
+		r.add(dialNotTested(temporalCheck, address, err))
+		return
 	}
+	if err != nil {
+		r.add(checkResult{check: temporalCheck, status: statusFail, detail: "no TCP connection to " + address + ": " + err.Error(),
+			fix: "nullify selfhosted logs temporal; with advanced.temporal.mode external check the address, the firewall and the NetworkPolicy egress"})
+		return
+	}
+	r.pass(temporalCheck, "TCP "+address+" reachable")
 }
 
 // preflightLine is one line of k8s-preflight -format json.
@@ -745,7 +974,7 @@ func lastLines(out []byte, count int) string {
 }
 
 func llmPreflightResult(out []byte, runErr error) checkResult {
-	const check = "ai providers"
+	const check = aiProvidersCheck
 	if runErr != nil {
 		return checkResult{check: check, status: statusFail, detail: strings.TrimSpace(lastLines(out, 3) + " " + runErr.Error()),
 			fix: "check the API key Secrets and the egress to the provider; nullify selfhosted doctor --in-cluster"}
@@ -1138,9 +1367,13 @@ func isFirstImportJob(job, release string) bool {
 	return found && len(digest) == 10 && strings.Trim(digest, "0123456789abcdef") == ""
 }
 
-// isBundleImportJob reports whether job is a Job of the vulndb-bundle CronJob.
+// isBundleImportJob reports whether job is a Job of the vulndb-bundle CronJob,
+// whose name ends with the 8 hex digits of the key of its bundle.
 func isBundleImportJob(job, release string) bool {
-	run, found := strings.CutPrefix(job, name(release, "vulndb-bundle")+"-")
+	run, found := strings.CutPrefix(job, strings.TrimSuffix(release[:min(len(release), keyedImportRelease)], "-")+"-vulndb-bundle-")
+	if key, rest, keyed := strings.Cut(run, "-"); keyed && len(key) == 8 && strings.Trim(key, "0123456789abcdef") == "" {
+		run = rest
+	}
 	return found && run != "" && strings.Trim(run, "0123456789") == ""
 }
 
@@ -1174,46 +1407,165 @@ func checkAIGateway(ctx context.Context, k *kube, r *report) {
 	}
 }
 
-// getForwarded sends a GET through a port-forward to a release object.
+// errNoForward means that kubectl opened no tunnel to the release, so nothing is
+// known about the server.
+var errNoForward = errors.New("no tunnel to the release")
+
+// wantsHTTPS is the answer of a Go server with TLS to a request without it.
+const wantsHTTPS = "Client sent an HTTP request to an HTTPS server"
+
+// getForwarded sends a GET through a port-forward to a release object. A server
+// with the internal TLS gets the request again over TLS.
 func getForwarded(ctx context.Context, k *kube, target, port, path string) (int, []byte, error) {
 	address, stop, err := portForward(ctx, k, target, port)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, fmt.Errorf("%w: %w", errNoForward, err)
 	}
 	defer stop()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+path, nil)
-	if err != nil {
-		return 0, nil, err
+	status, body, err := getLocal(ctx, "http://"+address+path)
+	if status == http.StatusBadRequest && strings.Contains(string(body), wantsHTTPS) {
+		status, body, err = getLocal(ctx, "https://"+address+path)
 	}
-	client := &http.Client{Timeout: 30 * time.Second}
-	response, err := client.Do(request)
 	if err != nil {
 		return 0, nil, fmt.Errorf("GET %s on %s: %w", path, target, err)
 	}
-	defer func() { _ = response.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-	if err != nil {
-		return 0, nil, fmt.Errorf("read GET %s on %s: %w", path, target, err)
-	}
-	return response.StatusCode, body, nil
+	return status, body, nil
 }
 
-// certificateResult judges a certificate by its expiry.
-func certificateResult(check string, cert *x509.Certificate, now time.Time) checkResult {
+// getLocal sends a GET to the local end of a port-forward. The Kubernetes API
+// proves which Pod is at the other end, and the certificate names the Service and
+// not this address, so the certificate is not checked.
+func getLocal(ctx context.Context, address string) (int, []byte, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	transport := &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}} //nolint:gosec // the tunnel ends in the Pod that the Kubernetes API selected
+	response, err := (&http.Client{Timeout: 30 * time.Second, Transport: transport}).Do(request)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	return response.StatusCode, body, err
+}
+
+// Sources of a certificate: what renews it.
+const (
+	sourceCertManager = "certManager"
+	sourceCNPG        = "cloudnativepg"
+	sourceNullify     = "nullify"
+	sourceCustomer    = "customer"
+)
+
+// certificateRenewal is when a certificate that still has not been renewed gets
+// a warning, and how to renew it.
+type certificateRenewal struct {
+	limit time.Duration
+	fix   string
+}
+
+// certificateRenewals has a renewal for each source. The limit of a controller is
+// shorter than the time before the end at which it renews: cert-manager renews the
+// Temporal certificates 15 days before the end.
+var certificateRenewals = map[string]certificateRenewal{
+	sourceCertManager: {limit: 10 * 24 * time.Hour, fix: "kubectl describe certificate and kubectl describe certificaterequest show why cert-manager did not renew it"},
+	sourceCNPG:        {limit: 7 * 24 * time.Hour, fix: "the log of the CloudNativePG operator shows why it did not renew it"},
+	sourceNullify: {limit: 30 * 24 * time.Hour,
+		fix: "delete the Secret, make a new one with nullify selfhosted secrets init --apply, and restart the workloads of the release: it does not answer until they run again"},
+	sourceCustomer: {limit: 30 * 24 * time.Hour, fix: "renew the certificate, and replace the old one"},
+}
+
+// errNoCertificatePEM is the error of a file without a certificate.
+var errNoCertificatePEM = errors.New("no PEM certificate")
+
+// pemCertificates returns each certificate of a PEM file.
+func pemCertificates(data []byte) ([]*x509.Certificate, error) {
+	var certs []*x509.Certificate
+	for block, rest := pem.Decode(data); block != nil; block, rest = pem.Decode(rest) {
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, err
+		}
+		certs = append(certs, cert)
+	}
+	if len(certs) == 0 {
+		return nil, errNoCertificatePEM
+	}
+	return certs, nil
+}
+
+func endsFirst(a, b *x509.Certificate) int { return a.NotAfter.Compare(b.NotAfter) }
+
+// certificateResult judges a certificate by its expiry and by what renews it.
+func certificateResult(check string, cert *x509.Certificate, source string, now time.Time) checkResult {
+	renewal := certificateRenewals[source]
 	left := cert.NotAfter.Sub(now)
-	detail := fmt.Sprintf("%s expires %s", cert.Subject.CommonName, cert.NotAfter.UTC().Format(time.DateOnly))
+	detail := fmt.Sprintf("%s expires %s", firstNonEmpty(cert.Subject.CommonName, cert.Subject.String()), cert.NotAfter.UTC().Format(time.DateOnly))
 	switch {
 	case left <= 0:
-		return checkResult{check: check, status: statusFail, detail: detail + " (expired)", fix: "renew the certificate"}
-	case left < certificateWarning:
-		return checkResult{check: check, status: statusWarn, detail: fmt.Sprintf("%s (%d days left)", detail, int(left.Hours()/24)), fix: "renew the certificate"}
+		return checkResult{check: check, status: statusFail, detail: detail + " (expired)", fix: renewal.fix}
+	case left < renewal.limit:
+		return checkResult{check: check, status: statusWarn, detail: fmt.Sprintf("%s (%d days left)", detail, int(left.Hours()/24)), fix: renewal.fix}
 	}
 	return checkResult{check: check, status: statusPass, detail: detail}
 }
 
-// checkCertificates checks the TLS Secrets of the release Ingresses and the
-// certificates and CAs of the internal MinIO and PostgreSQL.
+// caBundleResult judges the CAs of a bundle. An ended CA next to a valid one is
+// usual while a CA is replaced, so it is a warning.
+func caBundleResult(check string, cas []*x509.Certificate, source string, now time.Time) checkResult {
+	result := certificateResult(check, slices.MinFunc(cas, endsFirst), source, now)
+	if last := slices.MaxFunc(cas, endsFirst); result.status == statusFail && last.NotAfter.After(now) {
+		result.status = statusWarn
+		result.detail += "; another CA of the bundle is valid until " + last.NotAfter.UTC().Format(time.DateOnly)
+		result.fix = "remove the expired CA when no server uses a certificate that it signed"
+	}
+	return result
+}
+
+// checkCertificates checks each certificate that the release serves or uses: those
+// of its Ingresses, else the ones that its hosts serve, those of the servers inside
+// the cluster, and the CAs that it trusts.
 func checkCertificates(ctx context.Context, k *kube, values *chartValues, now time.Time, r *report) {
+	const check = "certificates"
+	before := len(r.results)
+	secrets := slices.Clone(values.facts.TLSSecrets)
+	if values.facts.TLSSecrets == nil {
+		r.notChecked(check, "the chart does not list the Secrets with a certificate", upgradeForFacts)
+	}
+	if values.Ingress.Mode == "ingress" && values.TLS.Mode != "upstream" {
+		ingress, err := ingressCertificates(ctx, k, values)
+		if err != nil {
+			r.fail("ingress certificate", err.Error())
+		}
+		secrets = append(secrets, ingress...)
+	} else {
+		checkServedCertificates(ctx, k.opts.network(), values, now, r)
+	}
+
+	slices.SortStableFunc(secrets, func(a, b tlsSecretFact) int { return strings.Compare(a.Secret, b.Secret) })
+	for _, secret := range secrets {
+		checkCertificateSecret(ctx, k, secret, now, r)
+	}
+	checkTrustedCAs(ctx, k, values, now, r)
+	if len(r.results) == before {
+		r.skip(check, "the release has no certificate of its own")
+	}
+}
+
+// ingressCertificateSource is what renews the certificate of the public hosts.
+func (v *chartValues) ingressCertificateSource() string {
+	if v.TLS.Mode == "certManager" {
+		return sourceCertManager
+	}
+	return sourceCustomer
+}
+
+// ingressCertificates are the TLS Secrets of the Ingresses of the release.
+func ingressCertificates(ctx context.Context, k *kube, values *chartValues) ([]tlsSecretFact, error) {
 	var ingresses struct {
 		Items []struct {
 			Spec struct {
@@ -1223,55 +1575,81 @@ func checkCertificates(ctx context.Context, k *kube, values *chartValues, now ti
 			} `json:"spec"`
 		} `json:"items"`
 	}
-	secrets := map[string][]string{}
-	if values.Ingress.Mode == "ingress" {
-		if err := k.getJSON(ctx, &ingresses, "ingress", "--selector", releaseSelector(k.release)); err != nil {
-			r.fail("ingress certificate", err.Error())
-		}
-		for _, ingress := range ingresses.Items {
-			for _, tls := range ingress.Spec.TLS {
-				if tls.SecretName != "" {
-					secrets[tls.SecretName] = []string{"tls.crt"}
-				}
+	if err := k.getJSON(ctx, &ingresses, "ingress", "--selector", releaseSelector(k.release)); err != nil {
+		return nil, err
+	}
+	names := map[string]bool{}
+	for _, ingress := range ingresses.Items {
+		for _, tls := range ingress.Spec.TLS {
+			if tls.SecretName != "" {
+				names[tls.SecretName] = true
 			}
 		}
 	}
-	if values.facts.Blob.TLSSecret != "" {
-		secrets[values.facts.Blob.TLSSecret] = []string{"tls.crt", "ca.crt"}
+	var secrets []tlsSecretFact
+	for _, secret := range sortedKeys(names) {
+		secrets = append(secrets, tlsSecretFact{Secret: secret, Keys: []string{"tls.crt"}, Use: "Ingress", Source: values.ingressCertificateSource()})
 	}
-	if secret := values.facts.PostgresTLS.Secret; secret != "" {
-		secrets[secret] = []string{"tls.crt", "ca.crt"}
+	return secrets, nil
+}
+
+func checkCertificateSecret(ctx context.Context, k *kube, secret tlsSecretFact, now time.Time, r *report) {
+	var object struct {
+		Data map[string]string `json:"data"`
 	}
-	for _, secret := range sortedKeys(secrets) {
-		var object struct {
-			Data map[string]string `json:"data"`
-		}
-		if err := k.getJSON(ctx, &object, "secret", secret); err != nil {
-			r.add(checkResult{check: "certificate " + secret, status: statusFail, detail: err.Error(), fix: "with tls.mode certManager: kubectl describe certificate"})
+	if err := k.getJSON(ctx, &object, "secret", secret.Secret); err != nil {
+		r.add(checkResult{check: "certificate " + secret.Secret, status: statusFail, detail: secret.Use + ": " + err.Error(), fix: certificateRenewals[secret.Source].fix})
+		return
+	}
+	for _, key := range secret.Keys {
+		check := "certificate " + secret.Secret + " " + key
+		data, err := base64.StdEncoding.DecodeString(object.Data[key])
+		if err != nil {
+			r.fail(check, err.Error())
 			continue
 		}
-		for _, key := range secrets[secret] {
-			check := "certificate " + secret + " " + key
-			data, err := base64.StdEncoding.DecodeString(object.Data[key])
-			block, _ := pem.Decode(data)
-			if err != nil || block == nil {
-				r.fail(check, "no PEM certificate")
-				continue
-			}
-			cert, err := x509.ParseCertificate(block.Bytes)
-			if err != nil {
-				r.fail(check, err.Error())
-				continue
-			}
-			r.add(certificateResult(check, cert, now))
+		certs, err := pemCertificates(data)
+		switch {
+		case err != nil:
+			r.fail(check, err.Error())
+		case key == "ca.crt":
+			r.add(caBundleResult(check, certs, secret.Source, now))
+		default:
+			r.add(certificateResult(check, slices.MinFunc(certs, endsFirst), secret.Source, now))
 		}
-	}
-	if len(secrets) == 0 {
-		r.skip("certificates", "no ingress TLS Secret (tls.mode upstream or gateway) and no TLS of the internal MinIO or PostgreSQL")
 	}
 }
 
-// pendingJobs lists the Pods of Jobs that have waited longer than the limit.
+// checkTrustedCAs checks the CAs of advanced.trust.
+func checkTrustedCAs(ctx context.Context, k *kube, values *chartValues, now time.Time, r *report) {
+	add := func(option, bundle string) {
+		check := "certificate " + option
+		cas, err := pemCertificates([]byte(bundle))
+		if err != nil {
+			r.fail(check, err.Error())
+			return
+		}
+		r.add(caBundleResult(check, cas, sourceCustomer, now))
+	}
+	trust := values.Advanced.Trust
+	if trust.CABundle != "" {
+		add("advanced.trust.caBundle", trust.CABundle)
+	}
+	if trust.CAConfigMap == "" {
+		return
+	}
+
+	const option = "advanced.trust.caConfigMap"
+	var object struct {
+		Data map[string]string `json:"data"`
+	}
+	if err := k.getJSON(ctx, &object, "configmap", trust.CAConfigMap); err != nil {
+		r.fail("certificate "+option, err.Error())
+		return
+	}
+	add(option, strings.Join(mapValues(object.Data), "\n"))
+}
+
 // pendingJobs names the Job Pods that are Pending too long. A Pod that cannot
 // start, such as one whose image does not pull, is stuck; every other one
 // waits for capacity, which a busy small cluster does on its own.
@@ -1364,14 +1742,21 @@ type kubeletSummary struct {
 }
 
 // checkVolumes reads the usage of every PVC of the release Pods from the
-// kubelet stats of their nodes through the API server proxy.
+// kubelet stats of their nodes through the API server proxy. For a claim without
+// stats, it asks a container that mounts it.
 func checkVolumes(ctx context.Context, k *kube, pods podList, r *report) {
 	claims := map[string]bool{}
 	nodes := map[string]bool{}
 	for _, p := range pods.Items {
+		if p.Status.Phase == "Succeeded" || p.Status.Phase == "Failed" || cmp.Or(p.Metadata.Namespace, k.namespace) != k.namespace {
+			continue
+		}
 		for _, volume := range p.Spec.Volumes {
-			if volume.PersistentVolumeClaim != nil && p.Spec.NodeName != "" {
-				claims[volume.PersistentVolumeClaim.ClaimName] = true
+			if volume.PersistentVolumeClaim == nil {
+				continue
+			}
+			claims[volume.PersistentVolumeClaim.ClaimName] = true
+			if p.Spec.NodeName != "" {
 				nodes[p.Spec.NodeName] = true
 			}
 		}
@@ -1380,7 +1765,8 @@ func checkVolumes(ctx context.Context, k *kube, pods podList, r *report) {
 		r.skip("volumes", "no PVC in the release")
 		return
 	}
-	found := map[string]bool{}
+
+	var problems []string
 	for _, node := range sortedKeys(nodes) {
 		out, err := k.kubectl(ctx, "get", "--raw", "/api/v1/nodes/"+node+"/proxy/stats/summary")
 		var summary kubeletSummary
@@ -1388,62 +1774,146 @@ func checkVolumes(ctx context.Context, k *kube, pods podList, r *report) {
 			err = json.Unmarshal(out, &summary)
 		}
 		if err != nil {
-			r.add(checkResult{check: "volumes on " + node, status: statusWarn, detail: "cannot read the kubelet stats: " + err.Error(), fix: "needs get on nodes/proxy"})
+			problems = append(problems, "the kubelet stats of node "+node+": "+err.Error())
 			continue
 		}
 		for _, p := range summary.Pods {
 			for _, volume := range p.Volume {
-				if volume.PVCRef == nil || volume.PVCRef.Namespace != k.namespace || !claims[volume.PVCRef.Name] || found[volume.PVCRef.Name] {
+				if volume.PVCRef == nil || volume.PVCRef.Namespace != k.namespace || !claims[volume.PVCRef.Name] {
 					continue
 				}
-				found[volume.PVCRef.Name] = true
+				delete(claims, volume.PVCRef.Name)
 				r.add(volumeResult("volume "+volume.PVCRef.Name, volume.UsedBytes, volume.CapacityBytes))
 			}
 		}
 	}
+
+	sizes := claimSizes(ctx, k, claims)
+	for _, claim := range sortedKeys(claims) {
+		used, capacity, err := mountedUsage(ctx, k, pods, claim)
+		if err != nil {
+			problems = append(problems, claim+": "+err.Error())
+			continue
+		}
+		delete(claims, claim)
+		result := volumeResult("volume "+claim, used, capacity)
+		if size := sizes[claim]; size > 0 && capacity > size+size/10 {
+			result.detail += fmt.Sprintf("; the claim is %s, and the volume shares the disk of its node", gib(size))
+			result.fix = "free or add disk space on the node of this volume"
+		}
+		r.add(result)
+	}
+	if len(claims) > 0 {
+		r.notChecked("volumes not read", "the use of "+strings.Join(sortedKeys(claims), ", ")+" is not known: "+strings.Join(problems, "; "),
+			"watch them with the tools of your storage; your account reads the use with get on nodes/proxy or create on pods/exec")
+	}
 }
 
-// volumez is the /volumez answer of a gitmirror shard.
-type volumez struct {
-	Root           string  `json:"root"`
-	CapacityBytes  uint64  `json:"capacityBytes"`
-	UsedBytes      uint64  `json:"usedBytes"`
-	AvailableBytes uint64  `json:"availableBytes"`
-	UsedRatio      float64 `json:"usedRatio"`
+// claimSizes returns the capacity of the claims. It is empty when the claims
+// cannot be read: only a note about a shared disk needs it.
+func claimSizes(ctx context.Context, k *kube, claims map[string]bool) map[string]uint64 {
+	if len(claims) == 0 {
+		return nil
+	}
+	var list struct {
+		Items []struct {
+			Metadata objectMeta `json:"metadata"`
+			Status   struct {
+				Capacity map[string]string `json:"capacity"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if err := k.getJSON(ctx, &list, "persistentvolumeclaims"); err != nil {
+		return nil
+	}
+	sizes := map[string]uint64{}
+	for _, item := range list.Items {
+		if size, err := parseMemory(item.Status.Capacity["storage"]); err == nil && size > 0 {
+			sizes[item.Metadata.Name] = uint64(size)
+		}
+	}
+	return sizes
 }
 
-// checkGitMirror reads the volume of every gitmirror shard in the shard Pod.
+var errNotMounted = errors.New("no running container mounts it")
+
+// mountedUsage asks a running container that mounts claim for the use of its file
+// system.
+func mountedUsage(ctx context.Context, k *kube, pods podList, claim string) (used, capacity uint64, err error) {
+	pod, container, path := pods.mountOf(claim)
+	if pod == "" {
+		return 0, 0, errNotMounted
+	}
+	out, err := k.execOutput(ctx, pod, container, "df", "-Pk", path)
+	if err != nil {
+		return 0, 0, err
+	}
+	return parseDF(out)
+}
+
+// mountOf returns a running container that mounts claim, and the path.
+func (l podList) mountOf(claim string) (pod, container, path string) {
+	for _, p := range l.Items {
+		volumes := map[string]bool{}
+		for _, volume := range p.Spec.Volumes {
+			if volume.PersistentVolumeClaim != nil && volume.PersistentVolumeClaim.ClaimName == claim {
+				volumes[volume.Name] = true
+			}
+		}
+		for _, c := range p.Spec.Containers {
+			running := slices.ContainsFunc(p.Status.ContainerStatuses, func(s containerStatus) bool { return s.Name == c.Name && s.State.Running != nil })
+			for _, mount := range c.VolumeMounts {
+				if running && volumes[mount.Name] {
+					return p.Metadata.Name, c.Name, mount.MountPath
+				}
+			}
+		}
+	}
+	return "", "", ""
+}
+
+// parseDF reads the use of the file system in the last line of df -Pk.
+func parseDF(out []byte) (used, capacity uint64, err error) {
+	fields := strings.Fields(lastLines(out, 1))
+	if len(fields) < 6 {
+		return 0, 0, fmt.Errorf("%w: df printed %q", ErrCommand, cell(string(out)))
+	}
+	blocks, blocksErr := strconv.ParseUint(fields[1], 10, 64)
+	usedBlocks, usedErr := strconv.ParseUint(fields[2], 10, 64)
+	if err := errors.Join(blocksErr, usedErr); err != nil {
+		return 0, 0, fmt.Errorf("read the output of df: %w", err)
+	}
+	return usedBlocks << 10, blocks << 10, nil
+}
+
+// checkGitMirror checks that the router of the git mirror exists and that each
+// shard is ready. checkVolumes reads the volumes of the shards.
 func checkGitMirror(ctx context.Context, k *kube, r *report) {
+	const check = "gitmirror"
 	router := name(k.release, "gitmirror-router")
 	out, err := k.kubectlIn(ctx, "get", "deployment", router, "--ignore-not-found", "--output=name")
 	if err != nil {
-		r.fail("gitmirror", err.Error())
+		r.fail(check, err.Error())
 		return
 	}
 	if strings.TrimSpace(string(out)) == "" {
-		r.skip("gitmirror", "not installed")
+		r.skip(check, "not installed")
 		return
 	}
-	var shards podList
-	if err := k.getJSON(ctx, &shards, "pods", "--selector", releaseSelector(k.release)+",app.kubernetes.io/component=gitmirror-shard"); err != nil {
-		r.fail("gitmirror", err.Error())
+
+	var shards rolloutItem
+	if err := k.getJSON(ctx, &shards, "statefulset", name(k.release, "gitmirror-shard")); err != nil {
+		r.fail(check, err.Error())
 		return
 	}
-	if len(shards.Items) == 0 {
-		r.add(checkResult{check: "gitmirror", status: statusFail, detail: "no shard Pod", fix: "nullify selfhosted status"})
+	wanted := 1
+	if shards.Spec.Replicas != nil {
+		wanted = *shards.Spec.Replicas
+	}
+	detail := fmt.Sprintf("%d of %d shards ready", shards.Status.ReadyReplicas, wanted)
+	if shards.Status.ReadyReplicas < max(wanted, 1) {
+		r.add(checkResult{check: check, status: statusFail, detail: detail, fix: "nullify selfhosted logs gitmirror-shard"})
 		return
 	}
-	for _, shard := range shards.Items {
-		check := "gitmirror volume " + shard.Metadata.Name
-		out, err := k.execOutput(ctx, shard.Metadata.Name, "gitmirror-shard", "wget", "-qO-", "http://127.0.0.1:8080/volumez")
-		var volume volumez
-		if err == nil {
-			err = json.Unmarshal(out, &volume)
-		}
-		if err != nil {
-			r.add(checkResult{check: check, status: statusFail, detail: "GET /volumez: " + err.Error(), fix: "the shard cannot read its volume: nullify selfhosted logs gitmirror-shard"})
-			continue
-		}
-		r.add(volumeResult(check, volume.UsedBytes, volume.CapacityBytes))
-	}
+	r.pass(check, detail)
 }

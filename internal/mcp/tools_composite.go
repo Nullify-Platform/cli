@@ -96,7 +96,7 @@ func registerCompositeTools(s *server.MCPServer, c *api.Client, d Defaults) {
 
 	s.AddTool(
 		readOnlyTool("get_security_trends",
-			mcp.WithDescription("Security metrics: current posture overview plus how it has changed over time."),
+			mcp.WithDescription("Security metrics: current posture overview plus how it has changed over time. "+findings.PushScopeDescription),
 			mcp.WithString("period", mcp.Description("Time period"), mcp.Enum("7d", "30d", "90d", "365d")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {

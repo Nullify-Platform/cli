@@ -10495,10 +10495,10 @@ func (c *Client) ListAdminSettingsAiLimitsDefaults(ctx context.Context, in ListA
 type UpdateAdminSettingsAiLimitsDefaultsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	AllowedModels []string `json:"allowedModels,omitzero"`
-	DailyLimitCents *int `json:"dailyLimitCents,omitempty"`
+	DailyLimitMicrocredits *int `json:"dailyLimitMicrocredits,omitempty"`
 	Enabled *bool `json:"enabled,omitempty"`
 	EnforcementMode string `json:"enforcementMode"`
-	MonthlyLimitCents *int `json:"monthlyLimitCents,omitempty"`
+	MonthlyLimitMicrocredits *int `json:"monthlyLimitMicrocredits,omitempty"`
 	Reason *string `json:"reason,omitempty"`
 	SoftWarningPct int32 `json:"softWarningPct"`
 	models.RequestScope
@@ -10525,18 +10525,18 @@ func (c *Client) UpdateAdminSettingsAiLimitsDefaults(ctx context.Context, in Upd
 
 	bodyBytes, err := json.Marshal(struct {
 		AllowedModels []string `json:"allowedModels,omitzero"`
-		DailyLimitCents *int `json:"dailyLimitCents,omitempty"`
+		DailyLimitMicrocredits *int `json:"dailyLimitMicrocredits,omitempty"`
 		Enabled *bool `json:"enabled,omitempty"`
 		EnforcementMode string `json:"enforcementMode"`
-		MonthlyLimitCents *int `json:"monthlyLimitCents,omitempty"`
+		MonthlyLimitMicrocredits *int `json:"monthlyLimitMicrocredits,omitempty"`
 		Reason *string `json:"reason,omitempty"`
 		SoftWarningPct int32 `json:"softWarningPct"`
 	}{
 		AllowedModels: in.AllowedModels,
-		DailyLimitCents: in.DailyLimitCents,
+		DailyLimitMicrocredits: in.DailyLimitMicrocredits,
 		Enabled: in.Enabled,
 		EnforcementMode: in.EnforcementMode,
-		MonthlyLimitCents: in.MonthlyLimitCents,
+		MonthlyLimitMicrocredits: in.MonthlyLimitMicrocredits,
 		Reason: in.Reason,
 		SoftWarningPct: in.SoftWarningPct,
 	})
@@ -10645,10 +10645,10 @@ type UpdateAdminSettingsAiLimitsUsersUserIdInput struct {
 	UserID string `path:"userId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	AllowedModels []string `json:"allowedModels,omitzero"`
-	DailyLimitCents *int `json:"dailyLimitCents,omitempty"`
+	DailyLimitMicrocredits *int `json:"dailyLimitMicrocredits,omitempty"`
 	EnforcementMode *string `json:"enforcementMode,omitempty"`
 	IsBlocked *bool `json:"isBlocked,omitempty"`
-	MonthlyLimitCents *int `json:"monthlyLimitCents,omitempty"`
+	MonthlyLimitMicrocredits *int `json:"monthlyLimitMicrocredits,omitempty"`
 	OverrideUntil *string `json:"overrideUntil,omitempty"`
 	Reason *string `json:"reason,omitempty"`
 	SoftWarningPct *int `json:"softWarningPct,omitempty"`
@@ -10677,19 +10677,19 @@ func (c *Client) UpdateAdminSettingsAiLimitsUsersUserId(ctx context.Context, in 
 
 	bodyBytes, err := json.Marshal(struct {
 		AllowedModels []string `json:"allowedModels,omitzero"`
-		DailyLimitCents *int `json:"dailyLimitCents,omitempty"`
+		DailyLimitMicrocredits *int `json:"dailyLimitMicrocredits,omitempty"`
 		EnforcementMode *string `json:"enforcementMode,omitempty"`
 		IsBlocked *bool `json:"isBlocked,omitempty"`
-		MonthlyLimitCents *int `json:"monthlyLimitCents,omitempty"`
+		MonthlyLimitMicrocredits *int `json:"monthlyLimitMicrocredits,omitempty"`
 		OverrideUntil *string `json:"overrideUntil,omitempty"`
 		Reason *string `json:"reason,omitempty"`
 		SoftWarningPct *int `json:"softWarningPct,omitempty"`
 	}{
 		AllowedModels: in.AllowedModels,
-		DailyLimitCents: in.DailyLimitCents,
+		DailyLimitMicrocredits: in.DailyLimitMicrocredits,
 		EnforcementMode: in.EnforcementMode,
 		IsBlocked: in.IsBlocked,
-		MonthlyLimitCents: in.MonthlyLimitCents,
+		MonthlyLimitMicrocredits: in.MonthlyLimitMicrocredits,
 		OverrideUntil: in.OverrideUntil,
 		Reason: in.Reason,
 		SoftWarningPct: in.SoftWarningPct,

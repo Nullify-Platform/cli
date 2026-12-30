@@ -448,3 +448,13 @@ func TestGuestEnvKeepsOnlyAllowedVariables(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexGuestUsesSessionPolicyAndOpenAIRelay(t *testing.T) {
+	start := `{"sessionId":"abcd","mode":"coding","backend":"codex","providers":["openai"],"skipPermissions":true}`
+	g, err := LoadGuest(guestEnviron(t, start, map[string]string{GuestModelURLPrefix + "OPENAI": "http://127.0.0.1:4102"}))
+	require.NoError(t, err)
+	req := g.sessionRequest()
+	require.True(t, req.SkipPermissions)
+	require.Equal(t, "http://127.0.0.1:4102/v1", req.Env["OPENAI_BASE_URL"])
+	require.Equal(t, guestRelayToken, req.Env["OPENAI_API_KEY"])
+}

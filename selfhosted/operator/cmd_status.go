@@ -306,7 +306,7 @@ func clusterFacts(ctx context.Context, k *kube, result *StatusResult) {
 	if metadata, err := readReleaseMetadata(ctx, k); err == nil {
 		result.Revision, result.ChartVersion = metadata.Revision, metadata.Version
 	}
-	if facts, err := readInstalledFacts(ctx, k); err == nil {
+	if facts, err := readFacts(ctx, k); err == nil {
 		result.Version, result.MigrationVersion = facts.Version, facts.MigrationKey
 	}
 	if lease, err := readLease(ctx, k); err == nil {

@@ -51,6 +51,9 @@ func machineArgs(cmd *cobra.Command) []string {
 		args = append(args, "advanced.x=1")
 	}
 	args = append(args, "--output", "json", "--kube-context", "west")
+	if cmd.Flags().Lookup("tenant") != nil {
+		args = append(args, "--tenant", "GitHub-1234")
+	}
 	if cmd.Flags().Lookup("apply") != nil {
 		args = append(args, "--apply")
 	}

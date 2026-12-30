@@ -637,21 +637,22 @@ func (v *chartValues) postgresArchive() string {
 }
 
 // sharedBackupWarning names the backup stores that a release restored on a
-// cluster without it takes over from the installation of the backup. It is
-// empty when the release makes no scheduled backups.
-func sharedBackupWarning(k *kube, target *chartValues) string {
+// cluster without it uses together with the installation of the backup. Its
+// PostgreSQL archive goes to the folder newArchive, apart from the one of that
+// installation. It is empty when the release makes no scheduled backups.
+func sharedBackupWarning(k *kube, target *chartValues, newArchive string) string {
 	var stores []string
 	if store := target.Advanced.Backup; store.Enabled && store.Bucket != "" {
-		stores = append(stores, "its scheduled backups to bucket "+store.Bucket)
+		stores = append(stores, "The restored release writes its scheduled backups to bucket "+store.Bucket+" and deletes expired backups there, as the installation of the backup does. "+
+			"If that installation still exists, do not add --apply: use --rehearsal with -f and other backup stores")
 	}
 	if path := target.postgresArchive(); path != "" {
-		stores = append(stores, "its PostgreSQL archive to "+path)
+		stores = append(stores, "The PostgreSQL archive of the restored release starts in the new folder "+newArchive+" of "+path+". The archive of the installation of the backup stays as it is")
 	}
 	if len(stores) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("WARNING: release %s is not on this cluster. The restored release writes %s, and deletes expired backups there, as the installation of the backup does. "+
-		"If that installation still exists, do not add --apply: use --rehearsal with -f and other backup stores", k.release, strings.Join(stores, " and "))
+	return fmt.Sprintf("WARNING: release %s is not on this cluster. %s", k.release, strings.Join(stores, ". "))
 }
 
 // checkRehearsal refuses a rehearsal that would use a database server, a
@@ -747,15 +748,13 @@ func checkRehearsalLicense(ctx context.Context, k *kube, o restoreOptions, targe
 	return nil
 }
 
-// licenseStateTable is the table of the app database that keeps the licence
-// state of the install.
-const licenseStateTable = "billing_license_state"
+// licenseTrackingSQL prints the tables with the licence state and the counted
+// use of the install that the app database has.
+const licenseTrackingSQL = "SELECT t FROM unnest(ARRAY['billing_license_state', 'billing_license_credit_use']) t WHERE to_regclass(t) IS NOT NULL"
 
-// licenseTrackingSQL prints t when the database has licenseStateTable.
-const licenseTrackingSQL = "SELECT to_regclass('" + licenseStateTable + "') IS NOT NULL"
-
-// checkBackupTracksLicense refuses to restore the app database from a dump
-// without licenseStateTable into a database that has it. It reads the
+// checkBackupTracksLicense refuses to restore the app database when the restore
+// would drop its licence state or its counted use: the dump lacks a table that the
+// database has, or the chart does not say how to keep them. It reads the
 // database and the table of contents of the dump, and changes nothing.
 func checkBackupTracksLicense(ctx context.Context, k *kube, values *chartValues, dir string, databases []string) error {
 	app := values.Advanced.PostgreSQL.Databases.App
@@ -772,8 +771,12 @@ func checkBackupTracksLicense(ctx context.Context, k *kube, values *chartValues,
 	if err := box.psql(ctx, nil, &out, append([]string{"-XAtqc", licenseTrackingSQL}, databaseArgs(values, app)...)...); err != nil {
 		return fmt.Errorf("read the tables of database %s: %w", app, err)
 	}
-	if strings.TrimSpace(out.String()) != "t" {
+	tracked := strings.Fields(out.String())
+	if len(tracked) == 0 {
 		return nil
+	}
+	if sql := values.facts.LicenseStateSQL; sql.Keep == "" || sql.Merge == "" {
+		return fmt.Errorf("%w: the chart of release %s has no SQL that keeps the licence state in a restore. Upgrade the chart first. Nothing changed", ErrInvalidOption, k.release)
 	}
 
 	toc, err := box.dumpTOC(ctx, filepath.Join(dir, "databases", app+".dump"))
@@ -782,9 +785,12 @@ func checkBackupTracksLicense(ctx context.Context, k *kube, values *chartValues,
 	}
 	for _, line := range strings.Split(toc, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) >= 6 && fields[3] == "TABLE" && fields[5] == licenseStateTable {
-			return nil
+		if len(fields) >= 6 && fields[3] == "TABLE" {
+			tracked = slices.DeleteFunc(tracked, func(table string) bool { return table == fields[5] })
 		}
+	}
+	if len(tracked) == 0 {
+		return nil
 	}
 	return fmt.Errorf("%w: the backup predates licence tracking; restore a newer backup or contact Nullify. Nothing changed", ErrInvalidBackup)
 }

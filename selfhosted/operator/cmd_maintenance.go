@@ -60,40 +60,50 @@ func (f *sourceFlags) add(flags *pflag.FlagSet) {
 	flags.StringVar(&f.cacheDir, "release-cache", "", "local release cache (default ~/.nullify/selfhosted/releases)")
 }
 
+// explicitSource reports whether --license or --dist-url, and not only the
+// install profile, tells where releases come from.
+func (s *settings) explicitSource() bool {
+	return (s.g.license != "" && !s.g.licenseFromProfile) || (s.g.distURL != "" && !s.g.distURLFromProfile)
+}
+
 // clusterIsAirgapped reports whether the installed release in the cluster is
-// air-gapped when neither --license nor --dist-url was explicitly passed.
-func (s *settings) clusterIsAirgapped(ctx context.Context, cmd *cobra.Command) bool {
-	if (s.g.license != "" && !s.g.licenseFromProfile) || (s.g.distURL != "" && !s.g.distURLFromProfile) {
-		return false
+// air-gapped when neither --license nor --dist-url was explicitly passed. A
+// licence of the install profile answers for a cluster that cannot be read.
+func (s *settings) clusterIsAirgapped(ctx context.Context, cmd *cobra.Command) (bool, error) {
+	if s.explicitSource() {
+		return false, nil
 	}
 	k, err := s.kube(cmd)
 	if err != nil {
-		return false
+		return false, nil //nolint:nilerr // the licence decides, and a licence in the cluster fails with the same error
 	}
-	return releaseIsAirgapped(ctx, k)
+	airgapped, err := releaseIsAirgapped(ctx, k)
+	if s.hasLocalLicense() {
+		return airgapped, nil
+	}
+	return airgapped, err
 }
 
-func releaseIsAirgapped(ctx context.Context, k *kube) bool {
-	if k == nil {
-		return false
+// releaseIsAirgapped reports whether the installed release never calls Nullify.
+// A cluster without the release has no air-gapped release.
+func releaseIsAirgapped(ctx context.Context, k *kube) (bool, error) {
+	_, raw, err := installedValues(ctx, k)
+	if helmKnowsNoRelease(err) {
+		return false, nil
 	}
-	if values, raw, err := installedValues(ctx, k); err == nil {
-		billingMode, _ := lookupValue(raw, []string{"billing", "mode"})
-		if billingMode == string(BillingModeOffline) || values.InstallProfile().IsAirgapped() {
-			return true
-		}
+	if err != nil {
+		return false, fmt.Errorf("find out whether the release is air-gapped: %w", err)
 	}
-	if values, err := installedRelease(ctx, k); err == nil && values.InstallProfile().IsAirgapped() {
-		return true
-	}
-	return false
+	mode, _ := lookupValue(raw, []string{"billing", "mode"})
+	return mode == string(BillingModeOffline), nil
 }
 
 // source returns the verified release source. It reads the local release
 // cache and, on a connected install, the distribution service of --dist-url
 // or of the licence region. The licence file comes from --license, else from
-// the licence Secret of the release. Without a licence and without
-// --dist-url, only the local release cache is used.
+// the licence Secret of the release. Only an air-gapped profile, release or
+// licence uses the cache alone: a licence that cannot be read is an error,
+// because the cache can miss the newest releases.
 func (f *sourceFlags) source(ctx context.Context, s *settings, k *kube) (releaseSource, error) {
 	keys, err := s.releaseKeys()
 	if err != nil {
@@ -109,23 +119,21 @@ func (f *sourceFlags) source(ctx context.Context, s *settings, k *kube) (release
 	if !s.installProfile().CanCallDistribution() {
 		return src, nil
 	}
-	explicitLicense := s.g.license != "" && !s.g.licenseFromProfile
-	explicitDistURL := s.g.distURL != "" && !s.g.distURLFromProfile
-	if k != nil && !explicitLicense && !explicitDistURL && releaseIsAirgapped(ctx, k) {
-		return src, nil
+	if k != nil && !s.explicitSource() {
+		airgapped, err := releaseIsAirgapped(ctx, k)
+		if err != nil {
+			return nil, err
+		}
+		if airgapped {
+			return src, nil
+		}
 	}
 
 	lic, err := s.installedLicense(ctx, k)
 	if err != nil {
-		if !errors.Is(err, ErrLicenseInvalid) && !explicitDistURL {
-			return src, nil
-		}
-		return nil, err
+		return nil, s.licenseNeeded(err)
 	}
 	if !s.installProfileFor(lic.claims).CanCallDistribution() {
-		return src, nil
-	}
-	if _, err := s.distributionURL(lic.claims); errors.Is(err, ErrInvalidOption) {
 		return src, nil
 	}
 	if src.channel, err = s.channel(ctx, lic, forOperation); err != nil {
@@ -183,6 +191,10 @@ type journalResult struct {
 	To      string   `json:"to,omitempty"`
 	Steps   []string `json:"steps,omitempty"`
 	Journal *journal `json:"journal,omitempty"`
+	// RequiredActions are what a person does before the upgrade.
+	RequiredActions []RequiredAction `json:"requiredActions,omitempty"`
+	// GitChange is the upgrade of a release that a GitOps controller manages.
+	GitChange *GitChange `json:"gitChange,omitempty"`
 	// Context is the cluster that a preview read.
 	Context string `json:"context,omitempty"`
 	// ConfirmRelease is the value of --confirm-release that confirms the
@@ -227,7 +239,7 @@ func upgradeCommand(s *settings) *cobra.Command {
 			"CHECKED, with the reason and what you can do, such as when your account may not create Pods.\n" +
 			"--skip-preflight leaves all checks and the Pod out. --check compares the installed release with the index and renders\n" +
 			"the verified chart of the next release with the values of the install, for CI and cron. It changes nothing.\n" +
-			"Exit code 0: up to date; " + fmt.Sprint(ExitUpdateAvailable) + ": an upgrade is available; " + fmt.Sprint(ExitValuesRefused) + ": an upgrade is available, but its chart refuses the\n" +
+			"Exit code 0: no newer release is known (a cached index that is older than 14 days says so); " + fmt.Sprint(ExitUpdateAvailable) + ": an upgrade is available; " + fmt.Sprint(ExitValuesRefused) + ": an upgrade is available, but its chart refuses the\n" +
 			"values; 1: no release of the licence upgrades from the installed release, or the check failed.\n" +
 			"With --apply it takes the maintenance lock (Lease <release>-maintenance), records each step in the journal\n" +
 			"(ConfigMap <release>-maintenance) and runs: preflight (secrets init plan, doctor, migrate plan), maintenance\n" +
@@ -237,7 +249,7 @@ func upgradeCommand(s *settings) *cobra.Command {
 			"encrypted to --backup-recipient, else to the backup certificate that setup made. The upgrade does not start\n" +
 			"when the backup cannot be verified.\n" +
 			"While the first vulnerability data import runs, upgrade refuses, because maintenance mode stops the import and\n" +
-			"its unfinished sources start again: wait for it, or accept that with --stop-vulnerability-import.\n" +
+			"its unfinished sources start again, except redhat, which continues: wait for it, or accept that with --stop-vulnerability-import.\n" +
 			"A failure before helm upgrade starts the workloads again. When helm upgrade or the checks fail, upgrade rolls\n" +
 			"back by itself: with a backup of the databases it restores the databases and rolls helm back to the revision\n" +
 			"before the upgrade (nullify selfhosted rollback); without one it rolls helm back only when the target chart\n" +
@@ -297,7 +309,7 @@ func upgradeCommand(s *settings) *cobra.Command {
 					}
 				}
 				if o.to == "" && s.chart == "" && !o.resume {
-					next, err := checkUpgrade(ctx, k, src)
+					next, err := checkUpgrade(ctx, k, src, s.now())
 					if err != nil {
 						return nil, err
 					}
@@ -312,20 +324,36 @@ func upgradeCommand(s *settings) *cobra.Command {
 					}
 					o.to = next.Next
 				}
-				if o.apply && !o.resume && !o.noBackup && (o.release.backupDir == "" || o.backup.recipient == "") {
-					from, _ := installedVersion(ctx, k)
-					if err := defaultBackup(ctx, k, &o, from, o.to); err != nil {
+				if o.apply && !o.resume && !o.noBackup && !o.backupInCluster && (o.release.backupDir == "" || o.backup.recipient == "") {
+					owner, err := detectReleaseOwner(ctx, k)
+					if err != nil {
 						return nil, err
 					}
+					if !owner.IsGitOps() {
+						from, _ := installedVersion(ctx, k)
+						if err := defaultBackup(ctx, k, &o, from, o.to); err != nil {
+							return nil, err
+						}
+					}
 				}
+				o.found = &upgradeFindings{}
 				err := runUpgrade(ctx, k, cmd.InOrStdin(), o, src)
+				if err == nil && o.apply {
+					keep := o.release.backupDir
+					if j, journalErr := readJournal(ctx, k); journalErr == nil && j != nil && j.BackupDir != "" {
+						keep = j.BackupDir
+					}
+					if noteErr := noteOldBackups(ctx, k, keep, o.deleteOldBackups); noteErr != nil {
+						_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the backups of earlier upgrades were not read: %v\n", noteErr)
+					}
+				}
 				switch {
 				case errors.Is(err, ErrRolledBack):
 					err = errors.Join(err, s.licenseAfterRollback(cmd, k))
 				case o.apply && (err == nil || needsAction(err)):
 					err = errors.Join(err, recordReleaseValues(ctx, k))
 				}
-				return withJournal(ctx, k, journalResult{Apply: o.apply && !o.noMaintenance, To: o.to, Steps: o.steps()}).previewOf(k, o.apply), err
+				return withJournal(ctx, k, journalResult{Apply: o.apply && !o.noMaintenance, To: o.to, Steps: o.steps(), RequiredActions: o.found.actions, GitChange: o.found.git}).previewOf(k, o.apply), err
 			})
 		},
 	}
@@ -339,11 +367,16 @@ func upgradeCommand(s *settings) *cobra.Command {
 	f.BoolVar(&o.noRollback, "no-rollback", false, "with --apply, keep a failed upgrade in maintenance mode instead of the automatic rollback")
 	f.BoolVar(&o.noMaintenance, "no-maintenance", false, "with --apply, upgrade while the workloads run, without the maintenance lock, journal and automatic rollback")
 	f.BoolVar(&o.stopImport, stopImportFlag, false, stopImportUsage)
+	f.BoolVar(&o.stopWork, stopWorkFlag, false, stopWorkUsage)
+	f.StringVar(&o.acceptActions, acceptActionsFlag, "", "with --apply, the target release whose required actions are done (needed with --yes or without a terminal)")
+	f.BoolVar(&o.backupInCluster, "backup-in-cluster", false, "make the backup before the upgrade with the backup CronJob of the release, so that no database dump reaches this machine (needs advanced.backup.enabled)")
+	f.BoolVar(&o.deleteOldBackups, "delete-old-backups", false, "after the upgrade, delete the backups that earlier upgrades wrote to the default folder of this machine")
 	f.BoolVar(&o.skipVerify, "skip-verify", false, "with --apply, do not run the health checks, the smoke test and the version check after the upgrade")
 	f.StringVar(&o.release.backupDir, "backup-dir", "", "empty backup directory on encrypted storage (default a new directory under ~/.nullify/selfhosted/installs)")
 	f.BoolVar(&o.release.allowDowngrade, "allow-downgrade", false, "with --chart, upgrade to a chart older than the installed one (migrations are forward only)")
 	f.BoolVar(&o.allowRemovedValues, "allow-removed-values", false, "with -f, remove the settings of the release that the values files leave out (default: refuse, and list them)")
 	f.BoolVar(&o.allowDataStoreChange, "allow-data-store-change", false, "upgrade although the values change postgresql.mode or objectStore.mode: the upgrade does not move the data")
+	f.BoolVar(&o.moveObjectStore, moveStoreFlag, false, "with -f, when the values change objectStore.mode from internal to external: copy the files of each bucket to the external store while the workloads are stopped, and check that none is missing")
 	f.BoolVar(&o.backup.skipDatabases, "backup-skip-databases", false, "save Secrets and values only in the backup before the upgrade; with --resume, only after the migrations started")
 	f.BoolVar(&o.backupVulnDatabase, "backup-include-vuln-database", false, "also dump the vulnerability database in the backup before the upgrade (default: left out, because the vulnerability data snapshot or import makes it again, "+
 		"unless the target release adds migrations to it or comes from --chart)")
@@ -368,7 +401,7 @@ func (s *settings) upgradeCheck(cmd *cobra.Command, source *sourceFlags, o upgra
 	if err != nil {
 		return err
 	}
-	check, err := checkUpgrade(cmd.Context(), k, src)
+	check, err := checkUpgrade(cmd.Context(), k, src, s.now())
 	if err != nil {
 		return err
 	}
@@ -402,6 +435,8 @@ func (o *upgradeOptions) validate(s *settings) error {
 	case o.resume && (o.noBackup || o.backup.skipDatabases || o.backupVulnDatabase || o.backupSkipVulnDatabase || o.backup.recipient != "" || o.skipVerify):
 		return fmt.Errorf("%w: --resume keeps the backup and the checks of the journal; give none of --no-backup, --backup-skip-databases, --backup-include-vuln-database, --backup-skip-vuln-database, --backup-recipient and --skip-verify. "+
 			"To change them, end the upgrade and start a new one (nullify selfhosted maintenance status prints how)", ErrInvalidOption)
+	case o.moveObjectStore && (o.resume || o.noMaintenance):
+		return fmt.Errorf("%w: --%s copies the files while the workloads are stopped, and a resume continues the copy by itself; do not give it with --resume or --no-maintenance", ErrInvalidOption, moveStoreFlag)
 	case o.resume && o.noMaintenance:
 		return fmt.Errorf("%w: --resume needs the journal that --no-maintenance does not write", ErrInvalidOption)
 	case o.to != "" && s.chart != "":
@@ -410,6 +445,10 @@ func (o *upgradeOptions) validate(s *settings) error {
 		return fmt.Errorf("%w: give one of --backup-include-vuln-database and --backup-skip-vuln-database", ErrInvalidOption)
 	case o.noBackup && o.release.backupDir != "":
 		return fmt.Errorf("%w: give one of --backup-dir and --no-backup", ErrInvalidOption)
+	case o.backupInCluster && (o.noBackup || o.release.backupDir != "" || o.backup.recipient != "" || o.backupRecipientNew != "" || o.backup.skipDatabases || o.backupVulnDatabase || o.backupSkipVulnDatabase):
+		return fmt.Errorf("%w: --backup-in-cluster takes the settings of advanced.backup in the values; do not give it with the other backup flags", ErrInvalidOption)
+	case o.resume && o.backupInCluster:
+		return fmt.Errorf("%w: --resume keeps the backup of the journal; do not give --backup-in-cluster", ErrInvalidOption)
 	case o.backupRecipientNew != "" && (!o.apply || o.resume || o.noBackup || o.backup.recipient != ""):
 		return fmt.Errorf("%w: --backup-recipient-new makes the backup key of upgrade --apply; do not give it with --backup-recipient, --no-backup or --resume", ErrInvalidOption)
 	}
@@ -480,6 +519,21 @@ func migrateCommand(s *settings) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if resume && (upTo != "" || len(s.values) > 0) {
 				return fmt.Errorf("%w: --resume takes the chart and values of the journal; give none of --to and -f (--chart only to confirm the unverified chart of the journal)", ErrInvalidOption)
+			}
+			if apply && !resume {
+				k, err := s.kube(cmd)
+				if err != nil {
+					return err
+				}
+				owner, err := detectReleaseOwner(cmd.Context(), k)
+				if err != nil {
+					return err
+				}
+				if owner.IsGitOps() {
+					return withResult(cmd, k, func() (any, error) {
+						return migrateResult{Command: migrateUp, Apply: true}, migrateUpBySync(cmd.Context(), k, owner)
+					})
+				}
 			}
 			k, o, remove, err := migrateTarget(cmd, s, upTo, &upSource, resume)
 			if err != nil {
@@ -726,7 +780,7 @@ func rollbackCommand(s *settings) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "rollback",
 		Short: "Revert the data and the chart of the release to the backup that an upgrade took",
-		Long: "rollback --backup <dir> takes the maintenance lock, stops what writes to the databases, restores the database\n" +
+		Long: "rollback --backup <dir> or --stamp <stamp> takes the maintenance lock, stops what writes to the databases, restores the database\n" +
 			"dumps of the backup, rolls helm back to the revision of the backup and starts the workloads again. It is the\n" +
 			"one way back to an older chart, because the data goes back too: the data written since the backup is lost.\n" +
 			"Restore the object store buckets of buckets.json with the store's own tooling if they changed.\n" +
@@ -735,8 +789,11 @@ func rollbackCommand(s *settings) *cobra.Command {
 			"  nullify selfhosted rollback --backup ./backup-1.3.2 --confirm-release nullify/nullify@3f2a9c1b --apply",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if o.backupDir == "" {
-				return fmt.Errorf("%w: --backup is required", ErrInvalidOption)
+			if (o.backupDir == "") == (o.stamp == "") {
+				return fmt.Errorf("%w: give one of --backup and --stamp", ErrInvalidOption)
+			}
+			if o.stamp != "" && !backupStamp.MatchString(o.stamp) {
+				return fmt.Errorf("%w: --stamp %s is not a stamp such as 20261130T023000Z: nullify selfhosted backup list --in-cluster shows the stamps", ErrInvalidOption, o.stamp)
 			}
 			k, err := s.destructiveKube(cmd)
 			if err != nil {
@@ -744,6 +801,14 @@ func rollbackCommand(s *settings) *cobra.Command {
 			}
 			o.timeout, o.timeoutGiven = s.timeoutValue(), s.timeoutGiven()
 			o.yes = s.g.yes
+			if o.stamp != "" {
+				chart, cleanup, err := s.installedChart(cmd, k)
+				if err != nil {
+					return err
+				}
+				defer cleanup()
+				o.chart = chart
+			}
 			return withResult(cmd, k, func() (any, error) {
 				err := rollback(cmd.Context(), k, cmd.InOrStdin(), o)
 				if err == nil && o.apply {
@@ -756,6 +821,7 @@ func rollbackCommand(s *settings) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&o.backupDir, "backup", "", "backup directory that nullify selfhosted upgrade or backup wrote")
+	cmd.Flags().StringVar(&o.stamp, "stamp", "", "roll back to the scheduled backup of this CronJob run, for example the one of upgrade --backup-in-cluster")
 	cmd.Flags().BoolVar(&o.apply, "apply", false, "roll back (default: preview only)")
 	cmd.Flags().BoolVar(&o.restoreAgain, "restore-again", false, "restore the databases although a rollback already restored them: the data written since then is lost")
 	confirmReleaseFlag(cmd.Flags(), &o.confirmRelease)
@@ -801,20 +867,34 @@ func maintenanceCommand(s *settings) *cobra.Command {
 		c.Flags().BoolVar(&apply, "apply", false, "make the change (default: preview only)")
 		return c
 	}
-	var stopTemporal, stopImport bool
+	var window windowOptions
 	on := switchCommand("on", "Stop the workloads of the release and take the maintenance lock",
 		"take the maintenance lock, stop the Deployments, suspend the CronJobs and delete the unfinished Jobs",
 		func(ctx context.Context, k *kube) error {
-			if stopImport {
+			if err := refuseGitOpsRecovery(ctx, k, recoverMaintenance, window.syncOff); err != nil {
+				return err
+			}
+			if !window.stopImport {
+				if err := refuseRunningImport(ctx, k); err != nil {
+					return err
+				}
+			}
+			if window.stopWork {
 				return nil
 			}
-			return refuseRunningImport(ctx, k)
+			values, err := installedRelease(ctx, k)
+			if err != nil {
+				return err
+			}
+			return refuseRunningWork(ctx, k, values)
 		},
 		func(ctx context.Context, k *kube, timeout string) error {
-			return maintenanceOn(ctx, k, timeout, stopTemporal, stopImport)
+			return maintenanceOn(ctx, k, timeout, window)
 		})
-	on.Flags().BoolVar(&stopTemporal, "stop-temporal", false, "also stop the Temporal server of the release: needed before you restore a snapshot of its databases")
-	on.Flags().BoolVar(&stopImport, stopImportFlag, false, stopImportUsage)
+	on.Flags().BoolVar(&window.temporal, "stop-temporal", false, "also stop the Temporal server of the release: needed before you restore a snapshot of its databases")
+	on.Flags().BoolVar(&window.stopImport, stopImportFlag, false, stopImportUsage)
+	on.Flags().BoolVar(&window.stopWork, stopWorkFlag, false, stopWorkUsage)
+	on.Flags().BoolVar(&window.syncOff, syncOffFlag, false, syncOffUsage)
 	var offForce bool
 	off := switchCommand("off", "Start the workloads of the release and free the maintenance lock",
 		"start the stopped Deployments, resume the CronJobs and free the maintenance lock",
@@ -881,6 +961,7 @@ type backupResult struct {
 	Apply    bool            `json:"apply"`
 	Dir      string          `json:"dir"`
 	Manifest *backupManifest `json:"manifest,omitempty"`
+	clusterBackup
 }
 
 func backupCommand(s *settings) *cobra.Command {
@@ -890,8 +971,11 @@ func backupCommand(s *settings) *cobra.Command {
 		f.StringVar(&o.output, "dir", "", "backup directory (must be empty or absent)")
 		f.StringVar(&o.recipient, "recipient", "", "certificate (PEM) the key Secrets are encrypted to (default the certificate that setup made)")
 		f.BoolVar(&o.skipDatabases, "skip-databases", false, "save values and Secrets only")
+		f.BoolVar(&o.skipVulnDatabase, "skip-vuln-database", false, "leave the vulnerability database out: the vulnerability data snapshot or import makes it again")
 		f.BoolVar(&o.inCluster, "in-cluster", false, "run the scheduled backups of the release once and wait for them: the chart's backup CronJob and the CloudNativePG base backup")
 		f.BoolVar(&o.stopImport, stopImportFlag, false, "with --quiesce, "+stopImportUsage)
+		f.BoolVar(&o.stopWork, stopWorkFlag, false, "with --quiesce, "+stopWorkUsage)
+		f.BoolVar(&o.syncOff, syncOffFlag, false, "with --quiesce, "+syncOffUsage)
 		f.BoolVar(&o.quiesce, "quiesce", false, "stop the workloads under the maintenance lock for the time of the backup, so that the database dumps agree with each other (the service is down meanwhile)")
 	}
 	run := func(cmd *cobra.Command, preview bool) error {
@@ -899,7 +983,10 @@ func backupCommand(s *settings) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		o.timeout = s.timeoutValue()
+		o.timeout, o.values = s.timeoutValue(), s.values
+		if o.skipVulnDatabase && (o.inCluster || o.skipDatabases) {
+			return fmt.Errorf("%w: --skip-vuln-database is for the database dumps of a local backup. For the scheduled backups, use advanced.backup.vulnDatabase in the values", ErrInvalidOption)
+		}
 		if o.quiesce && (o.inCluster || o.skipDatabases) {
 			return fmt.Errorf("%w: --quiesce makes the database dumps of a local backup agree; it does not go with --in-cluster or --skip-databases", ErrInvalidOption)
 		}
@@ -931,12 +1018,23 @@ func backupCommand(s *settings) *cobra.Command {
 						return result, err
 					}
 				}
+				if !o.inCluster {
+					if _, err := savedValues(cmd.Context(), k, o.values); err != nil {
+						return result, err
+					}
+				}
 				_, _ = fmt.Fprintf(k.stdout, "dry run: would back up release %s to %s. Add --apply\n", k.release, firstNonEmpty(o.output, "its scheduled backup store"))
 				return result, nil
 			}
 			backupRun := backup
-			if o.quiesce {
+			switch {
+			case o.quiesce:
 				backupRun = quiescedBackup
+			case o.inCluster:
+				backupRun = func(ctx context.Context, k *kube, o backupOptions) (err error) {
+					result.clusterBackup, err = scheduledBackup(ctx, k, o)
+					return err
+				}
 			}
 			ctx := cmd.Context()
 			if !o.quiesce {
@@ -959,7 +1057,8 @@ func backupCommand(s *settings) *cobra.Command {
 		})
 	}
 	long := "backup writes release.json, values.yaml, the key Secrets encrypted to --recipient (the chart's\n" +
-		"export-secrets.sh), buckets.json, a pg_dump of every database and checksums.sha256 to --dir.\n" +
+		"export-secrets.sh), buckets.json, a pg_dump of every database and checksums.sha256 to --dir. For a release that\n" +
+		"another tool rendered, give the values files of your Git repository with -f.\n" +
 		"--in-cluster runs the scheduled backups of the release once instead: the chart's backup CronJob, and the base\n" +
 		"backup of postgresql.mode cloudnativepg.\n" +
 		"backup does not stop the release by default. While the release runs, it dumps the databases one after the other,\n" +
@@ -987,11 +1086,53 @@ func backupCommand(s *settings) *cobra.Command {
 	flags(create.Flags())
 	create.Flags().BoolVar(&apply, "apply", false, "write the backup (default: preview only)")
 
+	// clusterChart returns the chart whose restore Job reads the backups of the cluster.
+	clusterChart := func(cmd *cobra.Command, stamp string) (*kube, chartSource, func(), error) {
+		k, err := s.kube(cmd)
+		if err != nil {
+			return nil, chartSource{}, nil, err
+		}
+		installed, err := k.releaseInstalled(cmd.Context())
+		if err != nil {
+			return nil, chartSource{}, nil, err
+		}
+		if !installed {
+			return nil, chartSource{}, nil, stampNeedsHelm(cmd.Context(), k, stamp)
+		}
+		chart, cleanup, err := s.installedChart(cmd, k)
+		return k, chart, cleanup, err
+	}
+
+	var listInCluster bool
 	list := &cobra.Command{
-		Use:   "list <dir>",
-		Short: "List the backups in a directory, newest first",
-		Args:  cobra.ExactArgs(1),
+		Use:   "list [<dir>]",
+		Short: "List the backups in a directory or, with --in-cluster, in the backup bucket of the release, newest first",
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if listInCluster == (len(args) == 1) {
+				return fmt.Errorf("%w: give one of a directory and --in-cluster", ErrInvalidOption)
+			}
+			if listInCluster {
+				k, chart, cleanup, err := clusterChart(cmd, "<stamp>")
+				if err != nil {
+					return err
+				}
+				defer cleanup()
+				ctx, stop := interruptible(cmd.Context())
+				defer stop()
+				stamps, err := listStamps(ctx, k, chart, s.timeoutValue())
+				if err != nil {
+					return err
+				}
+				return emit(cmd, map[string]any{"stamps": stamps}, func(w io.Writer) error {
+					if len(stamps) == 0 {
+						_, err := fmt.Fprintln(w, "the backup bucket has no complete backup")
+						return err
+					}
+					_, err := fmt.Fprintln(w, strings.Join(stamps, "\n"))
+					return err
+				})
+			}
 			backups, err := listBackups(args[0])
 			if err != nil {
 				return err
@@ -1001,12 +1142,40 @@ func backupCommand(s *settings) *cobra.Command {
 	}
 
 	var offline bool
-	var secretsKey string
+	var secretsKey, stamp string
 	verify := &cobra.Command{
-		Use:   "verify <dir>",
-		Short: "Check the files and checksums of a backup, and read each dump with pg_restore --list in a toolbox Pod",
-		Args:  cobra.ExactArgs(1),
+		Use:   "verify [<dir>]",
+		Short: "Check the files, the checksums and each dump of a backup in a directory or, with --stamp, in the backup bucket of the release",
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if (stamp == "") != (len(args) == 1) || stamp != "" && (offline || secretsKey != "") {
+				return fmt.Errorf("%w: give one of a directory and --stamp. --offline and --secrets-key go with a directory", ErrInvalidOption)
+			}
+			if stamp != "" {
+				if !backupStamp.MatchString(stamp) {
+					return fmt.Errorf("%w: --stamp %s is not a stamp such as 20261130T023000Z: nullify selfhosted backup list --in-cluster shows the stamps", ErrInvalidOption, stamp)
+				}
+				k, chart, cleanup, err := clusterChart(cmd, stamp)
+				if err != nil {
+					return err
+				}
+				defer cleanup()
+				ctx, stop := interruptible(cmd.Context())
+				defer stop()
+				manifest, err := checkStamp(ctx, k, chart, stamp, s.timeoutValue())
+				if err != nil {
+					return err
+				}
+				return emit(cmd, manifest, func(w io.Writer) error {
+					keys := "it holds the key Secrets"
+					if !manifest.KeySecrets {
+						keys = "it does not hold the key Secrets, so it cannot restore a lost cluster"
+					}
+					_, err := fmt.Fprintf(w, "backup %s is complete: release %s, chart %s, %s, databases %s; %s\n", stamp, manifest.Release, manifest.ChartVersion,
+						manifest.CreatedAt.Format(time.RFC3339), strings.Join(manifest.Databases, ", "), keys)
+					return err
+				})
+			}
 			k := &kube{release: firstNonEmpty(s.release, "nullify"), stdout: cmd.OutOrStdout(), stderr: cmd.ErrOrStderr()}
 			if !offline {
 				var err error
@@ -1022,7 +1191,7 @@ func backupCommand(s *settings) *cobra.Command {
 				}
 				ctx, stop := interruptible(cmd.Context())
 				defer stop()
-				checks, err := verifyBackupReport(ctx, cluster, args[0], secretsKey, &out)
+				checks, err := verifyBackupReport(ctx, cluster, args[0], secretsKey, &out, false)
 				if sink, ok := jsonOutput(cmd); ok {
 					for _, result := range checks {
 						sink.addCheck(result)
@@ -1034,6 +1203,8 @@ func backupCommand(s *settings) *cobra.Command {
 			})
 		},
 	}
+	list.Flags().BoolVar(&listInCluster, "in-cluster", false, "list the scheduled backups in the backup bucket of the release (a short-lived Job reads it)")
+	verify.Flags().StringVar(&stamp, "stamp", "", "check the scheduled backup of this CronJob run (a folder of <backup.bucket>/snapshots/) in a Job of the cluster; it changes nothing")
 	verify.Flags().BoolVar(&offline, "offline", false, "check the files and checksums only, without a cluster")
 	verify.Flags().StringVar(&secretsKey, "secrets-key", "", "private key of the backup's --recipient: check that it decrypts "+secretsFile+" (default: the key that setup saved on this machine)")
 

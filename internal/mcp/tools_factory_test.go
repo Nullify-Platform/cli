@@ -299,7 +299,7 @@ func TestWidenedDefensiveServer(t *testing.T) {
 		case "/context/repositories/r1/execution-recipes":
 			return 200, `{"recipes":[{"testCommand":"make test"}]}`
 		case "/pkgfirewall/exception-requests/explain":
-			return 200, `{"decision":"allow"}`
+			return 200, `{"action":"allow","ecosystem":"pypi","name":"requests"}`
 		}
 		return 200, `{}`
 	}}
@@ -468,7 +468,7 @@ func TestMCPContractAndSecurityFixes(t *testing.T) {
 		require.Contains(t, res.Content[0].(mcp.TextContent).Text, "go test ./...")
 	})
 
-	t.Run("ways of working merges ground rules and resolves repo ID anchor", func(t *testing.T) {
+	t.Run("ways of working resolves repo ID anchor", func(t *testing.T) {
 		var searchBody string
 		ft := &fakeTransport{respond: func(req capturedReq) (int, string) {
 			switch req.path {
@@ -477,10 +477,6 @@ func TestMCPContractAndSecurityFixes(t *testing.T) {
 			case "/context/memories/search":
 				searchBody = string(req.body)
 				return 200, `{"results":[{"memory":{"id":"m1","content":"Use sqlc"}}]}`
-			case "/context/organization":
-				return 200, `{"organization":{"name":"Acme"}}`
-			case "/manager/groundrules":
-				return 200, `{"groundRules":{"disablePrCreation":true,"disableTicketClosure":true}}`
 			}
 			return 404, `{}`
 		}}
@@ -489,7 +485,6 @@ func TestMCPContractAndSecurityFixes(t *testing.T) {
 		require.False(t, res.IsError, res.Content)
 		require.Contains(t, searchBody, `"repo:999"`)
 		require.Contains(t, searchBody, `"repo:acme/api"`)
-		require.Contains(t, res.Content[0].(mcp.TextContent).Text, "disablePRCreation")
 	})
 
 	t.Run("new platform tools register and execute", func(t *testing.T) {

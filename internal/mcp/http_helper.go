@@ -11,8 +11,6 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/mark3labs/mcp-go/mcp"
-
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/apierror"
 	"github.com/nullify-platform/cli/internal/scanfile"
@@ -113,20 +111,6 @@ func checkSecretInput(field, value string) error {
 		return fmt.Errorf("%s contains potential credentials; remove secrets before calling this tool", field)
 	}
 	return nil
-}
-
-func redactToolResult(res *mcp.CallToolResult, err error) (*mcp.CallToolResult, error) {
-	if err != nil || res == nil {
-		return res, err
-	}
-	for i, c := range res.Content {
-		if tc, ok := c.(mcp.TextContent); ok {
-			redacted, _ := scanfile.Redact(tc.Text)
-			tc.Text = redacted
-			res.Content[i] = tc
-		}
-	}
-	return res, nil
 }
 
 func resolveRepositoryID(ctx context.Context, c *api.Client, explicitID, repoName string) (string, error) {

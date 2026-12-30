@@ -130,11 +130,13 @@ var settingsSetCmd = &cobra.Command{
 Write true or false for a switch, commas between the items of a list, and JSON
 for a structured setting. An empty value clears a setting that can be empty. A
 feature with an empty value goes back to the Nullify default. A value that
-starts with @ is read from that file, and @- reads standard input.`,
+starts with @ is read from that file, and @- reads standard input. Write @@ for
+a value that itself starts with @, such as a package scope.`,
 	Example: `  nullify settings set pull-requests prReviewsEnabled=true pushScansEnabled=true
   nullify settings set manager automatedThreatInvestigations=true --dry-run
   nullify settings set program autonomy=announce_with_window announceWindowDays=3
-  nullify settings set bughunt scope=@scope.json`,
+  nullify settings set bughunt scope=@scope.json
+  nullify settings set dependencies internalNamespaces=@@acme,go.acme.com/platform`,
 	Args:              cobra.MinimumNArgs(2),
 	ValidArgsFunction: completeSettingsSection,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -155,7 +157,9 @@ func parseAssignment(cmd *cobra.Command, arg string) (settings.Assignment, error
 	if !ok || strings.TrimSpace(key) == "" {
 		return settings.Assignment{}, fmt.Errorf("%w %q, expected <setting>=<value>", errInvalidAssignment, arg)
 	}
-	if path, isFile := strings.CutPrefix(value, "@"); isFile {
+	if strings.HasPrefix(value, "@@") {
+		value = value[1:]
+	} else if path, isFile := strings.CutPrefix(value, "@"); isFile {
 		content, err := readTextFile(cmd, path)
 		if err != nil {
 			return settings.Assignment{}, err

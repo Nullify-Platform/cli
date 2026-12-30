@@ -50,7 +50,7 @@ const (
 	featuresDocument     = `{"capabilities":[{"capability":"scheduled_cloud_scans","title":"Cloud scans","description":"Runs them.","enabled":true,"locked":false},{"capability":"scheduled_dependency_scans","title":"Dependency scans","description":"Runs them.","enabled":true,"locked":false,"customerUpdatedAt":"2026-11-23T09:22:58.620403Z"}]}`
 	slaDocument          = `{"slas":[{"id":"s1","priority":"URGENT","severity":"CRITICAL","maxDaysToFix":7,"allowExtensions":true}]}`
 	bughuntDocument      = `{"config":{"id":"b1","tenantId":"t1","enabled":false,"cadence":"daily","intensity":"low","scope":{"include":[],"exclude":[]},"suites":[{"suite":"port_scan"}],"credentials":[],"vulnClasses":[],"rulesOfEngagement":{"testingAllowed":true,"eligibleForBounty":false},"scopeVersion":3,"roeAcknowledgedAt":"2026-11-01T00:00:00Z","updatedAt":"2026-11-01T00:00:00Z"},"ownershipVerification":{"status":"verified"}}`
-	usageDocument        = `{"defaults":{"enabled":false,"enforcementMode":"soft_warn","softWarningPct":80,"allowedModels":[],"dailyLimitCents":5000}}`
+	usageDocument        = `{"defaults":{"enabled":false,"enforcementMode":"soft_warn","softWarningPct":80,"allowedModels":[],"dailyLimitMicrocredits":50000000}}`
 	destinationsDocument = `{"destinations":{"nullifySharedSlack":{"enabled":true},"tenantSlack":{"available":true,"enabled":true,"channelId":"C1"},"microsoftTeams":{"enabled":true,"webhookHost":"example.com"}}}`
 	alertsDocument       = `{"centralSecurityChannel":{"id":"Slack","slack":{"id":"C1","thread_ts":""}},"rulesFingerprint":"f1","notifications":[{"events":{"all":{"minimumPriority":2}},"targets":{"slack":{"channels":["C1"]}}}]}`
 	pushDocument         = `{"rulesFingerprint":"f1","notifications":[{"targets":{"push":{"channelId":"p1"}}}]}`
@@ -92,6 +92,9 @@ func TestSectionsSaveOnlyWhatWasNamed(t *testing.T) {
 		{name: "fix pull request auto merge mode sends its expected value", section: "pull-requests", document: prDocumentAutoMerge,
 			set:  []Assignment{{Key: "fixPullRequestAutoMergeMode", Value: "on_approval"}},
 			want: []string{`PUT /admin/pr-gate-settings {"allowRequestChangesReviews":true,"cvssEnforcement":false,"enabled":false,"expectedFixPullRequestAutoMergeMode":"off","expectedMergeApprovedFixPullRequests":false,"expectedMergeUnreviewedCodeFixPullRequests":false,"expectedMergeUnreviewedDependencyFixPullRequests":false,"expectedPrScansEnabled":true,"expectedPushScansEnabled":false,"findingsPolicy":"none","fixPullRequestAutoMergeMode":"on_approval","minPriority":"IMPORTANT"}`}},
+		{name: "internal package names keep the cooldown", section: "dependencies", document: `{"cooldownEnabled":true,"cooldownDays":7,"cooldownWarnOnly":false,"acceptedLicenses":["MIT"],"internalNamespaces":["@old"]}`,
+			set:  []Assignment{{Key: "internalNamespaces", Value: "@acme, acme-*"}},
+			want: []string{`PUT /scpm/settings {"cooldownDays":7,"cooldownEnabled":true,"internalNamespaces":["@acme","acme-*"]}`}},
 		{name: "external writes", section: "external-writes", document: writesDocument,
 			set:  []Assignment{{Key: "messaging", Value: "off"}},
 			want: []string{`PUT /admin/external-writes {"messaging":false}`}},
@@ -142,7 +145,19 @@ func TestSectionsSaveOnlyWhatWasNamed(t *testing.T) {
 			want: []string{`PUT /admin/autofix/base-images/settings {"expectedRevision":"initial","nullifyImagesEnabled":false,"policy":"always_prefer_hardened"}`}},
 		{name: "usage rules keep the limits", section: "ai-usage", document: usageDocument,
 			set:  []Assignment{{Key: "enforcementMode", Value: "hard_block"}},
-			want: []string{`PUT /admin/settings/ai-limits/defaults {"allowedModels":[],"dailyLimitCents":5000,"enabled":false,"enforcementMode":"hard_block","softWarningPct":80}`}},
+			want: []string{`PUT /admin/settings/ai-limits/defaults {"allowedModels":[],"dailyLimitMicrocredits":50000000,"enabled":false,"enforcementMode":"hard_block","softWarningPct":80}`}},
+		{name: "usage rules keep limits in cents", section: "ai-usage", document: `{"defaults":{"enabled":true,"enforcementMode":"soft_warn","softWarningPct":80,"allowedModels":[],"dailyLimitCents":5000,"monthlyLimitCents":100000}}`,
+			set:  []Assignment{{Key: "softWarningPct", Value: "90"}},
+			want: []string{`PUT /admin/settings/ai-limits/defaults {"allowedModels":[],"dailyLimitCents":5000,"enabled":true,"enforcementMode":"soft_warn","monthlyLimitCents":100000,"softWarningPct":90}`}},
+		{name: "usage rules without a limit", section: "ai-usage", document: `{"defaults":{"enabled":true,"enforcementMode":"soft_warn","softWarningPct":80,"allowedModels":[]}}`,
+			set:  []Assignment{{Key: "softWarningPct", Value: "90"}},
+			want: []string{`PUT /admin/settings/ai-limits/defaults {"allowedModels":[],"enabled":true,"enforcementMode":"soft_warn","softWarningPct":90}`}},
+		{name: "usage rules on a server that keeps the limits", section: "ai-usage", document: `{"defaults":{"creditPricingAvailable":true,"enabled":true,"enforcementMode":"soft_warn","softWarningPct":80,"allowedModels":[],"dailyLimitCents":5000,"dailyLimitMicrocredits":50000000}}`,
+			set:  []Assignment{{Key: "softWarningPct", Value: "90"}},
+			want: []string{`PUT /admin/settings/ai-limits/defaults {"allowedModels":[],"creditPricingAvailable":false,"enabled":true,"enforcementMode":"soft_warn","softWarningPct":90}`}},
+		{name: "usage rules on a server without credit prices", section: "ai-usage", document: `{"defaults":{"creditPricingAvailable":false,"enabled":true,"enforcementMode":"soft_warn","softWarningPct":80,"allowedModels":[],"dailyLimitCents":5000}}`,
+			set:  []Assignment{{Key: "softWarningPct", Value: "90"}},
+			want: []string{`PUT /admin/settings/ai-limits/defaults {"allowedModels":[],"creditPricingAvailable":false,"enabled":true,"enforcementMode":"soft_warn","softWarningPct":90}`}},
 		{name: "AI region", section: "ai-region", document: `{"inferenceRegion":"global"}`,
 			set:  []Assignment{{Key: "inferenceRegion", Value: "US"}},
 			want: []string{`PUT /admin/settings/inference-region {"inferenceRegion":"us"}`}},
@@ -297,7 +312,7 @@ func TestUsageRulesNeverShowMoney(t *testing.T) {
 	shown, err := json.Marshal(snapshot.Settings)
 
 	require.ErrorIs(t, err, nil)
-	require.NotContains(t, string(shown), "Cents")
+	require.NotContains(t, string(shown), "Microcredits")
 }
 
 func TestPlanHidesASecret(t *testing.T) {

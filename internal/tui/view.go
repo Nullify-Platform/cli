@@ -226,7 +226,7 @@ func (m model) approvalView() string {
 func (m model) liveView(withStream bool) string {
 	t := m.state.Turn
 	running := m.activeRunningCalls()
-	if t == nil && len(running) == 0 && m.userRun == nil && len(m.external) == 0 {
+	if t == nil && len(running) == 0 && m.userRun == nil && len(m.external) == 0 && m.assistant == nil {
 		return ""
 	}
 
@@ -312,6 +312,10 @@ func (m model) liveBodyCacheKey(t *transcript.Turn, running []*runningCall, with
 		_, _ = h.WriteString(run.text)
 		_ = h.WriteByte(8)
 	}
+	if m.assistant != nil {
+		_, _ = h.WriteString(m.assistant.status)
+		_ = h.WriteByte(9)
+	}
 	return liveCacheKey{
 		width:      width,
 		height:     m.height,
@@ -358,6 +362,13 @@ func (m model) buildLiveBody(t *transcript.Turn, running []*runningCall, withStr
 			lines = append(lines, m.streamTail(run.text)...)
 		}
 		lines = append(lines, m.theme.Accent.Render("● ")+m.theme.Muted.Render("Running /"+run.name+"…"))
+	}
+	if m.assistant != nil {
+		status := m.assistant.status
+		if status == "" {
+			status = "thinking…"
+		}
+		lines = append(lines, m.theme.Accent.Render("● ")+m.theme.Muted.Render("assistant: "+ansi.Truncate(status, max(width-16, 12), "…")))
 	}
 	if t != nil && t.Stream != "" && withStream {
 		lines = append(lines, m.streamTail(t.Stream)...)
@@ -540,6 +551,14 @@ func (m model) footerView() string {
 	}
 	if m.nativeSelection && (m.canPoint() || m.canPointList()) {
 		left = "Terminal selection · F2 to restore mouse controls"
+	} else if m.pointer.copyFailed && m.hasSelection() {
+		left = m.theme.Accent.Render("Clipboard unavailable · F2 for native selection")
+	} else if m.hasSelection() {
+		if width < 56 {
+			left = m.theme.Accent.Render("Ctrl+C to copy · Esc to clear")
+		} else {
+			left = m.theme.Accent.Render("Ctrl+C to copy selection · Esc to clear")
+		}
 	} else if m.hint != "" && m.now().Before(m.hintUntil) {
 		left = m.theme.Accent.Render(m.hint)
 	} else if m.canPointList() {
@@ -558,10 +577,6 @@ func (m model) footerView() string {
 		} else if m.overlay == overlayPicker && m.picker.query != "" {
 			left = "Ctrl+U clear filter"
 		}
-	} else if m.pointer.copyFailed && m.hasSelection() {
-		left = m.theme.Accent.Render("Clipboard unavailable · F2 for native selection")
-	} else if m.hasSelection() {
-		left = m.theme.Accent.Render("Ctrl+C to copy selection · Esc to clear")
 	} else if len(m.completions) > 0 && m.canPoint() {
 		file := strings.HasPrefix(m.completions[m.choice], "@")
 		action := "fill"
@@ -603,6 +618,12 @@ func (m model) footerView() string {
 		right = m.theme.Error.Render("✗ disconnected") + m.theme.Muted.Render(" · /reconnect")
 	}
 
+	if m.opts.Assistant != nil && m.assistant == nil && m.canPoint() && m.input.Value() == "" {
+		const shortcut = "F6 Assistant · "
+		if ansi.StringWidth(left)+ansi.StringWidth(right)+ansi.StringWidth(shortcut)+3 <= width {
+			right = m.theme.Muted.Render(shortcut) + right
+		}
+	}
 	gap := width - ansi.StringWidth(left) - ansi.StringWidth(right) - 2
 	if gap < 1 {
 		if room := width - ansi.StringWidth(right) - 3; room > 8 {

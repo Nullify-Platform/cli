@@ -21,7 +21,7 @@ Use --all to include every visible repository and organisation-wide findings.
 With no --type inside a repository, the repository filter therefore excludes cloud and bug hunt findings.
 Results are paginated automatically up to --limit total findings.
 
-The search returns triaged findings only: a finding whose triage has not finished or has failed is not listed.
+The search also lists findings whose triage has not finished or has failed. Such a finding has the severity that the scanner reported.
 By default it excludes findings from pull request scans while keeping default-branch, cloud, secrets and DAST findings; pass --include-pr-branches to include pull request scans.
 A repository filter matches the exact stored name, so a wrong name returns nothing. Pass owner/name: a bare name misses pentest findings that hold the full name.
 

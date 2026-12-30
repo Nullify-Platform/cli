@@ -101,3 +101,30 @@ func TestPrintDriverReplaysRecordedTurns(t *testing.T) {
 		})
 	}
 }
+
+func TestPrintDriverStopRacesCleanlyWithTurnStart(t *testing.T) {
+	dir := t.TempDir()
+	script := "#!/bin/sh\nsleep 30\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "devin"), []byte(script), 0o700))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	for range 5 {
+		drv := newPrintTurns("devin", t.TempDir(), os.Environ())
+		r := &recordedReport{}
+		require.NoError(t, drv.Start(context.Background(), r))
+		require.NoError(t, drv.Send(context.Background(), "hello"))
+
+		// Immediately stop while turn() may be before, inside, or just after cmd.Start().
+		time.Sleep(5 * time.Millisecond)
+		require.NoError(t, drv.Stop(true))
+
+		done := make(chan error, 1)
+		go func() { done <- drv.Wait() }()
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("printDriver.Wait() hung after Stop() raced with turn() start")
+		}
+	}
+}

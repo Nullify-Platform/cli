@@ -21,6 +21,8 @@ var (
 	ErrUnavailable = errors.New("ai gateway is not available")
 	// ErrModelNotAllowed indicates that the requested model is not allowed by tenant or user policy (HTTP 403).
 	ErrModelNotAllowed = errors.New("ai gateway model not allowed")
+	// ErrNoModel indicates that nobody chose a model and the gateway named none to start with.
+	ErrNoModel = errors.New("the ai gateway named no model, so choose one with /model or --model")
 	// ErrBudgetExceeded indicates that the user or tenant AI budget limit was reached.
 	ErrBudgetExceeded = errors.New("ai gateway budget exceeded")
 	// ErrRateLimited indicates that the gateway rejected the request due to rate limits.
@@ -39,13 +41,13 @@ var (
 
 // BudgetError describes an HTTP 402 or 429 budget or rate-limit rejection from the AI Gateway.
 type BudgetError struct {
-	StatusCode          int
-	Message             string
-	ResetAt             time.Time
-	RetryAfter          time.Duration
-	DailyRemainingUSD   string
-	MonthlyRemainingUSD string
-	BudgetLimit         bool
+	StatusCode              int
+	Message                 string
+	ResetAt                 time.Time
+	RetryAfter              time.Duration
+	DailyRemainingCredits   string
+	MonthlyRemainingCredits string
+	BudgetLimit             bool
 }
 
 // Error formats a user-facing budget or rate-limit message including any reset time.
@@ -72,13 +74,13 @@ func (e *BudgetError) Error() string {
 		parts = append(parts, fmt.Sprintf("retry after %s", e.RetryAfter.Round(time.Second)))
 	}
 
-	if e.DailyRemainingUSD != "" || e.MonthlyRemainingUSD != "" {
+	if e.DailyRemainingCredits != "" || e.MonthlyRemainingCredits != "" {
 		var rem []string
-		if e.DailyRemainingUSD != "" {
-			rem = append(rem, "daily remaining $"+e.DailyRemainingUSD)
+		if e.DailyRemainingCredits != "" {
+			rem = append(rem, "daily credits remaining: "+e.DailyRemainingCredits)
 		}
-		if e.MonthlyRemainingUSD != "" {
-			rem = append(rem, "monthly remaining $"+e.MonthlyRemainingUSD)
+		if e.MonthlyRemainingCredits != "" {
+			rem = append(rem, "monthly credits remaining: "+e.MonthlyRemainingCredits)
 		}
 		parts = append(parts, "("+strings.Join(rem, ", ")+")")
 	}

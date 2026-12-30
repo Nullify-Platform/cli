@@ -33,107 +33,6 @@ func TestBackupRefusesBadRecipientBeforeWriting(t *testing.T) {
 	require.NoDirExists(t, output)
 }
 
-func TestBackupNamesTheRuntimeServerThatItLeavesOut(t *testing.T) {
-	tests := []struct {
-		name    string
-		values  string
-		options backupOptions
-		want    bool
-	}{
-		{name: "a separate runtime server", values: `{"postgresql":{"mode":"external","external":{"host":"app.test","hosts":{"runtime":"runtime.test"}}}}`, want: true},
-		{name: "the runtime tables on the app server", values: `{"postgresql":{"mode":"external","external":{"host":"app.test","hosts":{"runtime":"app.test"}}}}`},
-		{name: "no runtime server", values: `{"postgresql":{"mode":"external","external":{"host":"app.test"}}}`},
-		{name: "a backup without databases", values: `{"postgresql":{"mode":"external","external":{"host":"app.test","hosts":{"runtime":"runtime.test"}}}}`,
-			options: backupOptions{skipDatabases: true}},
-		{name: "a backup without databases of a release that signs in with cloud tokens", values: `{"postgresql":{"mode":"external","external":{"host":"app.test","auth":"rdsIam","hosts":{"runtime":"runtime.test"}}}}`,
-			options: backupOptions{skipDatabases: true}, want: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			fakeTools(t, []response{
-				{match: "helm * get values *", out: tt.values},
-				{match: "kubectl * get configmap *", out: `{"data":{"facts.json":"{}"}}`},
-			})
-			options := tt.options
-			options.output = filepath.Join(t.TempDir(), "backup")
-			options.recipient = filepath.Join(t.TempDir(), "missing.pem")
-			var stderr bytes.Buffer
-			k := &kube{namespace: "nullify", release: "nullify", stdout: new(bytes.Buffer), stderr: &stderr}
-
-			err := backup(t.Context(), k, options)
-
-			require.ErrorIs(t, err, ErrInvalidOption)
-			if tt.want {
-				require.Contains(t, stderr.String(), "the backup does not hold the runtime database on runtime.test (postgresql.external.hosts.runtime)")
-				require.Contains(t, stderr.String(), "key rings of a key rotation")
-				return
-			}
-			require.NotContains(t, stderr.String(), "runtime database")
-		})
-	}
-}
-
-func TestRuntimeCopyAdviceGivesTheWholeCommand(t *testing.T) {
-	tests := []struct {
-		name   string
-		values string
-		dir    string
-		want   string
-	}{
-		{name: "the defaults of the chart", values: `{"postgresql":{"external":{"hosts":{"runtime":"runtime.test"}}}}`, dir: "/b/one/",
-			want: "(server-ca.pem is the CA certificate of the server). It asks for the password: pg_dump --format=custom --file=/b/one-runtime.dump --dbname='host=runtime.test port=5432 user=postgres dbname=nullify sslmode=verify-full sslrootcert=server-ca.pem'"},
-		{name: "another port, role and database", values: `{"postgresql":{"external":{"port":6432,"ownerUser":"the owner","hosts":{"runtime":"runtime.test"}}},"advanced":{"postgresql":{"databases":{"app":"appdb"}}}}`, dir: "/b/my backup",
-			want: `--file='/b/my backup-runtime.dump' --dbname='host=runtime.test port=6432 user='\''the owner'\'' dbname=appdb sslmode=verify-full sslrootcert=server-ca.pem'`},
-		{name: "a client certificate", values: `{"postgresql":{"external":{"sslMode":"require","clientCertSecret":"pg-client","hosts":{"runtime":"runtime.test"}}}}`, dir: "/b/one",
-			want: "(client.crt and client.key are tls.crt and tls.key of Secret pg-client). It asks for the password: pg_dump --format=custom --file=/b/one-runtime.dump --dbname='host=runtime.test port=5432 user=postgres dbname=nullify sslmode=require sslcert=client.crt sslkey=client.key'"},
-		{name: "a cluster backup without a directory", values: `{"postgresql":{"external":{"sslMode":"require","hosts":{"runtime":"runtime.test"}}}}`,
-			want: "server. It asks for the password: pg_dump --format=custom --file=nullify-runtime.dump --dbname='host=runtime.test port=5432 user=postgres dbname=nullify sslmode=require'"},
-		{name: "sign-in with cloud tokens", values: `{"postgresql":{"mode":"external","external":{"auth":"rdsIam","hosts":{"runtime":"runtime.test"}}}}`, dir: "/b/one",
-			want: "Take a provider snapshot of that server directly after each backup"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			values := &chartValues{}
-			require.NoError(t, json.Unmarshal([]byte(tt.values), values))
-
-			require.Contains(t, runtimeCopyAdvice(values, tt.dir), tt.want)
-		})
-	}
-}
-
-func TestBackupVerifyNamesTheRuntimeServerThatTheBackupLeavesOut(t *testing.T) {
-	const left = "WARN  runtime database: the backup does not hold the runtime database on runtime.test (postgresql.external.hosts.runtime)"
-	tests := []struct {
-		name    string
-		values  string
-		wantErr error
-		want    []string
-		notWant string
-	}{
-		{name: "a separate runtime server", values: "postgresql: {mode: external, external: {host: app.test, hosts: {runtime: runtime.test}}}\n",
-			want: []string{left, "key rings of a key rotation", "only when that server is lost, never in a normal rollback"}, notWant: "FAIL"},
-		{name: "the runtime tables on the app server", values: "postgresql: {mode: external, external: {host: app.test, hosts: {runtime: app.test}}}\n", notWant: "runtime database"},
-		{name: "a PostgreSQL in the cluster", values: "{}\n", notWant: "runtime database"},
-		{name: "values that are not YAML", values: "postgresql: {\n", wantErr: ErrChecksFailed, want: []string{"FAIL  runtime database: decode the values of the backup"}, notWant: "WARN  runtime database"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			dir := rollbackBackup(t)
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "values.yaml"), []byte(tt.values), 0o600))
-			require.NoError(t, writeChecksums(dir))
-			fakeTools(t, nil)
-
-			out, _, err := runSelfhosted(t, Options{}, "backup", "verify", dir, "--offline")
-
-			require.ErrorIs(t, err, tt.wantErr)
-			for _, text := range tt.want {
-				require.Contains(t, out, text)
-			}
-			require.NotContains(t, out, tt.notWant)
-		})
-	}
-}
-
 func TestBackupRefusesTokenDatabaseDumpsBeforeWriting(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -324,7 +223,7 @@ func TestLocalBackupAndRestoreUseTargetServers(t *testing.T) {
 	const apiTemplate = `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`
 	const postgres = `{"postgresql":{"mode":"external","external":{"hosts":{"vulnDatabase":"vuln.test","temporal":"workflow.test"}}},
 		"advanced":{"postgresql":{"databases":{"app":"appdb","vulnDatabase":"findings","temporal":"work","temporalVisibility":"visibility"}}}}`
-	const facts = `{"data":{"facts.json":"{\"databases\":[\"appdb\",\"findings\",\"work\",\"visibility\"]}"}}`
+	const facts = `{"data":{"facts.json":"{\"databases\":[\"appdb\",\"findings\",\"work\",\"visibility\"],\"licenseStateSQL\":{\"keep\":\"KEEP;\",\"merge\":\"MERGE;\"}}"}}`
 	log := fakeTools(t, []response{
 		{match: "helm * get values *", out: postgres},
 		{match: kctl + "get configmap *", out: facts},
@@ -348,7 +247,7 @@ func TestLocalBackupAndRestoreUseTargetServers(t *testing.T) {
 	_, load, err := planRestore(t.Context(), k, values, restoreOptions{from: dir}, databases, nil)
 	require.NoError(t, err)
 	require.NoError(t, checkTemporalStopped(t.Context(), k, values))
-	require.NoError(t, load(t.Context()))
+	require.NoError(t, load(t.Context(), nil))
 
 	var commands []string
 	for _, call := range loggedCalls(t, log) {
@@ -357,6 +256,7 @@ func TestLocalBackupAndRestoreUseTargetServers(t *testing.T) {
 		}
 	}
 	require.Equal(t, []string{
+		"psql -XAtq -v ON_ERROR_STOP=1 -v databases=appdb -v roles= --dbname=appdb",
 		"sh -c " + firstQueryScript + " sh appdb",
 		"sh -c " + dumpScript + " sh appdb",
 		"env PGHOST=vuln.test sh -c " + firstQueryScript + " sh findings",
@@ -367,7 +267,7 @@ func TestLocalBackupAndRestoreUseTargetServers(t *testing.T) {
 		"psql -XAtq -v ON_ERROR_STOP=1 -v database=work --dbname=work --host=workflow.test",
 		"psql -XAtq -v ON_ERROR_STOP=1 -v database=visibility --dbname=visibility --host=workflow.test",
 		strings.Join(tocScriptCommand(), " "),
-		"sh -c " + restoreScript + " sh appdb " + keepLicenseStateSQL + " " + mergeLicenseStateSQL,
+		"sh -c " + restoreScript + " sh appdb KEEP;  MERGE;",
 		strings.Join(tocScriptCommand(), " "),
 		"env PGHOST=recovery.test sh -c " + restoreScript + " sh findings  ",
 		strings.Join(tocScriptCommand(), " "),
@@ -453,7 +353,7 @@ func TestTocSchemasNamesTheSchemasOfTheDump(t *testing.T) {
 
 func TestRestoreClearsTheSchemasOfTheDumpInTheRestoreTransaction(t *testing.T) {
 	const apiTemplate = `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`
-	const facts = `{"data":{"facts.json":"{\"databases\":[\"appdb\"]}"}}`
+	const facts = `{"data":{"facts.json":"{\"databases\":[\"appdb\"],\"licenseStateSQL\":{\"keep\":\"KEEP;\",\"merge\":\"MERGE;\"}}"}}`
 	log := fakeTools(t, []response{
 		{match: "helm * get values *", out: `{"advanced":{"postgresql":{"databases":{"app":"appdb"}}}}`},
 		{match: kctl + "get configmap *", out: facts},
@@ -485,7 +385,7 @@ func TestRestoreClearsTheSchemasOfTheDumpInTheRestoreTransaction(t *testing.T) {
 	require.Contains(t, restore, "DROP %s IF EXISTS %I.%I CASCADE")
 	require.Contains(t, restore, "DROP ROUTINE IF EXISTS %I.%I(%s) CASCADE")
 	require.Contains(t, restore, "DROP SCHEMA IF EXISTS %I CASCADE")
-	require.Contains(t, restore, " sh appdb "+makeOwnersSQL([]string{"owner"})+keepLicenseStateSQL+"SELECT set_config(")
+	require.Contains(t, restore, " sh appdb "+makeOwnersSQL([]string{"owner"})+"KEEP; SELECT set_config(")
 }
 
 func TestClearSchemasSQLQuotesSchemaNames(t *testing.T) {
@@ -531,7 +431,7 @@ func TestDumpedDatabasesLeaveOutTheVulnDatabaseOnlyWhenAsked(t *testing.T) {
 	require.Equal(t, []string{"appdb", "work"}, names)
 	require.Equal(t, "findings", left)
 	require.Equal(t, []string{"appdb", "findings", "work"}, values.facts.Databases)
-	require.Contains(t, vulnDatabaseNote(left), "--backup-include-vuln-database")
+	require.Contains(t, vulnDatabaseNote(left), "rollback to this backup keeps that database")
 
 	names, left = dumpedDatabases(values, backupOptions{})
 	require.Equal(t, []string{"appdb", "findings", "work"}, names)
@@ -595,7 +495,7 @@ func TestUpgradeBackupIncludesTheVulnDatabaseWhenAReleaseMigratesIt(t *testing.T
 
 func TestUpgradeBackupDumpsTheVulnDatabaseWhenAReleaseMigratesIt(t *testing.T) {
 	const apiTemplate = `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`
-	const facts = `{"metadata":{"name":"nullify-operator"},"data":{"facts.json":"{\"version\":\"1.2.0\",\"factsSchema\":1,\"migrationKey\":\"0123456789abcdef\",\"databases\":[\"nullify\",\"vuln_database\"]}"}}`
+	const facts = `{"metadata":{"name":"nullify-operator"},"data":{"facts.json":"{\"version\":\"1.2.0\",\"factsSchema\":3,\"migrationKey\":\"0123456789abcdef\",\"databases\":[\"nullify\",\"vuln_database\"]}"}}`
 	tests := []struct {
 		name          string
 		added         []string
@@ -640,7 +540,7 @@ func TestUpgradeBackupDumpsTheVulnDatabaseWhenAReleaseMigratesIt(t *testing.T) {
 
 func TestUpgradeResumeKeepsTheVulnDatabaseChoiceOfTheJournal(t *testing.T) {
 	const apiTemplate = `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`
-	const facts = `{"metadata":{"name":"nullify-operator"},"data":{"facts.json":"{\"version\":\"1.2.0\",\"factsSchema\":1,\"migrationKey\":\"0123456789abcdef\",\"databases\":[\"nullify\",\"vuln_database\"]}"}}`
+	const facts = `{"metadata":{"name":"nullify-operator"},"data":{"facts.json":"{\"version\":\"1.2.0\",\"factsSchema\":3,\"migrationKey\":\"0123456789abcdef\",\"databases\":[\"nullify\",\"vuln_database\"]}"}}`
 	tests := []struct {
 		name         string
 		include      bool
@@ -884,7 +784,7 @@ func TestBackupWarnsThatTheDumpsOfARunningReleaseDisagree(t *testing.T) {
 
 func TestQuiescedBackupDumpsWhileTheWorkloadsAreStopped(t *testing.T) {
 	const apiTemplate = `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`
-	const facts = `{"metadata":{"name":"nullify-operator"},"data":{"facts.json":"{\"version\":\"1.2.0\",\"factsSchema\":1,\"databases\":[\"nullify\",\"temporal\"]}"}}`
+	const facts = `{"metadata":{"name":"nullify-operator"},"data":{"facts.json":"{\"version\":\"1.2.0\",\"factsSchema\":3,\"databases\":[\"nullify\",\"temporal\"]}"}}`
 	const running = `{"items":[{"metadata":{"name":"nullify-api"},"spec":{"replicas":2,"template":{"metadata":{"labels":{"nullify.io/workload":"true"}}}}}]}`
 	const stopped = `{"items":[{"metadata":{"name":"nullify-api","annotations":{"` + replicasAnnotation + `":"2"}},"spec":{"replicas":0,"template":{"metadata":{"labels":{"nullify.io/workload":"true"}}}}}]}`
 	holder := runHolder(t, "me@host/run-1")
@@ -904,7 +804,12 @@ func TestQuiescedBackupDumpsWhileTheWorkloadsAreStopped(t *testing.T) {
 	err := quiescedBackup(t.Context(), k, o)
 
 	require.ErrorIs(t, err, nil, "%s", k.stderr.(*bytes.Buffer).String())
-	require.Contains(t, k.stdout.(*bytes.Buffer).String(), "2 databases, without the runtime database on runtime.test\n")
+	require.Contains(t, k.stdout.(*bytes.Buffer).String(), "2 databases\n")
+	require.FileExists(t, filepath.Join(o.output, runtimeParamsFile))
+	manifest, err := readBackup(o.output, false)
+	require.NoError(t, err)
+	require.True(t, manifest.RuntimeParams)
+	require.NoError(t, verifyChecksums(o.output))
 	phases := slices.DeleteFunc(loggedCalls(t, calls), func(call string) bool {
 		return !strings.Contains(call, "patch deployment/nullify-api") && !strings.Contains(call, "pg-tool dump")
 	})
@@ -932,7 +837,7 @@ func TestQuiescedBackupChecksTheTargetBeforeTheWorkloadsStop(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := fakeTools(t, []response{{match: "helm*get values*", out: `{}`},
-				{match: "kubectl*get configmap nullify-operator*", out: `{"metadata":{"name":"nullify-operator"},"data":{"facts.json":"{\"version\":\"1.2.0\",\"factsSchema\":1,\"databases\":[\"nullify\"]}"}}`}})
+				{match: "kubectl*get configmap nullify-operator*", out: `{"metadata":{"name":"nullify-operator"},"data":{"facts.json":"{\"version\":\"1.2.0\",\"factsSchema\":3,\"databases\":[\"nullify\"]}"}}`}})
 			o := backupOptions{recipient: tt.recipient, output: tt.output, timeout: "45m", quiesce: true}
 
 			err := quiescedBackup(t.Context(), testKube(), o)
@@ -941,4 +846,94 @@ func TestQuiescedBackupChecksTheTargetBeforeTheWorkloadsStop(t *testing.T) {
 			require.NotContains(t, strings.Join(loggedCalls(t, calls), "\n"), "lease")
 		})
 	}
+}
+
+func TestBackupVerifyOfflineRequiresDeclaredDumps(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		empty     bool
+		checksums bool
+	}{
+		{name: "missing dump in a legacy backup"},
+		{name: "missing dump in a checksummed backup", checksums: true},
+		{name: "empty dump with matching checksum", empty: true, checksums: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir, key := backupFixture(t)
+			dump := filepath.Join(dir, "databases", "nullify.dump")
+			if tt.empty {
+				require.NoError(t, os.Truncate(dump, 0))
+			}
+			if tt.checksums {
+				require.NoError(t, writeChecksums(dir))
+			}
+			if !tt.empty {
+				require.NoError(t, os.Remove(dump))
+			}
+			calls := fakeTools(t, nil)
+
+			out, _, err := runSelfhosted(t, Options{}, "backup", "verify", dir, "--offline", "--secrets-key", key)
+			require.ErrorIs(t, err, ErrChecksFailed)
+			require.Contains(t, out, "FAIL  files")
+			require.Contains(t, out, "nullify.dump")
+			require.Empty(t, loggedCalls(t, calls))
+		})
+	}
+}
+
+func TestMissingDumpAllowsOnlySecretRecovery(t *testing.T) {
+	dir := rollbackBackup(t)
+	require.NoError(t, os.Remove(filepath.Join(dir, "databases", "nullify.dump")))
+	k := testKube()
+
+	complete, err := resumeBackupDir(k, dir)
+	require.False(t, complete)
+	require.ErrorIs(t, err, ErrInvalidBackup)
+
+	_, err = checkBackupFiles(k, restoreOptions{from: dir, secretsOnly: true})
+	require.NoError(t, err)
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, secretsFile), []byte("changed"), 0o600))
+	_, err = checkBackupFiles(k, restoreOptions{from: dir, secretsOnly: true})
+	require.ErrorIs(t, err, ErrInvalidBackup)
+}
+
+func TestUpgradeRequiresDumpsUnlessExplicitlySkipped(t *testing.T) {
+	dir, key := backupFixture(t)
+	require.NoError(t, os.Remove(filepath.Join(dir, "databases", "nullify.dump")))
+	require.NoError(t, writeJSON(filepath.Join(dir, "release.json"), backupManifest{Release: "nullify"}))
+	require.NoError(t, writeChecksums(dir))
+	calls := fakeTools(t, nil)
+
+	_, _, err := runSelfhosted(t, Options{}, "backup", "verify", dir, "--offline", "--secrets-key", key)
+	require.NoError(t, err)
+	require.ErrorIs(t, verifyUpgradeBackup(t.Context(), testKube(), backupOptions{output: dir}), ErrBackupUnverified)
+	require.NoError(t, verifyUpgradeBackup(t.Context(), testKube(), backupOptions{output: dir, skipDatabases: true}))
+	require.Empty(t, loggedCalls(t, calls))
+}
+
+func TestBackupRequiresDeclaredRuntimeKeyRings(t *testing.T) {
+	dir := rollbackBackup(t)
+	manifest, err := readBackup(dir, false)
+	require.NoError(t, err)
+	manifest.RuntimeParams = true
+	require.NoError(t, writeJSON(filepath.Join(dir, "release.json"), manifest))
+	require.NoError(t, writeChecksums(dir))
+	_, err = readBackup(dir, false)
+	require.ErrorIs(t, err, ErrInvalidBackup)
+	require.ErrorContains(t, err, runtimeParamsFile)
+
+	path := filepath.Join(dir, runtimeParamsFile)
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	require.NoError(t, writeChecksums(dir))
+	_, err = verifyBackupReport(t.Context(), nil, dir, "", &bytes.Buffer{}, true)
+	require.ErrorIs(t, err, ErrChecksFailed)
+
+	require.NoError(t, os.WriteFile(path, []byte("rings"), 0o600))
+	require.NoError(t, writeChecksums(dir))
+	_, err = readBackup(dir, false)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(path))
+	_, err = checkBackupFiles(testKube(), restoreOptions{from: dir, secretsOnly: true})
+	require.NoError(t, err)
 }

@@ -299,9 +299,9 @@ func TestFixCommandSurvivesATokenExpiry(t *testing.T) {
 				case r.URL.Path == "/admin/installations":
 					require.Equal(t, "Bearer old", r.Header.Get("Authorization"))
 					return respond(http.StatusOK, `{"installations":[{"name":"acme","provider":{"id":"GitHub","github":{}},"queryParameters":{"githubOwnerId":"1001001"}}]}`)
-				case strings.HasSuffix(r.URL.Path, "/auth/refresh_token"):
+				case strings.HasSuffix(r.URL.Path, "/auth/native/refresh"):
 					refreshes++
-					return respond(tt.refreshCode, `{"accessToken":"new","expiresIn":3600}`)
+					return respond(tt.refreshCode, `{"access_token":"new","refresh_token":"r","expiresIn":3600}`)
 				case strings.HasSuffix(r.URL.Path, "/autofix/fix"):
 					tokens = append(tokens, r.Header.Get("Authorization"))
 					return respond(http.StatusOK, `{"autoFixState":"in_progress_requested","runId":"r1"}`)

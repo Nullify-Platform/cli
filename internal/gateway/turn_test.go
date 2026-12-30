@@ -146,6 +146,48 @@ func TestTurnRunsOnlyTheToolsOfACompleteReply(t *testing.T) {
 	}
 }
 
+func TestTurnWithoutAModelTakesTheDefaultOfTheGateway(t *testing.T) {
+	tests := []struct {
+		name       string
+		served     []string
+		choice     string
+		wantModel  string
+		wantStatus string
+		want       string
+	}{
+		{name: "the first served model", served: []string{"glm-example", "claude-example"}, wantModel: "glm-example", wantStatus: chat.StatusFinished, want: "Done."},
+		{name: "auto", served: []string{"glm-example"}, choice: "auto", wantModel: "glm-example", wantStatus: chat.StatusFinished, want: "Done."},
+		{name: "the choice of the person", served: []string{"glm-example"}, choice: "claude-example", wantModel: "claude-example", wantStatus: chat.StatusFinished, want: "Done."},
+		{name: "no served model", served: []string{}, wantStatus: chat.StatusErrored, want: ErrNoModel.Error()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var request struct{ Model string }
+			mux := http.NewServeMux()
+			mux.HandleFunc(tokenMintEndpointPath, func(w http.ResponseWriter, r *http.Request) {
+				_ = json.NewEncoder(w).Encode(GatewayToken{Token: "jwt", ExpiresAt: time.Now().Add(time.Hour), GatewayURL: "http://" + r.Host, ServedModels: tt.served})
+			})
+			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+				_ = json.NewDecoder(r.Body).Decode(&request)
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, anthropicText+anthropicStop)
+			})
+			srv := httptest.NewServer(mux)
+			t.Cleanup(srv.Close)
+			tokens, err := NewTokenManager(TokenManagerConfig{BaseURL: srv.URL, AuthToken: func(context.Context) (string, error) { return "login", nil }, HTTPClient: srv.Client()})
+			require.NoError(t, err)
+			client, err := NewClient(ClientConfig{Tokens: tokens, HTTPClient: srv.Client()})
+			require.NoError(t, err)
+
+			_, last := runTurn(t, SessionConfig{Client: client, Model: tt.choice}, approve)
+
+			require.Equal(t, tt.wantStatus, last.Status)
+			require.Contains(t, last.Message, tt.want)
+			require.Equal(t, tt.wantModel, request.Model)
+		})
+	}
+}
+
 func TestApprovalWaitsForTheUser(t *testing.T) {
 	const toolTimeout = 50 * time.Millisecond
 	slowly := func(s *Session, f chat.PendingActionFrame) {

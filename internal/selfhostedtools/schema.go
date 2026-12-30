@@ -14,6 +14,10 @@ func (p Param) Property() map[string]any {
 	case KindInt:
 		prop["type"] = "integer"
 		prop["minimum"], prop["maximum"] = p.Min, p.Max
+	case KindStringList:
+		prop["type"] = "array"
+		prop["items"] = map[string]any{"type": "string"}
+		prop["minItems"], prop["maxItems"] = p.Min, p.Max
 	default:
 		prop["type"] = "string"
 	}
@@ -61,6 +65,8 @@ func kindName(k ParamKind) string {
 		return "boolean"
 	case KindInt:
 		return "integer"
+	case KindStringList:
+		return "list of strings"
 	default:
 		return "string"
 	}

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,32 +12,41 @@ import (
 // DetectRepoFromGit reads the git remote origin URL of the repository around
 // the working directory and extracts the repository name.
 func DetectRepoFromGit() string {
-	if gitConfig := findGitConfig(); gitConfig != "" {
+	if gitConfig := findWorkingGitConfig(); gitConfig != "" {
 		return ParseRepoFromGitConfig(gitConfig)
 	}
 	return ""
 }
 
-// DetectRepoFullNameFromGit returns the repository path from the git origin.
+// DetectRepoFullNameFromGit returns the owner/name that Nullify stores for the git origin.
 func DetectRepoFullNameFromGit() string {
-	return ExtractRepoFullName(OriginURL(findGitConfig()))
+	return ExtractRepoFullName(OriginURL(findWorkingGitConfig()))
+}
+
+// DetectRepoFullNameIn returns the owner/name that Nullify stores for the git origin of the checkout around dir, which
+// is an absolute path.
+func DetectRepoFullNameIn(dir string) string {
+	return ExtractRepoFullName(OriginURL(findGitConfig(dir)))
 }
 
 // DetectOwnerFromGit reads the git remote origin URL of the repository around
 // the working directory and extracts the organization that owns it.
 func DetectOwnerFromGit() string {
-	if gitConfig := findGitConfig(); gitConfig != "" {
+	if gitConfig := findWorkingGitConfig(); gitConfig != "" {
 		return ExtractRepoOwner(OriginURL(gitConfig))
 	}
 	return ""
 }
 
-func findGitConfig() string {
+func findWorkingGitConfig() string {
 	dir, err := os.Getwd()
 	if err != nil {
 		return ""
 	}
+	return findGitConfig(dir)
+}
 
+func findGitConfig(dir string) string {
 	for {
 		if _, commonDir, ok := GitDirs(filepath.Join(dir, ".git")); ok {
 			gitConfig := filepath.Join(commonDir, "config")
@@ -182,76 +190,33 @@ func OriginURL(path string) string {
 	return ""
 }
 
-// ExtractRepoName extracts the repository name from a git remote URL.
-// Handles both SSH (git@github.com:org/repo.git) and HTTPS (https://github.com/org/repo.git) formats.
+// ExtractRepoName extracts the repository name from a git remote URL or a local path.
 func ExtractRepoName(remoteURL string) string {
-	remoteURL = strings.TrimSuffix(remoteURL, ".git")
-
-	if strings.Contains(remoteURL, ":") && strings.HasPrefix(remoteURL, "git@") {
-		parts := strings.SplitN(remoteURL, ":", 2)
-		if len(parts) == 2 {
-			pathParts := strings.Split(parts[1], "/")
-			if len(pathParts) > 0 {
-				return pathParts[len(pathParts)-1]
-			}
-		}
+	if remote, ok := ParseRemote(remoteURL); ok {
+		return remote.Path[len(remote.Path)-1]
 	}
-
-	parts := strings.Split(remoteURL, "/")
-	if len(parts) > 0 {
-		return parts[len(parts)-1]
-	}
-
-	return ""
+	return strings.TrimSuffix(remoteURL[strings.LastIndex(remoteURL, "/")+1:], ".git")
 }
 
-// ExtractRepoOwner extracts the owning organization from a git remote URL: the
-// first path segment after the host, which is the GitHub org, GitLab group,
-// Bitbucket workspace or Azure DevOps organization. Handles SCP-style SSH
-// (git@github.com:org/repo.git), ssh:// and https:// forms, and Azure's
-// "v3/" SSH prefix. Returns "" when the URL names no owner.
+// ExtractRepoOwner extracts the owning organization from a git remote URL: the GitHub organization, top GitLab group,
+// Bitbucket workspace or project, or Azure DevOps organization. It returns "" when the URL names no owner.
 func ExtractRepoOwner(remoteURL string) string {
-	remoteURL = strings.TrimSpace(remoteURL)
-
-	var path string
-	if i := strings.Index(remoteURL, "://"); i >= 0 {
-		rest := remoteURL[i+3:]
-		slash := strings.Index(rest, "/")
-		if slash < 0 {
-			return ""
-		}
-		path = rest[slash+1:]
-	} else if at := strings.Index(remoteURL, ":"); at >= 0 && !strings.Contains(remoteURL[:at], "/") {
-		path = remoteURL[at+1:]
-	} else {
+	remote, _ := ParseRemote(remoteURL)
+	if organization, _, _, ok := remote.Azure(); ok {
+		return organization
+	}
+	owner, _, ok := strings.Cut(remote.FullName(), "/")
+	if !ok {
 		return ""
 	}
-
-	segments := strings.Split(strings.Trim(path, "/"), "/")
-	if len(segments) > 1 && segments[0] == "v3" && strings.Contains(remoteURL, "dev.azure.com") {
-		segments = segments[1:]
-	}
-	if len(segments) < 2 || segments[0] == "" {
-		return ""
-	}
-	return segments[0]
+	return owner
 }
 
-// ExtractRepoFullName extracts the path of the repository from a git remote URL:
-// owner/name for most hosts. It returns an empty string for an empty URL.
+// ExtractRepoFullName returns the owner/name that Nullify stores for a git remote URL, or "" for a URL that it cannot
+// read.
 func ExtractRepoFullName(remoteURL string) string {
-	remoteURL = strings.TrimSuffix(remoteURL, ".git")
-
-	if strings.HasPrefix(remoteURL, "git@") {
-		_, path, _ := strings.Cut(remoteURL, ":")
-		return path
-	}
-
-	parsed, err := url.Parse(remoteURL)
-	if err != nil {
-		return ExtractRepoName(remoteURL)
-	}
-	return strings.Trim(parsed.Path, "/")
+	remote, _ := ParseRemote(remoteURL)
+	return remote.FullName()
 }
 
 // ValidateGitRef rejects a revision that Git can read as an option.

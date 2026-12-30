@@ -31,6 +31,8 @@ type NormalizedFinding struct {
 	CWE           string `json:"cwe"`
 	Message       string `json:"message"`
 	Fingerprint   string `json:"fingerprint"`
+	// ValueHash is the hash of the secret value, to tell two secrets apart. It is never printed.
+	ValueHash [sha256.Size]byte `json:"-"`
 }
 
 // ScanContent scans a file or buffer for secrets without network access.
@@ -59,6 +61,7 @@ func ScanContent(content []byte, filePath string, repository string) []Normalize
 			CWE:           cweHardcodedCredentials,
 			Message:       messagePrefix + m.rule.Title(),
 			Fingerprint:   fingerprint(repository, filePath, startLine+1, m.rule.Title()),
+			ValueHash:     sha256.Sum256([]byte(text[m.start:m.end])),
 		})
 	}
 

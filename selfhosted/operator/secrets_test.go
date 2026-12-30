@@ -12,10 +12,13 @@ import (
 	"encoding/pem"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -27,10 +30,10 @@ func TestSecretPlans(t *testing.T) {
 		Keys               []string
 	}
 	generatedKeyNames := []string{
-		"service-auth-token", "sandbox-guest-key", "task-token-key", "job-token-key", "integrations-encryption-key", "package-registry-encryption-key",
+		"service-auth-token", "sandbox-guest-key", "task-token-key", "ai-gateway-jwt-secret", "job-token-key", "integrations-encryption-key", "package-registry-encryption-key",
 		"cloud-connections-encryption-key", "threat-destinations-encryption-key", "oidc-client-secret", "vulndb-operator-verify",
 		"vulndb-research-verify", "vulndb-analyzer-write-verify", "vulndb-discovery-leads-verify", "wrapping-key-k1",
-		"gitmirror-signing-scope-key", "gitmirror-signing-key", "finding-feedback-signing-keys", "service-account-jwt-key", "github-actions-jwt-key", "ai-gateway-private.pem",
+		"gitmirror-signing-scope-key", "gitmirror-signing-key", "finding-feedback-signing-keys", "service-account-jwt-key", "ai-gateway-private.pem",
 		"ai-gateway-public.pem", "recipes-registry-private.pem", "recipes-registry-public.pem", "install-id", "usage-signing-key.pem",
 	}
 	generated := planSummary{Name: "acme-generated", Type: "Opaque", Owned: true, Keys: generatedKeyNames}
@@ -53,6 +56,13 @@ func TestSecretPlans(t *testing.T) {
 				{Name: "acme-minio-tls", Type: "kubernetes.io/tls", Owned: true, Keys: []string{"tls.crt", "tls.key", "ca.crt"}},
 				{Name: "acme-grafana", Type: "Opaque", Owned: true, Keys: []string{"admin-user", "admin-password", "alert-status-token"}},
 			}},
+		{name: "TLS between the Pods", values: `{"postgresql":{"mode":"external"},"objectStore":{"mode":"external"},"observability":{"mode":"otlp"},"advanced":{"internalTLS":{"enabled":true,"certificates":"secrets"}}}`,
+			want: []planSummary{generated, {Name: "acme-internal-tls", Type: "kubernetes.io/tls", Owned: true, Keys: []string{"tls.crt", "tls.key", "ca.crt"}}}},
+		{name: "TLS between the Pods with a certificate of the operator",
+			values: `{"postgresql":{"mode":"external"},"objectStore":{"mode":"external"},"observability":{"mode":"otlp"},"advanced":{"internalTLS":{"enabled":true,"certificates":"secrets","existingSecret":"corp-tls"}}}`,
+			want:   []planSummary{generated, {Name: "corp-tls", Option: "advanced.internalTLS.existingSecret", Type: "kubernetes.io/tls", Keys: []string{"tls.crt", "tls.key", "ca.crt"}}}},
+		{name: "TLS between the Pods from cert-manager", values: `{"postgresql":{"mode":"external"},"objectStore":{"mode":"external"},"observability":{"mode":"otlp"},"advanced":{"internalTLS":{"enabled":true,"certificates":"certManager"}}}`,
+			want: []planSummary{generated}},
 		{name: "the git mirror runtime parameter writer role gets a password",
 			values: `{"postgresql":{"mode":"internal"},"objectStore":{"mode":"external"},"observability":{"mode":"otlp"},
 				"advanced":{"gitmirror":{"enabled":true},"postgresql":{"roles":{"runtimeParamWriter":"nullify_params_writer","workloads":{"api":"nullify_api"}}}}}`,
@@ -160,6 +170,24 @@ func TestSecretPlanMissing(t *testing.T) {
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.wantAdded, sortedKeys(added))
 		})
+	}
+}
+
+// TestServerCertificateHoldsItsChain verifies the certificate of the internal
+// servers with only what the servers send.
+func TestServerCertificateHoldsItsChain(t *testing.T) {
+	data, err := serverCertificate("internal", internalNames(&chartValues{}, "acme", "nullify")).make(map[string][]byte{})
+	require.NoError(t, err)
+	roots := x509.NewCertPool()
+	require.True(t, roots.AppendCertsFromPEM(data["tls.crt"]))
+	block, _ := pem.Decode(data["tls.crt"])
+	cert, err := x509.ParseCertificate(block.Bytes)
+	require.NoError(t, err)
+
+	for _, host := range []string{"acme-api", "acme-pipelineworker.nullify", "acme-ai-gateway.nullify.svc", "acme-vuln-database.nullify.svc.cluster.local",
+		"acme-dex.nullify.svc", "acme-gitmirror-router", "acme-alloy.nullify.svc", "acme-gitmirror-shard-0.acme-gitmirror-shard.nullify.svc.cluster.local", "localhost"} {
+		_, err := cert.Verify(x509.VerifyOptions{Roots: roots, DNSName: host, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}})
+		require.NoError(t, err, host)
 	}
 }
 
@@ -278,7 +306,6 @@ func TestSecretKeyFormats(t *testing.T) {
 			return matches(regexp.MustCompile("^k1 [a-z0-9]{64}$"), []byte(keys.Current+" "+keys.Keys["k1"]))
 		}},
 		{key: "acme-generated/service-account-jwt-key", check: parseRSA},
-		{key: "acme-generated/github-actions-jwt-key", check: parseRSA},
 		{key: "acme-generated/ai-gateway-private.pem", check: func(value []byte) error {
 			_, err := parsePrivateKeyPEM(value)
 			return err
@@ -383,27 +410,75 @@ func verifyServer(certificate, ca []byte, names []string) error {
 }
 
 func TestNeedsPatch(t *testing.T) {
-	secret := func(labels map[string]string, keep string) clusterSecret {
-		var s clusterSecret
-		s.Metadata.Labels = labels
-		s.Metadata.Annotations = map[string]string{keepAnnotation: keep}
-		return s
-	}
+	labels, annotations := secretMetadata("nullify")
+	otherLabels, _ := secretMetadata("other")
 	tests := []struct {
-		name   string
-		secret clusterSecret
-		added  map[string][]byte
-		want   bool
+		name        string
+		labels      map[string]string
+		annotations map[string]string
+		added       map[string][]byte
+		want        bool
 	}{
-		{name: "a complete Secret with the release labels", secret: secret(secretLabels("nullify"), "keep"), want: false},
-		{name: "a Secret of an older CLI with only the part-of label", secret: secret(map[string]string{"app.kubernetes.io/part-of": "nullify"}, "keep"), want: true},
-		{name: "a Secret with the labels of another release", secret: secret(secretLabels("other"), "keep"), want: true},
-		{name: "a Secret without the keep annotation", secret: secret(secretLabels("nullify"), ""), want: true},
-		{name: "a Secret that lacks a key", secret: secret(secretLabels("nullify"), "keep"), added: map[string][]byte{"k": []byte("v")}, want: true},
+		{name: "a complete Secret", labels: labels, annotations: annotations, want: false},
+		{name: "a Secret with only the part-of label", labels: map[string]string{"app.kubernetes.io/part-of": "nullify"}, annotations: annotations, want: true},
+		{name: "a Secret with the labels of another release", labels: otherLabels, annotations: annotations, want: true},
+		{name: "a Secret without annotations", labels: labels, want: true},
+		{name: "a Secret that Argo CD can prune", labels: labels, annotations: map[string]string{keepAnnotation: "keep"}, want: true},
+		{name: "a Secret that lacks a key", labels: labels, annotations: annotations, added: map[string][]byte{"k": []byte("v")}, want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, needsPatch(tt.secret, tt.added, "nullify"))
+			var secret clusterSecret
+			secret.Metadata.Labels, secret.Metadata.Annotations = tt.labels, tt.annotations
+
+			require.Equal(t, tt.want, needsPatch(secret, tt.added, "nullify"))
+		})
+	}
+}
+
+// TestArgoCDKeepsTheObjectsOfTheCLI reads the manifests of the objects that have
+// the instance label, by which Argo CD can find them.
+func TestArgoCDKeepsTheObjectsOfTheCLI(t *testing.T) {
+	secret := func(t *testing.T, _ *kube) []byte {
+		manifest, err := secretDataManifest(testKube(), secretPlan{name: "nullify-generated", annotations: map[string]string{"a": "b"}}, nil)
+		require.NoError(t, err)
+		return manifest
+	}
+	setup := func(t *testing.T, _ *kube) []byte {
+		return mustJSON(t, secretManifest(secretSpec{name: "nullify-setup"}, nil, "nullify"))
+	}
+	written := func(write func(context.Context, *kube) error) func(*testing.T, *kube) []byte {
+		return func(t *testing.T, k *kube) []byte {
+			require.NoError(t, write(t.Context(), k))
+			return mustRead(t, filepath.Join(os.Getenv("FAKE_DIR"), "stdin.last"))
+		}
+	}
+	for _, tt := range []struct {
+		name     string
+		manifest func(*testing.T, *kube) []byte
+	}{
+		{name: "a Secret of secrets init", manifest: secret},
+		{name: "the Secret of setup", manifest: setup},
+		{name: "the maintenance journal", manifest: written(func(ctx context.Context, k *kube) error {
+			return (&journal{Operation: operationUpgrade}).write(ctx, k, time.Now())
+		})},
+		{name: "the maintenance Lease", manifest: written(func(ctx context.Context, k *kube) error {
+			_, err := acquireLease(ctx, k, "me@host/run-1", operationUpgrade, time.Now(), "")
+			return err
+		})},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, nil)
+			var object struct {
+				Metadata deploymentOwnershipMetadata `json:"metadata"`
+			}
+
+			require.NoError(t, json.Unmarshal(tt.manifest(t, testKube()), &object))
+
+			require.Equal(t, "nullify", object.Metadata.Labels[instanceLabel])
+			require.Equal(t, "keep", object.Metadata.Annotations["helm.sh/resource-policy"])
+			require.Equal(t, "Prune=false,Delete=false", object.Metadata.Annotations["argocd.argoproj.io/sync-options"])
+			require.Equal(t, "IgnoreExtraneous", object.Metadata.Annotations["argocd.argoproj.io/compare-options"])
 		})
 	}
 }
@@ -431,6 +506,7 @@ func TestInitSecretsCheckedMakesTheInstallKeysLast(t *testing.T) {
 			wantCreated: []string{"created Secret nullify-minio"}},
 		{name: "an installed release that lost its keys Secret gets no new keys", responses: []response{namesKeys}, wantErr: ErrKeysLost},
 		{name: "an installed release that lost a key gets no new key", responses: []response{namesKeys, onlyID}, wantErr: ErrKeysLost},
+		{name: "a release that helm does not know and that lost a key gets no new key", responses: append(renderedRelease(t, nil), onlyID, minio), wantErr: ErrKeysLost},
 		{name: "--replace-installation accepts new keys for the installed release", responses: []response{namesKeys}, replace: "nullify",
 			wantCreated: []string{"created Secret nullify-minio", "created Secret nullify-generated"}},
 		{name: "a key that the installed release does not read yet is made without the check", responses: []response{namesNoKeys, onlyID}, check: refused,
@@ -482,9 +558,9 @@ func TestDoctorFixesOfAnInstallKeysSecret(t *testing.T) {
 	}
 }
 
-// TestDexPasswordIsOptionalInASecretOfTheOperator checks a Secret that has no
-// password of Dex. The chart then starts Dex with sessions in memory.
-func TestDexPasswordIsOptionalInASecretOfTheOperator(t *testing.T) {
+// TestDexPasswordIsNeededInASecretOfTheOperator checks a Secret that has no
+// password of Dex. Dex then does not start.
+func TestDexPasswordIsNeededInASecretOfTheOperator(t *testing.T) {
 	const roles = `"identity":{"mode":"dex"},"advanced":{"postgresql":{"roles":{"dex":"nullify_dex"}}}`
 	complete := map[string][]byte{}
 	for _, key := range append(slices.Clone(postgresRoleKeys), "nullify_dex-password") {
@@ -501,13 +577,13 @@ func TestDexPasswordIsOptionalInASecretOfTheOperator(t *testing.T) {
 		name, values, status string
 		data                 map[string][]byte
 		incomplete           int
-		warned               bool
+		commands             bool
 		fix                  string
 	}{
-		{name: "external PostgreSQL", values: external, data: withoutDex, status: statusWarn, warned: true, fix: "migrate up --apply"},
-		{name: "external PostgreSQL that the operator provisions", values: unprovisioned, data: withoutDex, status: statusWarn, warned: true, fix: "create the role nullify_dex and its database first"},
+		{name: "external PostgreSQL", values: external, data: withoutDex, status: statusFail, incomplete: 1, commands: true, fix: "migrate up --apply"},
+		{name: "external PostgreSQL that the operator provisions", values: unprovisioned, data: withoutDex, status: statusFail, incomplete: 1, commands: true, fix: "create the role nullify_dex and its database first"},
 		{name: "external PostgreSQL with the key", values: external, data: complete, status: statusPass},
-		{name: "bundled PostgreSQL", values: internal, data: withoutDex, status: statusWarn, warned: true, fix: "migrate up --apply"},
+		{name: "bundled PostgreSQL", values: internal, data: withoutDex, status: statusFail, incomplete: 1, commands: true, fix: "migrate up --apply"},
 		{name: "a key that the release needs", values: internal, data: withoutOwner, status: statusFail, incomplete: 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -517,8 +593,6 @@ func TestDexPasswordIsOptionalInASecretOfTheOperator(t *testing.T) {
 			values, err := decodeValues(mustMap(t, tt.values))
 			require.NoError(t, err)
 			k := testKube()
-			var stderr strings.Builder
-			k.stderr = &stderr
 			r := &report{table: true}
 
 			_, incomplete, err := planSecretsInit(t.Context(), k, values, nil)
@@ -529,8 +603,7 @@ func TestDexPasswordIsOptionalInASecretOfTheOperator(t *testing.T) {
 			i := slices.IndexFunc(r.results, func(result checkResult) bool { return strings.HasSuffix(result.check, ".existingSecret") })
 			require.GreaterOrEqual(t, i, 0)
 			require.Equal(t, tt.status, r.results[i].status)
-			require.Equal(t, tt.warned, strings.Contains(stderr.String(), "Dex keeps its sessions in memory"))
-			require.Equal(t, tt.warned, strings.Contains(r.results[i].fix, `patch secret corp-pg --type merge --patch-file <(printf '{"data":{"nullify_dex-password":"%s"}}'`))
+			require.Equal(t, tt.commands, strings.Contains(r.results[i].fix, `patch secret corp-pg --type merge --patch-file <(printf '{"data":{"nullify_dex-password":"%s"}}'`))
 			require.Contains(t, r.results[i].fix, tt.fix)
 		})
 	}

@@ -38,7 +38,7 @@ func exampleSecretFlags() map[string][]string {
 	}
 	oidc := []string{"--oidc-client-secret"}
 	return map[string][]string{
-		"values-airgapped.example.yaml":            join(github, oidc, []string{"--ai-gateway-api-key", "--tls-cert", "--tls-key"}),
+		"values-airgapped.example.yaml":            join(github, oidc, []string{"--openai-compatible-api-key", "--tls-cert", "--tls-key"}),
 		"values-bitbucket-datacenter.example.yaml": join(oidc, aiKeys),
 		"values-github-enterprise.example.yaml":    join(github, aiKeys),
 		"values-gitlab.example.yaml":               join([]string{"--gitlab-signin-client-secret"}, aiKeys),
@@ -85,8 +85,8 @@ func TestSetupTakesTheChartExamples(t *testing.T) {
 	}
 }
 
-// TestSetupTakesEachChoiceOfTheChart checks the choices of the chart schema
-// that the questions do not offer.
+// TestSetupTakesEachChoiceOfTheChart checks values files with a choice of the chart
+// that the questions do not offer, or offer on another platform.
 func TestSetupTakesEachChoiceOfTheChart(t *testing.T) {
 	answered := func(drop ...string) []string {
 		var flags []string
@@ -101,36 +101,34 @@ func TestSetupTakesEachChoiceOfTheChart(t *testing.T) {
 		}
 		return flags
 	}
-	nginx := "platform: aks\n"
+	iks := "platform: iks\n"
 	for _, tt := range []struct {
 		name   string
 		values string
 		flags  []string
 		unset  []string
 	}{
-		{name: "CloudNativePG", values: nginx + "postgresql: {mode: cloudnativepg}\n", flags: answered()},
-		{name: "Cloud SQL IAM", values: nginx + "postgresql: {mode: external, external: {provider: cloudsql, auth: cloudSqlIam, host: h, ownerUser: o, caConfigMap: ca}}\n",
+		{name: "CloudNativePG", values: iks + "postgresql: {mode: cloudnativepg}\n", flags: answered()},
+		{name: "Cloud SQL IAM", values: iks + "postgresql: {mode: external, external: {provider: cloudsql, auth: cloudSqlIam, host: h, ownerUser: o, caConfigMap: ca}}\n",
 			flags: answered(), unset: []string{"postgresql.external.auth", "postgresql.external.existingSecret", "postgresql.external.awsRegion"}},
-		{name: "Entra ID sign-in", values: nginx + "postgresql: {mode: external, external: {provider: azure, auth: azureAd, host: h, ownerUser: o}}\n",
+		{name: "Entra ID sign-in", values: iks + "postgresql: {mode: external, external: {provider: azure, auth: azureAd, host: h, ownerUser: o}}\n",
 			flags: answered(), unset: []string{"postgresql.external.auth", "postgresql.external.existingSecret"}},
-		{name: "PostgreSQL without TLS", values: nginx + "postgresql: {mode: external, external: {provider: generic, host: h, sslMode: disable, existingSecret: own}}\n", flags: answered()},
-		{name: "Google Cloud Storage", values: nginx + "objectStore: {mode: external, bucketPrefix: p, external: {provider: gcs}}\n",
-			flags: answered(), unset: []string{"objectStore.external"}},
-		{name: "Azure Blob", values: nginx + "objectStore: {mode: external, bucketPrefix: p, external: {provider: azureBlob}}\n",
-			flags: answered(), unset: []string{"objectStore.external"}},
-		{name: "own proxy", values: nginx + "ingress: {mode: none}\nadvanced: {publicURL: {app: https://n.example.com}}\n",
+		{name: "PostgreSQL without TLS", values: iks + "postgresql: {mode: external, external: {provider: generic, host: h, sslMode: disable, existingSecret: own}}\n", flags: answered()},
+		{name: "Google Cloud Storage", values: iks + "objectStore: {mode: external, bucketPrefix: p, external: {provider: gcs, region: eu, auth: workloadIdentity, gcs: {signerEmail: s@p.iam.gserviceaccount.com}}}\n", flags: answered()},
+		{name: "Azure Blob", values: iks + "objectStore: {mode: external, bucketPrefix: p, external: {provider: azureBlob, auth: workloadIdentity, azureBlob: {account: acme}}}\n", flags: answered()},
+		{name: "own proxy", values: iks + "ingress: {mode: none}\nadvanced: {publicURL: {app: https://n.example.com}}\n",
 			flags: answered("--domain"), unset: []string{"ingress.className", "ingress.allowFrom", "exposure"}},
-		{name: "Vertex AI", values: nginx + "ai: {providers: [{type: vertex, project: p}]}\n",
+		{name: "Gemini on Vertex AI", values: iks + "ai: {providers: [{type: vertex-gemini, region: global, project: p, auth: {workloadIdentity: true}}]}\n",
 			flags: answered("--ai", "--fireworks"), unset: []string{"ai.enabled", "ai.providers"}},
-		{name: "Anthropic-compatible gateway", values: nginx + "ai: {mode: customerGateway, providers: [{type: anthropic-compatible}]}\n",
-			flags: answered("--ai", "--fireworks"), unset: []string{"ai.enabled", "ai.providers"}},
-		{name: "LDAP", values: nginx + "identity: {dex: {connectors: [{type: ldap, id: ldap}]}}\n",
+		{name: "Vertex AI", values: iks + "ai: {providers: [{type: vertex, region: global, project: p, auth: {workloadIdentity: true}}]}\n", flags: answered("--ai", "--fireworks")},
+		{name: "Anthropic-compatible gateway", values: iks + "ai: {mode: customerGateway, providers: [{type: anthropic-compatible, baseURL: https://llm.example.com, auth: {apiKeySecret: {name: own, key: k}}}]}\n", flags: answered("--ai", "--fireworks")},
+		{name: "LDAP", values: iks + "identity: {dex: {connectors: [{type: ldap, id: ldap}]}}\n",
 			flags: answered("--dex"), unset: []string{"identity.dex"}},
-		{name: "administrator group", values: nginx + "identity: {roleMapping: [{group: g, role: admin}]}\n", flags: answered("--admin")},
-		{name: "Azure DevOps", values: nginx + "advanced: {tenant: {provider: Azure}}\nidentity: {mode: oidc, issuerURL: https://sso.example.com, clientSecretSecret: own}\n",
-			flags: answered("--github", "--dex"), unset: []string{"github.appId", "advanced.tenant"}},
-		{name: "Bitbucket Cloud", values: nginx + "advanced: {tenant: {provider: Bitbucket}, scm: {bitbucket: {enabled: true}}}\nidentity: {mode: oidc, issuerURL: https://sso.example.com, clientSecretSecret: own}\n",
-			flags: answered("--github", "--dex"), unset: []string{"github.appId", "advanced.tenant"}},
+		{name: "administrator group", values: iks + "identity: {roleMapping: [{group: g, role: admin}]}\n", flags: answered("--admin")},
+		{name: "Azure DevOps", values: iks + "advanced: {tenant: {provider: Azure, azureDevOps: {tenantId: t, organizationId: o, organizationName: acme}}, scm: {azureDevOps: {enabled: true, tenantId: t, clientId: c, existingSecret: own}}}\nidentity: {mode: oidc, issuerURL: https://sso.example.com, clientSecretSecret: own}\n",
+			flags: answered("--github", "--dex"), unset: []string{"github.appId"}},
+		{name: "Bitbucket Cloud", values: iks + "advanced: {tenant: {provider: Bitbucket, bitbucket: {workspaceId: w, workspaceName: acme}}, scm: {bitbucket: {enabled: true}}}\nidentity: {mode: oidc, issuerURL: https://sso.example.com, clientSecretSecret: own}\n",
+			flags: answered("--github", "--dex"), unset: []string{"github.appId"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			for key, flag := range map[string]string{"postgresql:": "--postgres-mode", "objectStore:": "--object-store-mode"} {
@@ -158,7 +156,7 @@ func TestSetupTakesEachChoiceOfTheChart(t *testing.T) {
 func TestSetupRefusesAChoiceOfTheChartInAFlag(t *testing.T) {
 	r := setupWithFlags(t, nil, append(eksAnswerFlags, "--postgres-mode", "cloudnativepg")...)
 
-	_, err := r.answerValues(t.Context(), []string{writeOverlay(t, "platform: aks\n")})
+	_, err := r.answerValues(t.Context(), []string{writeOverlay(t, "platform: iks\n")})
 
 	require.ErrorContains(t, err, `--postgres-mode "cloudnativepg" (one of internal, external)`)
 }
@@ -169,6 +167,7 @@ func TestIngressPeerQuestions(t *testing.T) {
 	}{
 		{platform: "openshift", class: "openshift-nullify-internal"},
 		{platform: "onprem", class: "nginx"},
+		{platform: "aks", class: "nginx-internal", want: "ingress-peer-namespace"},
 		{platform: "oke", class: "native-ic-ingress-class", want: "ingress-peer-cidrs"},
 		{platform: "ack", class: "nginx", want: "ingress-peer-namespace", fallback: "kube-system"},
 		{platform: "iks", class: "private-iks-k8s-nginx", want: "ingress-peer-namespace", fallback: "kube-system"},

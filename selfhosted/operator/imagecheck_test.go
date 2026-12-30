@@ -2,7 +2,10 @@ package operator
 
 import (
 	"bytes"
+	"errors"
+	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -76,6 +79,11 @@ func TestCheckReleaseImages(t *testing.T) {
 	require.Equal(t, statusFail, r.results[0].status)
 	require.Equal(t, imageCheckFix, r.results[0].fix)
 
+	c := &setupCheck{k: k, s: &settings{}, values: render(pinned, absent), lic: &installLicenseFile{parsedLicense: parsedLicense{claims: LicenseClaims{Connectivity: "airgapped"}}}}
+	r = &report{out: &bytes.Buffer{}}
+	c.checkRegistry(t.Context(), r)
+	require.Equal(t, []checkResult{{check: "release images", status: statusFail, detail: "missing: " + absent, fix: imageCheckFix}}, r.results, "setup checks the registry of the customer")
+
 	customer := host + "/hardened/api@" + digest.String()
 	values := render(pinned, customer)
 	values.Advanced.Images.Overrides = map[string]any{"api": customer}
@@ -93,4 +101,25 @@ func TestPullKeychainReadsDockerConfig(t *testing.T) {
 	require.NoError(t, keychain.parseDockerConfig([]byte(`{"auths":{"https://mirror.example/":{"username":"u","password":"p"},"https://index.docker.io/v1/":{"auth":"dTpw"}}}`)))
 	require.Equal(t, "u", keychain["mirror.example"].Username)
 	require.Equal(t, "dTpw", keychain[ggcrname.DefaultRegistry].Auth)
+}
+
+type noRoute struct{ asked []string }
+
+func (n *noRoute) RoundTrip(request *http.Request) (*http.Response, error) {
+	n.asked = append(n.asked, request.URL.Host)
+	return nil, errors.New("no route to host")
+}
+
+// TestAnImageRegistryWithoutAnAnswerIsAskedOnce keeps the check short on a
+// machine that has no route to the registry of the cluster.
+func TestAnImageRegistryWithoutAnAnswerIsAskedOnce(t *testing.T) {
+	network := &noRoute{}
+	refs := []string{"a.example/nullify/api:1", "a.example/nullify/sast:1", "b.example/nullify/api:1"}
+
+	presence := checkImagePresence(t.Context(), refs, pullKeychain{}, remote.WithTransport(network), remote.WithRetryPredicate(func(error) bool { return false }))
+
+	require.Empty(t, presence.Missing)
+	require.Len(t, presence.Unchecked, 3)
+	require.Equal(t, "a.example/nullify/sast:1: a.example gives no answer", presence.Unchecked[1])
+	require.Equal(t, []string{"a.example", "b.example"}, slices.Compact(network.asked))
 }

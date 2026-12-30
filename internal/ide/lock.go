@@ -196,7 +196,7 @@ func parseLock(data []byte, name, cwd string) (Lock, error) {
 		return Lock{}, ErrLockToken
 	}
 
-	alive, err := processAlive(lock.PID)
+	alive, err := ProcessAlive(lock.PID)
 	if err != nil {
 		return Lock{}, fmt.Errorf("check editor process %d: %w", lock.PID, err)
 	}

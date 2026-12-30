@@ -2,12 +2,11 @@ package mcp
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,9 +16,10 @@ import (
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/gitfirewall"
 	"github.com/nullify-platform/cli/internal/gitsafe"
-	"github.com/nullify-platform/cli/internal/pkgpolicy"
 	"github.com/nullify-platform/cli/internal/scanfile"
 )
+
+const scanDiffTool = "nullify_scan_diff_security"
 
 type localSASTFinding struct {
 	RuleID   string `json:"ruleId"`
@@ -37,43 +37,10 @@ type diffSecurityResult struct {
 	FilesScanned   int                          `json:"filesScanned"`
 	SecretFindings []scanfile.NormalizedFinding `json:"secretFindings"`
 	SASTFindings   []localSASTFinding           `json:"sastFindings"`
-	Skipped        []string                     `json:"skipped,omitempty"`
-}
-
-func registerCheckPackageTool(s *server.MCPServer, c *api.Client) {
-	s.AddTool(
-		readOnlyTool("nullify_check_package",
-			mcp.WithDescription("Evaluate an open-source package against the organization's Developer firewall package policy."),
-			mcp.WithString("ecosystem", mcp.Required(), mcp.Description("Package ecosystem (npm, pypi, pytorch, conda, go, cargo, gem, brew)")),
-			mcp.WithString("name", mcp.Required(), mcp.Description("Package name")),
-			mcp.WithString("version", mcp.Description("Package version (optional)")),
-		),
-		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			args := req.GetArguments()
-			eco := strings.ToLower(strings.TrimSpace(getStringArg(args, "ecosystem")))
-			name := strings.TrimSpace(getStringArg(args, "name"))
-			version := strings.TrimSpace(getStringArg(args, "version"))
-			if eco == "" || name == "" {
-				return toolError(errors.New("ecosystem and name are required")), nil
-			}
-			parsedEco, err := pkgpolicy.ParseEcosystem(eco)
-			if err != nil {
-				return toolError(err), nil
-			}
-			ecoStr := string(parsedEco)
-			if err := checkSecretInput("name", name); err != nil {
-				return toolError(err), nil
-			}
-			in := api.ListPkgfirewallExceptionRequestsExplainInput{
-				Ecosystem: &ecoStr,
-				Name:      &name,
-			}
-			if version != "" {
-				in.Version = &version
-			}
-			return redactToolResult(wrapTyped(c.ListPkgfirewallExceptionRequestsExplain(ctx, in)))
-		},
-	)
+	// NotScanned names each part of the change that the scan did not cover.
+	NotScanned []string `json:"notScanned"`
+	// Skipped names the files that the secret scan did not read.
+	Skipped []string `json:"skipped,omitempty"`
 }
 
 func confineWorkspaceDir(root, candidate string) (string, error) {
@@ -117,8 +84,10 @@ func registerLocalSecurityTools(s *server.MCPServer, c *api.Client, d Defaults) 
 	registerCheckPackageTool(s, c)
 
 	s.AddTool(
-		readOnlyTool("nullify_scan_diff_security",
-			mcp.WithDescription("Run a fast local secret and SAST security check against uncommitted or staged git changes."),
+		readOnlyTool(scanDiffTool,
+			mcp.WithDescription("Call this before you finish or commit. It scans the lines that your git changes add, new files included, for secrets and unsafe code on this machine, and sends nothing to Nullify. "+
+				"It is a fast pattern check, not a full scan. notScanned names every part that could not be scanned, so no findings means clean only when notScanned and skipped are empty."),
+			mcp.WithOpenWorldHintAnnotation(false),
 			mcp.WithString("dir", mcp.Description("Repository directory within the trusted workspace root (defaults to workspace root)")),
 			mcp.WithBoolean("staged", mcp.Description("When true, scan only staged changes instead of all working tree changes")),
 		),
@@ -133,85 +102,108 @@ func registerLocalSecurityTools(s *server.MCPServer, c *api.Client, d Defaults) 
 			if err != nil {
 				return toolError(err), nil
 			}
-			b, err := json.Marshal(res)
-			if err != nil {
-				return toolError(err), nil
-			}
-			return redactToolResult(toolResult(string(b)), nil)
+			return jsonResult(res)
 		},
 	)
 }
 
 func scanDiffSecurity(ctx context.Context, dir string, staged bool) (diffSecurityResult, error) {
-	var (
-		scan scanfile.ChangeScan
-		err  error
-	)
+	scanSecrets := scanfile.ScanChanges
 	if staged {
-		scan, err = scanfile.ScanStaged(ctx, dir)
-	} else {
-		scan, err = scanfile.ScanChanges(ctx, dir)
+		scanSecrets = scanfile.ScanStaged
 	}
+	scan, err := scanSecrets(ctx, dir)
 	if err != nil {
 		return diffSecurityResult{}, err
 	}
 
-	secrets := scan.Findings
-	if secrets == nil {
-		secrets = []scanfile.NormalizedFinding{}
+	out := diffSecurityResult{
+		Root: scan.Root, Staged: staged, FilesScanned: scan.Files, Skipped: scan.Skipped,
+		SecretFindings: append([]scanfile.NormalizedFinding{}, scan.Findings...),
+		SASTFindings:   []localSASTFinding{},
+		NotScanned:     []string{},
 	}
+	parts := partNotes{}
+	diff, err := changesDiff(ctx, scan.Root, staged)
+	parts.failed("unsafe code", err)
+	out.SASTFindings = append(out.SASTFindings, scanUnifiedDiffSAST(diff)...)
 
-	sast := scanGitDiffSAST(ctx, scan.Root, staged)
-	if sast == nil {
-		sast = []localSASTFinding{}
+	if !staged {
+		added, unread, err := newFilesDiff(ctx, scan.Root)
+		parts.failed("unsafe code in new files", err)
+		parts.notRead = append(parts.notRead, unread...)
+		out.SASTFindings = append(out.SASTFindings, scanUnifiedDiffSAST(added)...)
 	}
-
-	return diffSecurityResult{
-		Root:           scan.Root,
-		Staged:         staged,
-		FilesScanned:   scan.Files,
-		SecretFindings: secrets,
-		SASTFindings:   sast,
-		Skipped:        scan.Skipped,
-	}, nil
+	out.NotScanned = append(out.NotScanned, parts.notRead...)
+	return out, nil
 }
 
-func scanGitDiffSAST(ctx context.Context, root string, staged bool) []localSASTFinding {
-	diffCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+// gitOutput runs a read-only git command in the repository at root, without the
+// programs that the configuration of the repository names.
+func gitOutput(ctx context.Context, root string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	safeOpts, err := gitsafe.Options(diffCtx, root)
+	options, err := gitsafe.Options(ctx, root)
 	if err != nil {
-		return nil
+		return "", err
 	}
-
-	gitEnv := append(os.Environ(), gitsafe.Env...)
-	gitEnv = append(gitEnv, "LC_ALL=C")
-
-	gitArgs := append([]string{"-C", root}, safeOpts...)
-	gitArgs = append(gitArgs, "diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv")
-	if staged {
-		gitArgs = append(gitArgs, "--cached")
-	} else {
-		revArgs := append([]string{"-C", root}, safeOpts...)
-		revArgs = append(revArgs, "rev-parse", "--verify", "--quiet", "HEAD")
-		revCmd := exec.CommandContext(diffCtx, "git", revArgs...)
-		revCmd.Env = gitEnv
-		if err := revCmd.Run(); err == nil {
-			gitArgs = append(gitArgs, "HEAD")
-		} else {
-			gitArgs = append(gitArgs, "--cached")
-		}
-	}
-
-	cmd := exec.CommandContext(diffCtx, "git", gitArgs...)
-	cmd.Env = gitEnv
+	cmd := exec.CommandContext(ctx, "git", append(append([]string{"-C", root}, options...), args...)...)
+	cmd.Env = append(append(os.Environ(), gitsafe.Env...), "LC_ALL=C")
 	out, err := cmd.Output()
 	if err != nil {
-		return nil
+		return "", fmt.Errorf("git %s: %w", args[0], err)
 	}
+	return string(out), nil
+}
 
-	return scanUnifiedDiffSAST(string(out))
+// changesDiff returns the diff of the staged changes, or of every change to a
+// tracked file.
+func changesDiff(ctx context.Context, root string, staged bool) (string, error) {
+	base := "HEAD"
+	if _, err := gitOutput(ctx, root, "rev-parse", "--verify", "--quiet", "HEAD"); err != nil || staged {
+		base = "--cached"
+	}
+	return gitOutput(ctx, root, "diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", base)
+}
+
+// newFilesDiff returns the untracked files that git does not ignore as a diff
+// that adds every line, and names the files that it left out.
+func newFilesDiff(ctx context.Context, root string) (diff string, unread []string, err error) {
+	const maxFiles, maxFileBytes, maxBytes = 2000, 1 << 20, 20 << 20
+
+	list, err := gitOutput(ctx, root, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return "", nil, err
+	}
+	files := strings.FieldsFunc(list, func(r rune) bool { return r == 0 })
+
+	var text strings.Builder
+	for i, name := range files {
+		if i >= maxFiles || text.Len() >= maxBytes {
+			unread = append(unread, fmt.Sprintf("unsafe code in %d more new files: there are too many to scan", len(files)-i))
+			break
+		}
+		full := filepath.Join(root, filepath.FromSlash(name))
+		info, err := os.Lstat(full)
+		if err == nil && !info.Mode().IsRegular() {
+			unread = append(unread, "unsafe code in "+oneLine(name, 200)+": not a regular file")
+			continue
+		}
+		if err == nil && info.Size() > maxFileBytes {
+			unread = append(unread, fmt.Sprintf("unsafe code in %s: larger than %d bytes", oneLine(name, 200), maxFileBytes))
+			continue
+		}
+		data, err := os.ReadFile(full)
+		if err != nil {
+			unread = append(unread, "unsafe code in "+oneLine(name, 200)+": "+oneLine(err.Error(), 200))
+			continue
+		}
+
+		content := strings.TrimSuffix(string(data), "\n")
+		fmt.Fprintf(&text, "+++ %s\n@@ -0,0 +1,%d @@\n+%s\n", strconv.Quote("b/"+name), strings.Count(content, "\n")+1, strings.ReplaceAll(content, "\n", "\n+"))
+	}
+	return text.String(), unread, nil
 }
 
 func scanUnifiedDiffSAST(diff string) []localSASTFinding {

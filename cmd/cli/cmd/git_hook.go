@@ -2,17 +2,17 @@ package cmd
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/nullify-platform/cli/internal/agenthook"
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/gitfirewall"
 	"github.com/nullify-platform/cli/internal/localfirewall"
 	"github.com/nullify-platform/cli/internal/pkgpolicy"
+	"github.com/nullify-platform/cli/internal/scanfile"
 	"github.com/spf13/cobra"
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -31,29 +31,20 @@ func runGitPreToolHook(ctx context.Context, cmd *cobra.Command, args []string) e
 			kind = v
 		}
 	}
-	answer := hookAnswer{kind: kind, out: cmd.OutOrStdout(), errOut: cmd.ErrOrStderr()}
-	switch kind {
-	case hookClaudeCode, hookCodex, hookCursor:
-	default:
-		answer.kind = hookClaudeCode
-		return answer.write(pkgpolicy.GateWarn, fmt.Sprintf("Nullify did not check Git command: --hook %q is not claude-code, codex or cursor.", kind))
+	answer := hookAnswer{cmd: cmd, agent: agenthook.Agent(kind)}
+	if !answer.agent.Known() {
+		answer.agent = agenthook.ClaudeCode
+		return answer.write(pkgpolicy.GateWarn, fmt.Sprintf("Nullify did not check Git command: --hook %q is not %s.", kind, agenthook.Names()))
 	}
 
-	data, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), maxHookInputBytes+1))
-	if err != nil || len(data) > maxHookInputBytes {
-		return answer.write(pkgpolicy.GateDeny, "Developer firewall could not read the hook input")
-	}
-	var in hookInput
-	if err := json.Unmarshal(data, &in); err != nil || (kind != hookCursor && in.ToolName == "") {
+	in, err := readHookCall(ctx, cmd, answer.agent)
+	if err != nil || in.ToolName == "" {
 		return answer.write(pkgpolicy.GateDeny, "Developer firewall received invalid hook input")
 	}
-
-	command := in.ToolInput.Command
-	if kind == hookCursor {
-		command = in.Command
-	} else if in.ToolName != "Bash" && in.ToolName != "PowerShell" {
+	if !in.IsShell() {
 		return answer.write(pkgpolicy.GateAllow, "")
 	}
+	command := in.ToolInput.Command
 	if strings.TrimSpace(command) == "" {
 		return answer.write(pkgpolicy.GateDeny, "Developer firewall did not receive a shell command")
 	}
@@ -157,15 +148,23 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 
 	ctx, cancel := context.WithTimeout(ctx, hookDeadline)
 	defer cancel()
-	authCtx, err := resolveCommandAuth(ctx)
+	commitOnly := len(pushes) == 0 && !managedSettings.Present()
+	policyTimeout := hookDeadline
+	if commitOnly {
+		policyTimeout = personalPolicyTimeout
+	}
+	authCtx, p, err := gitPolicyWithin(ctx, policyTimeout)
+	if err != nil && commitOnly {
+		dirs := make([]string, 0, len(commits))
+		for _, op := range commits {
+			dirs = append(dirs, op.dir)
+		}
+		return offlineCommitGate(ctx, dirs, err)
+	}
 	if err != nil {
-		return pkgpolicy.GateDeny, "Developer firewall requires workspace access. Run 'nullify auth login' and 'nullify firewall doctor'"
+		return pkgpolicy.GateDeny, "Developer firewall could not check this command: " + chat.SafeLine(err.Error())
 	}
 	client := authCtx.APIClient()
-	p, err := gitfirewall.FetchPolicyCached(ctx, client)
-	if err != nil {
-		return pkgpolicy.GateDeny, chat.SafeLine(err.Error())
-	}
 
 	bin, err := checkedGitBinary()
 	if err != nil {
@@ -199,6 +198,30 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 		return pkgpolicy.GateWarn, "Developer firewall warning: " + strings.Join(warnings, "; ")
 	}
 	return pkgpolicy.GateAllow, ""
+}
+
+// offlineCommitGate is the answer for commits when there is no Git policy to read. It scans the staged changes for
+// secrets on this computer, and only a secret stops the commit.
+func offlineCommitGate(ctx context.Context, dirs []string, reason error) (pkgpolicy.Gate, string) {
+	var unread []string
+	for _, dir := range dirs {
+		scan, err := scanfile.ScanStaged(ctx, dir)
+		if err != nil {
+			unread = append(unread, chat.SafeLine(err.Error()))
+			continue
+		}
+		if len(scan.Findings) > 0 {
+			return pkgpolicy.GateDeny, "Developer firewall blocked this commit: " + strings.TrimSpace(scan.Text("staged changes"))
+		}
+		for _, file := range scan.Unread() {
+			unread = append(unread, chat.SafeLine(file))
+		}
+	}
+	msg := fmt.Sprintf("Nullify checked this commit for secrets only: %s.", chat.SafeLine(strings.TrimSuffix(reason.Error(), ".")))
+	if len(unread) > 0 {
+		msg += " Not checked: " + strings.Join(unread[:min(len(unread), 5)], "; ") + "."
+	}
+	return pkgpolicy.GateWarn, msg
 }
 
 func formatGitHookDecision(phase string, d gitfirewall.Decision) string {

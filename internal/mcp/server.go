@@ -56,6 +56,7 @@ func NewServer(apiClient *api.Client, toolSet ToolSet, orgs Orgs, defaults Defau
 	registerOrgTools(s, orgs)
 	registerResources(s, apiClient, defaults)
 	registerPrompts(s)
+	server.WithInstructions(instructions(s))(s)
 	return s
 }
 
@@ -76,13 +77,15 @@ func NewGatewayServer(apiClient *api.Client, toolSet ToolSet, defaults Defaults)
 		}),
 	)
 	registerTools(s, apiClient, toolSet, defaults)
+	server.WithInstructions(instructions(s))(s)
 	return s
 }
 
 // registerTools selects which tools to expose. The default set is lean and
-// read-only (the core find, investigate, scan and threat workflow) to keep the
-// tool set small enough for reliable LLM selection. Every tool that changes
-// state is in an opt-in set: findings-write, default-write, admin or all.
+// read-only (write code safely, then the core find, investigate, scan and
+// threat workflow) to keep the tool set small enough for reliable LLM
+// selection. Every tool that changes state is in an opt-in set:
+// findings-write, default-write or all.
 func registerTools(s *server.MCPServer, c *api.Client, toolSet ToolSet, d Defaults) {
 	switch toolSet {
 	case ToolSetMinimal:
@@ -116,6 +119,7 @@ func registerTools(s *server.MCPServer, c *api.Client, toolSet ToolSet, d Defaul
 		registerScanWriteTools(s, c)
 		registerThreatWriteTools(s, c)
 		registerMemoryWriteTools(s, c, d)
+		registerRequestPackageExceptionTool(s, c)
 		registerReplacedTool(s, "nullify_create_sandbox", "nullify agent start")
 
 	case ToolSetAll:
@@ -125,6 +129,7 @@ func registerTools(s *server.MCPServer, c *api.Client, toolSet ToolSet, d Defaul
 		registerThreatWriteTools(s, c)
 		registerPentestWriteTools(s, c)
 		registerMemoryWriteTools(s, c, d)
+		registerRequestPackageExceptionTool(s, c)
 		registerReplacedTool(s, "nullify_create_sandbox", "nullify agent start")
 
 	default:
@@ -132,14 +137,25 @@ func registerTools(s *server.MCPServer, c *api.Client, toolSet ToolSet, d Defaul
 	}
 }
 
-// registerDefaultTools adds the read-only tools of the default set.
+// registerDefaultTools adds the read-only tools of the default set. Of the
+// ownership, memory and ways of working tools it has only
+// nullify_get_file_context, which answers from all of them in one call.
 func registerDefaultTools(s *server.MCPServer, c *api.Client, d Defaults) {
+	registerCodingTools(s, c, d)
 	registerUnifiedTools(s, c, d)
 	registerCompositeTools(s, c, d)
 	registerContextTools(s, c)
 	registerRepositoryInsights(s, c, d)
 	registerScanTools(s, c)
 	registerThreatTools(s, c)
+}
+
+// registerCodingTools adds the read-only tools that a coding agent calls while
+// it writes code: before it edits a file, before it adds a package and before it
+// finishes.
+func registerCodingTools(s *server.MCPServer, c *api.Client, d Defaults) {
+	registerFileContextTool(s, c, d)
+	registerLocalSecurityTools(s, c, d)
 }
 
 func registerDevTools(s *server.MCPServer, c *api.Client, d Defaults) {
@@ -153,7 +169,7 @@ func registerDevTools(s *server.MCPServer, c *api.Client, d Defaults) {
 	registerObservabilityTools(s, c)
 	registerRepoFindingsTool(s, c, d)
 	registerUnifiedTools(s, c, d)
-	registerLocalSecurityTools(s, c, d)
+	registerCodingTools(s, c, d)
 	registerReplacedTool(s, "nullify_list_sandboxes", "nullify agent list --json")
 	registerReplacedTool(s, "nullify_get_sandbox_diff", "nullify agent diff")
 }
@@ -172,7 +188,6 @@ func registerSecTools(s *server.MCPServer, c *api.Client, d Defaults) {
 	registerOrgContextTools(s, c, d)
 	registerAssetGraphTools(s, c)
 	registerVaultAndRecipeTools(s, c, d)
-	registerLocalSecurityTools(s, c, d)
 	registerReplacedTool(s, "nullify_list_sandboxes", "nullify agent list --json")
 	registerReplacedTool(s, "nullify_get_sandbox_diff", "nullify agent diff")
 }
@@ -187,9 +202,10 @@ func registerReplacedTool(s *server.MCPServer, name, command string) {
 	)
 }
 
-// readOnlyTool builds a tool that changes nothing on the server.
+// readOnlyTool builds a tool that changes nothing on the server, so a client can
+// repeat a call.
 func readOnlyTool(name string, options ...mcp.ToolOption) mcp.Tool {
-	return mcp.NewTool(name, append(options, mcp.WithReadOnlyHintAnnotation(true), mcp.WithDestructiveHintAnnotation(false))...)
+	return mcp.NewTool(name, append(options, mcp.WithReadOnlyHintAnnotation(true), mcp.WithDestructiveHintAnnotation(false), mcp.WithIdempotentHintAnnotation(true))...)
 }
 
 // writeTool builds a tool that changes state on the server. The destructive hint
@@ -233,18 +249,5 @@ func getFloatArg(args map[string]any, key string) float64 {
 		return float64(n)
 	default:
 		return 0
-	}
-}
-
-func toolError(err error) *mcp.CallToolResult {
-	return &mcp.CallToolResult{
-		Content: []mcp.Content{mcp.NewTextContent(fmt.Sprintf("Error: %v", err))},
-		IsError: true,
-	}
-}
-
-func toolResult(data string) *mcp.CallToolResult {
-	return &mcp.CallToolResult{
-		Content: []mcp.Content{mcp.NewTextContent(data)},
 	}
 }

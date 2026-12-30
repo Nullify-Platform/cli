@@ -5,6 +5,8 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/nullify-platform/cli/internal/localfirewall"
+	"github.com/nullify-platform/cli/internal/pkgpolicy"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
@@ -128,6 +131,38 @@ func TestFirewallDoctorOutput(t *testing.T) {
 	require.NoError(t, json.Unmarshal(out.Bytes(), &result))
 	require.Equal(t, checks, result.Checks)
 	require.Contains(t, result.Scope, "PATH")
+}
+
+func TestFirewallPackagePolicyDiagnostics(t *testing.T) {
+	old := outputFmt
+	t.Cleanup(func() { outputFmt = old })
+	outputFmt = "table"
+	for _, tt := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{name: "disabled", err: pkgpolicy.ErrNoPolicy, want: "check the package firewall entitlement"},
+		{name: "missing route", err: pkgpolicy.ErrNoFirewall, want: "verify the server version"},
+		{name: "permission denied", err: pkgpolicy.ErrAccessRefused, want: "verify your permissions"},
+		{name: "unknown", err: errors.New("arbitrary server response"), want: "Check workspace access and connectivity"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			detail := pkgpolicy.PackagePolicyProblem(fmt.Errorf("request failed: %w", tt.err))
+			var doctor, status bytes.Buffer
+			cmd := &cobra.Command{}
+			cmd.SetOut(&doctor)
+			err := writeFirewallChecks(cmd, []routingCheck{{Name: "Package policy", Detail: detail}})
+			require.Equal(t, 1, ExitCodeForError(err))
+			require.Contains(t, doctor.String(), tt.want)
+
+			st := firewallStatusOutput{PackagePolicy: &firewallPackageStatus{Detail: detail}}
+			require.NoError(t, writeFirewallStatus(&status, st, false))
+			require.Contains(t, status.String(), tt.want)
+			require.NotContains(t, status.String(), "arbitrary server response")
+			require.NotContains(t, status.String(), "tier=")
+		})
+	}
 }
 
 func TestFirewallDoctorReportsStaleLaunchers(t *testing.T) {
@@ -354,9 +389,12 @@ func TestFirewallLauncherStartup(t *testing.T) {
 	require.NoError(t, err)
 	tools := []string{"git", "npm"}
 	require.NoError(t, localfirewall.Install(bin, self, tools))
-	for _, tool := range tools {
-		child := exec.CommandContext(t.Context(), filepath.Join(bin, tool), "-test.run=^TestFirewallLauncherStartup$")
-		out, err := child.CombinedOutput()
-		require.NoError(t, err, string(out))
+	for _, childHome := range []string{home, t.TempDir()} {
+		for _, tool := range tools {
+			child := exec.CommandContext(t.Context(), filepath.Join(bin, tool), "-test.run=^TestFirewallLauncherStartup$")
+			child.Env = append(os.Environ(), "HOME="+childHome)
+			out, err := child.CombinedOutput()
+			require.NoError(t, err, string(out))
+		}
 	}
 }

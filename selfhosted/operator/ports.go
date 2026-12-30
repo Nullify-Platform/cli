@@ -20,8 +20,8 @@ type Options struct {
 	// License verifies licences. Nil runs the license-verify Job in the
 	// cluster (LicenseVerifyJob).
 	License LicenseAuthority
-	// Catalog is the model catalog that values init and doctor use. Nil
-	// uses DefaultCatalog.
+	// Catalog is the catalog of models, features and platforms. Nil uses the
+	// one of the chart that the command reads, else DefaultCatalog.
 	Catalog *Catalog
 	// TestInstall bootstraps and tests a test-profile release. Nil refuses
 	// these commands on a test-profile release.
@@ -61,14 +61,12 @@ type LicenseAuthority interface {
 // Secret of the release namespace that holds the licence file under
 // license.json, when the licence is in the cluster.
 type LicenseRequest struct {
-	License []byte
-	// Revocations is the revocation list that the install will hold with License, or nil.
-	Revocations []byte
-	Secret      string
-	InstallID   string
-	Deployment  Deployment
-	// Admit also checks that the install accepts the licence now: the revocation list, the dates, and the
-	// newest licence that the install accepted.
+	License    []byte
+	Secret     string
+	InstallID  string
+	Deployment Deployment
+	// Admit also checks that the install accepts the licence now: the dates, the standing that Nullify signed,
+	// and the newest licence that the install accepted.
 	Admit bool
 }
 
@@ -133,8 +131,10 @@ type LicenseProblem struct {
 
 // UsageRequest selects the period and the Secrets of a usage export.
 type UsageRequest struct {
-	From           time.Time
-	To             time.Time
+	// From and To are days (YYYY-MM-DD). The release fills an empty one: the
+	// first day of the installed licence, and today.
+	From           string
+	To             string
 	LicenseSecret  string
 	SigningSecret  string
 	SigningKeyName string
@@ -143,13 +143,13 @@ type UsageRequest struct {
 // UsageSummary describes a signed usage report.
 type UsageSummary struct {
 	LicenseID string `json:"licenseId"`
-	AILines   int    `json:"aiLines"`
-	ScanLines int    `json:"scanLines"`
-	// TotalUSDMicros is the AI cost in millionths of a US dollar.
-	TotalUSDMicros int64 `json:"totalUsdMicros"`
-	// PlatformMicrocredits is the charge in millionths of a platform credit,
-	// for a licence with local credits.
-	PlatformMicrocredits *int64 `json:"platformMicrocredits,omitempty"`
+	// From and To are the period of the report. To is exclusive.
+	From      time.Time `json:"from"`
+	To        time.Time `json:"to"`
+	AILines   int       `json:"aiLines"`
+	ScanLines int       `json:"scanLines"`
+	// Microcredits is the credit use of the period in millionths of a credit.
+	Microcredits int64 `json:"microcredits"`
 }
 
 // TestInstallRunner runs the bootstrap and the end-to-end tests of a

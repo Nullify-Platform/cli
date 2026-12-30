@@ -356,8 +356,11 @@ func certsCommand(s *settings) *cobra.Command {
 	cmd.AddCommand(&cobra.Command{
 		Use:   "status",
 		Short: "Check the expiry of the TLS certificates that the release serves and uses",
-		Long: "status reads the TLS Secrets that the values name (ingress, object store, Temporal, gitmirror and the\n" +
-			"other internal TLS) and fails a certificate that has expired, warns on one that expires in 30 days.",
+		Long: "status reads every certificate of the TLS Secrets of the release (ingress, PostgreSQL, object store, Temporal and\n" +
+			"the internal servers) and of advanced.trust. When a load balancer or a Gateway ends TLS, it reads the certificate\n" +
+			"that each host serves to this machine. An expired certificate fails. A certificate that you or secrets init made\n" +
+			"gets a warning 30 days before its end, and one that a controller renews only when the renewal is late: 10 days\n" +
+			"before the end with cert-manager and 7 days with CloudNativePG.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			k, err := s.kube(cmd)
@@ -371,11 +374,6 @@ func certsCommand(s *settings) *cobra.Command {
 			r := &report{out: cmd.OutOrStdout(), table: true}
 			defer r.flush()
 			checkCertificates(cmd.Context(), k, values, s.now(), r)
-			if len(r.results) == 0 && r.failed == 0 {
-				if _, ok := r.out.(*jsonSink); !ok {
-					r.skip("certificates", "the values name no TLS Secret")
-				}
-			}
 			return r.result()
 		},
 	})
@@ -459,15 +457,37 @@ type UninstallPlan struct {
 
 // previewUninstall prints what uninstall --apply would delete and keep.
 func previewUninstall(cmd *cobra.Command, k *kube, purge, deleteNamespace, deleteDatabase bool) error {
-	installed, err := k.releaseInstalled(cmd.Context())
+	record, err := k.installRecord(cmd.Context())
 	if err != nil {
 		return err
 	}
-	data := []string{"the generated Secrets (wrapping and encryption keys, and the install id that the licence names) of " + k.release, "the PersistentVolumeClaims (database, object store, vulnerability data)"}
-	for _, ns := range []string{jobsNamespaceOf(cmd.Context(), k), k.namespace + "-recipe-sandbox"} {
-		switch owned, err := k.releaseNamespace(cmd.Context(), ns); {
-		case err != nil:
+	if record == recordFacts {
+		if err := refuseGitOpsChange(cmd.Context(), k); err != nil {
 			return err
+		}
+	}
+	installed := record == recordHelm
+	values := &chartValues{}
+	if installed {
+		if values, _, err = installedValues(cmd.Context(), k); err != nil {
+			return err
+		}
+	}
+	data := []string{"the generated Secrets (wrapping and encryption keys, and the install id that the licence names) of " + k.release, purgedVolumes(values)}
+	var taskNamespaces []string
+	for _, ns := range []string{values.jobsNamespace(k.namespace), k.namespace + "-recipe-sandbox"} {
+		owned, err := k.releaseNamespace(cmd.Context(), ns)
+		if err != nil {
+			return err
+		}
+		if owned != namespaceAbsent {
+			taskNamespaces = append(taskNamespaces, "namespace "+ns)
+		}
+
+		switch {
+		case owned == namespaceAbsent:
+		case !purge:
+			data = append(data, "namespace "+ns+", with its finished Jobs and the objects that are not of release "+k.release)
 		case owned == namespaceOwned:
 			data = append(data, "namespace "+ns)
 		case owned == namespaceShared:
@@ -481,6 +501,9 @@ func previewUninstall(cmd *cobra.Command, k *kube, purge, deleteNamespace, delet
 	plan := UninstallPlan{Context: k.context, ConfirmRelease: confirmation, Release: k.release, Namespace: k.namespace, Installed: installed, Purge: purge, Deletes: []string{}, Keeps: []string{}}
 	if installed {
 		plan.Deletes = append(plan.Deletes, "Helm release "+k.release+" and its workloads")
+		if len(taskNamespaces) > 0 {
+			plan.Deletes = append(plan.Deletes, "the task Jobs that release "+k.release+" still runs in "+strings.Join(taskNamespaces, " and ")+": running scans end")
+		}
 	}
 	classes, err := priorityClassesLeft(cmd.Context(), k)
 	if err != nil {
@@ -514,8 +537,9 @@ func previewUninstall(cmd *cobra.Command, k *kube, purge, deleteNamespace, delet
 				plan.Keeps = append(plan.Keeps, "the CloudNativePG database "+cluster+", whose Pods still run")
 			}
 		}
-		plan.Keeps = append(plan.Keeps, "task Jobs that still run in the Job namespace", "the PersistentVolumes of the kept claims and their cloud disks, which still cost money")
+		plan.Keeps = append(plan.Keeps, "the PersistentVolumes of the kept claims and their cloud disks, which still cost money")
 	}
+	plan.Keeps = append(plan.Keeps, keptData(cmd.Context(), k, values, installed, deleteNamespace)...)
 	return emit(cmd, plan, func(w io.Writer) error {
 		if !installed && !purge {
 			_, err := fmt.Fprintf(w, "Release %s is not installed in namespace %s: nothing to uninstall.\n", k.release, k.namespace)

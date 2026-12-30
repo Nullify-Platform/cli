@@ -109,7 +109,9 @@ func prepareInstallLicense(k *kube, o *releaseOptions) (func(), error) {
 
 	var names []string
 	for _, setting := range settings {
-		names = append(names, setting.option()+"="+setting.value)
+		if !setting.limitOnly {
+			names = append(names, setting.option()+"="+setting.value)
+		}
 	}
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: licence %s (customer %s, not verified yet%s) sets %s\n", claims.ID, claims.Customer, licenceSource(lic), strings.Join(names, ", "))
 	return cleanup, nil

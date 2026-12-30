@@ -36,6 +36,9 @@ var fakeReads = map[string]string{
 	"/manager/strategy":                             `{"quarters":[{"label":"Q1","goals":"One"},{"label":"Q2","goals":"Two"}]}`,
 	"/manager/workflows":                            `{"enabled":true,"supported":true,"workflows":[{"id":"w1","updatedAt":"2026-12-01T00:00:00Z"}]}`,
 	"/orchestrator/pull-request-exemptions":         `{"exemptions":[{"id":"old","pullRequestNumber":42,"removedAt":"2026-12-01T00:00:00Z"},{"id":"e1","pullRequestNumber":42}]}`,
+	"/sast/pr-work":                                 `{"items":[{"subjectId":"w1","state":"unresolved","holds":["worker outcome unknown"]}]}`,
+	"/sast/pr-work/w1":                              `{"service":"sast","subjectId":"w1","attemptId":"at-1","generation":2,"version":3,"digest":"d1","runtimeId":"rt-1","invocationId":null,"state":"unresolved","holds":["worker outcome unknown"]}`,
+	"/scpm/settings":                                `{"cooldownEnabled":true,"cooldownDays":7,"cooldownWarnOnly":false}`,
 	"/admin/pr-gate-settings":                       `{"enabled":false,"findingsPolicy":"none","minPriority":"URGENT","prReviewsEnabled":false}`,
 	"/dast/pentest/applications/app-1/schedule":     `{"schedule":{"id":"sch-1","status":"active"}}`,
 	"/manager/threat-investigations/inv-1/progress": `{"stages":[],"terminal":true}`,
@@ -69,6 +72,7 @@ func TestCommandsSendTheRequest(t *testing.T) {
 		{args: "ways-of-working remove r1 --team t1", want: `PATCH /admin/teams/t1 {"groundRules":[]}`},
 		{args: "ways-of-working disable-workflow w1", want: `PATCH /manager/workflows/w1 {"disabled":true,"expectedUpdatedAt":"2026-12-01T00:00:00Z"}`},
 		{args: "settings set pull-requests prReviewsEnabled=true", want: `PUT /admin/pr-gate-settings {"enabled":false,"findingsPolicy":"none","minPriority":"URGENT","prReviewsEnabled":true}`},
+		{args: "settings set dependencies internalNamespaces=@@acme,@tools", want: `PUT /scpm/settings {"cooldownDays":7,"cooldownEnabled":true,"internalNamespaces":["@acme","@tools"]}`},
 		{args: "threat investigate th1 --again", want: `POST /manager/threats/th1/investigate {"action":"reinvestigate"}`},
 		{args: "threat remediate inv-1", want: `PATCH /manager/threat-investigations/inv-1 {"action":"activate"}`},
 		{args: "threat refresh-impact inv-1", want: `PATCH /manager/threat-investigations/inv-1 {"action":"refresh_impact"}`},
@@ -85,6 +89,10 @@ func TestCommandsSendTheRequest(t *testing.T) {
 		{args: "pr-reviews exempt 42 --repository-id acme/payments-api --head-sha abc --reason hotfix", want: `POST /orchestrator/repositories/200000001/pull-requests/42/exempt {"headSha":"abc","reason":"hotfix"}`},
 		{args: "pr-reviews remove-exemption 42 --repository-id acme/payments-api --reason done", want: `POST /orchestrator/repositories/200000001/pull-requests/42/remove-exemption {"exemptionId":"e1","reason":"done"}`},
 		{args: "scan repository --repository-id acme/payments-api --type sast,secrets", want: `POST /orchestrator/repositories/200000001/scans {"services":["sast","secrets"]}`},
+		{args: "scan rescan-failed", want: `POST /orchestrator/scans/rescan-failed {}`},
+		{args: "scan rescan-failed --service sca --service SAST --limit 50", want: `POST /orchestrator/scans/rescan-failed {"limit":50,"services":["sca","sast"]}`},
+		{args: "fix-work refresh w1 --service sast", want: `POST /sast/pr-work/w1/evidence {"expectedAttemptId":"at-1","expectedGeneration":2,"expectedVersion":3,"expectedDigest":"d1","expectedRuntimeId":"rt-1","expectedInvocationId":null,"reason":"","confirm":false}`},
+		{args: "fix-work abandon w1 --service sast --reason gone --yes", want: `POST /sast/pr-work/w1/abandon {"expectedAttemptId":"at-1","expectedGeneration":2,"expectedVersion":3,"expectedDigest":"d1","expectedRuntimeId":"rt-1","expectedInvocationId":null,"reason":"gone","confirm":true}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.args, func(t *testing.T) {
@@ -107,6 +115,7 @@ func TestDryRunSendsNothing(t *testing.T) {
 		{args: "campaigns delete c1 --dry-run -o json", want: `"method": "DELETE"`},
 		{args: "settings set manager groundRules=Hello --dry-run -o json", want: `"saved": false`},
 		{args: "ways-of-working remove r1 --team t1 --dry-run -o json", want: `"path": "/admin/teams/t1"`},
+		{args: "fix-work abandon w1 --service sast --reason gone --dry-run -o json", want: `"path": "/sast/pr-work/w1/abandon"`},
 		{args: "bughunt disable --dry-run -o json", want: `"changes": []`},
 		{args: "pentest schedule set app-1 --cadence weekly --first-run 2100-01-04 --credential cred-1 --dry-run -o json", want: `"method": "PUT"`},
 	}
@@ -144,6 +153,10 @@ func TestCommandsRefuseAWrongUse(t *testing.T) {
 		{name: "a wrong pull request number", args: []string{"pr-reviews", "start", "main", "--repository-id", "acme/payments-api"}, wantErr: errInvalidPullRequest},
 		{name: "an exemption that does not exist", args: []string{"pr-reviews", "remove-exemption", "7", "--repository-id", "acme/payments-api", "--reason", "x"}, wantErr: errNoExemption},
 		{name: "a schedule in the past", args: []string{"pentest", "schedule", "set", "app-1", "--cadence", "weekly", "--first-run", "2020-01-01", "--credential", "c"}, wantErr: pentest.ErrFirstRunInPast},
+		{name: "a scanner that does not exist", args: []string{"scan", "rescan-failed", "--service", "dast"}, wantErr: errInvalidChoice},
+		{name: "a kind of fix that does not exist", args: []string{"fix-work", "list", "--service", "secrets"}, wantErr: errInvalidChoice},
+		{name: "a fix without an ID", args: []string{"fix-work", "show", "", "--service", "sast"}, wantErr: errEmptyFixWorkID},
+		{name: "an abandoned fix that is not confirmed", args: []string{"fix-work", "abandon", "w1", "--service", "sast", "--reason", "gone"}, wantErr: errNeedConfirmation},
 		{name: "a wrong retry stage", args: []string{"threat", "retry", "inv-1", "--stage", "none"}, wantErr: errInvalidChoice},
 	}
 	for _, tt := range tests {
@@ -154,6 +167,44 @@ func TestCommandsRefuseAWrongUse(t *testing.T) {
 
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Empty(t, *writes)
+		})
+	}
+}
+
+func TestScanResults(t *testing.T) {
+	tests := []struct {
+		name     string
+		args     []string
+		answer   string
+		want     string
+		wantErr  error
+		wantCode int
+	}{
+		{name: "nothing failed", args: []string{"scan", "rescan-failed", "-o", "table"}, answer: `{"total_candidates":0,"candidates":[]}`,
+			want: "No repository needs another scan."},
+		{name: "every scan started", args: []string{"scan", "rescan-failed", "-o", "table"}, answer: `{"total_candidates":2,"selected_count":2,"dispatched_count":2,"candidates":[]}`,
+			want: "Started: 2."},
+		{name: "a scan could not start", args: []string{"scan", "rescan-failed", "-o", "table"}, answer: `{"total_candidates":1,"selected_count":1,"error_count":1,"candidates":[{"repository_id":"200000001","error":"no access"}]}`,
+			want: "200000001: no access", wantErr: errRescanFailed, wantCode: ExitFindings},
+		{name: "a scan that waits for setup", args: []string{"scan", "repository", "--repository-id", "acme/payments-api", "-o", "table"}, answer: `{"branch":"main","queued":true,"waitsForSetup":true,"runId":""}`,
+			want: "starts by itself when setup of the organization ends"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			recordWrites(t)
+			reads := http.DefaultTransport
+			http.DefaultTransport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Method == http.MethodGet {
+					return reads.RoundTrip(r)
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(tt.answer)), Request: r}, nil
+			})
+
+			out, err := runLeafCommand(t, tt.args...)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantCode, ExitCodeForError(err))
+			require.Contains(t, out, tt.want)
 		})
 	}
 }

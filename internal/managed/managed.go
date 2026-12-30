@@ -69,6 +69,7 @@ type Settings struct {
 	Host                            string             `json:"host,omitempty"`
 	Org                             string             `json:"org,omitempty"`
 	MinimumVersion                  string             `json:"minimumVersion,omitempty"`
+	CABundle                        string             `json:"caBundle,omitempty"`
 	Permissions                     Permissions        `json:"permissions"`
 	AllowManagedPermissionRulesOnly bool               `json:"allowManagedPermissionRulesOnly,omitempty"`
 	Hooks                           map[string][]Group `json:"hooks,omitempty"`
@@ -439,6 +440,9 @@ func (s *Settings) validate() error {
 			return fmt.Errorf("defaults.host: %w", err)
 		}
 	}
+	if s.CABundle != "" && !filepath.IsAbs(s.CABundle) {
+		return errors.New("caBundle requires an absolute path")
+	}
 	switch s.Defaults.PermissionMode {
 	case "", "plan", "default":
 	default:
@@ -509,7 +513,7 @@ func (s *Settings) validate() error {
 var knownKeys = map[string]map[string]bool{
 	"allowedSessionServers": nil,
 	"defaults":              {"host": true, "org": true, "backend": true, "permissionMode": true}, "backend": nil,
-	"host": nil, "org": nil, "minimumVersion": nil, "hooks": nil, "requiredIntegrations": nil,
+	"host": nil, "org": nil, "minimumVersion": nil, "caBundle": nil, "hooks": nil, "requiredIntegrations": nil,
 	"allowManagedPermissionRulesOnly": nil, "allowManagedHooksOnly": nil,
 	"permissions":        {"allow": true, "ask": true, "deny": true, "defaultMode": true, "disableBypassPermissionsMode": true},
 	"requiredGuardrails": {"managedTools": true, "toolCatalog": true, "toolCatalogKey": true, "toolDirectory": true, "packageGateway": true, "packageManagerPaths": true, "packagePolicy": true, "packagePolicyUnavailable": true, "secretsWithholding": true, "gitHooks": true},

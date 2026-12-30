@@ -1,10 +1,10 @@
 package operator
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +24,7 @@ const (
 	stepPreflight = "preflight"
 	stepQuiesce   = "quiesce"
 	stepBackup    = "backup"
+	stepMoveStore = "move-object-store"
 	stepSecrets   = "secrets"
 	stepUpgrade   = "upgrade"
 	stepCheck     = "check"
@@ -52,6 +53,17 @@ type upgradeOptions struct {
 	// stopImport accepts that maintenance mode stops the first vulnerability
 	// data import.
 	stopImport bool
+	// stopWork accepts that maintenance mode stops running scans and tasks.
+	stopWork bool
+	// acceptActions is the release whose required actions are done.
+	acceptActions string
+	// backupInCluster makes the backup before the upgrade a run of the backup
+	// CronJob of the release.
+	backupInCluster bool
+	// deleteOldBackups deletes the backups of earlier upgrades.
+	deleteOldBackups bool
+	// found, when set, receives what the run learns for the JSON result.
+	found      *upgradeFindings
 	skipVerify bool
 	// noRollback keeps a failed upgrade in maintenance mode instead of the
 	// automatic rollback.
@@ -62,6 +74,9 @@ type upgradeOptions struct {
 	// allowDataStoreChange lets the values move a data store into or out of
 	// the cluster.
 	allowDataStoreChange bool
+	// moveObjectStore copies the files of the object store in the cluster to the
+	// external one of the values.
+	moveObjectStore bool
 	// postgresChange is set for a configuration change that gives the bundled
 	// PostgreSQL new settings.
 	postgresChange *postgresChange
@@ -91,11 +106,21 @@ type upgradeOptions struct {
 	sourceGiven bool
 }
 
+// upgradeFindings is what an upgrade reports beside its steps.
+type upgradeFindings struct {
+	actions []RequiredAction
+	// git is the change for the Git repository of a release that a GitOps
+	// controller manages.
+	git *GitChange
+}
+
 // releaseSource gives releases whose signatures and digests are checked.
 type releaseSource interface {
 	// Index returns the signed release index, with only the releases that the
 	// licence may use.
 	Index(ctx context.Context) (*release.Index, error)
+	// Origin returns where Index comes from: originDistribution or originCache.
+	Origin() string
 	// Manifest returns the verified release.json of version.
 	Manifest(ctx context.Context, version string) (*release.Manifest, error)
 	// Notes returns the release notes of m, checked against release.json.
@@ -112,6 +137,13 @@ type channelSource struct {
 	cache   *release.Cache
 	keys    trust.KeySet
 	now     func() time.Time
+}
+
+func (c *channelSource) Origin() string {
+	if c.channel == nil {
+		return originCache
+	}
+	return originDistribution
 }
 
 func (c *channelSource) Index(ctx context.Context) (*release.Index, error) {
@@ -204,29 +236,10 @@ func fileSHA256(path string) (string, error) {
 	return sha256Hex(data), nil
 }
 
-// versionFacts are the version fields of facts.json of the operator ConfigMap.
-type versionFacts struct {
-	Version      string `json:"version"`
-	FactsSchema  int    `json:"factsSchema"`
-	MigrationKey string `json:"migrationKey"`
-}
-
-func readVersionFacts(ctx context.Context, k *kube) (versionFacts, error) {
-	var configMap manifestObject
-	if err := k.getJSON(ctx, &configMap, "configmap", name(k.release, "operator")); err != nil {
-		return versionFacts{}, fmt.Errorf("read the facts of release %s: %w", k.release, err)
-	}
-	var facts versionFacts
-	if err := json.Unmarshal([]byte(configMap.Data["facts.json"]), &facts); err != nil {
-		return versionFacts{}, fmt.Errorf("%w: decode facts.json of release %s: %w", ErrCommand, k.release, err)
-	}
-	return facts, nil
-}
-
 // installedVersion returns the release version that the facts of the release
 // report, else the chart version of its current revision.
 func installedVersion(ctx context.Context, k *kube) (string, error) {
-	if facts, err := readVersionFacts(ctx, k); err == nil && facts.Version != "" {
+	if facts, err := readFacts(ctx, k); err == nil && facts.Version != "" {
 		return facts.Version, nil
 	}
 	metadata, err := readReleaseMetadata(ctx, k)
@@ -245,6 +258,11 @@ type upgradeTarget struct {
 	// vulnMigrations names the releases after from up to the target that add
 	// migrations to the vulnerability database.
 	vulnMigrations []string
+	// actions are what a person does before the upgrade.
+	actions []RequiredAction
+	// keepsSchema is true when the installed release can run on the data of the
+	// target.
+	keepsSchema bool
 }
 
 // resolveTarget finds release to in the signed index, checks its release.json,
@@ -290,10 +308,10 @@ func verifyTarget(ctx context.Context, k *kube, src releaseSource, index *releas
 		return nil, err
 	}
 	if err := m.CheckCLI(cliVersion); err != nil {
-		return nil, fmt.Errorf("%w. Run nullify update, then run the upgrade again", err)
+		return nil, err
 	}
 	if err := m.CheckFactsSchema(supportedFactsSchemas...); err != nil {
-		return nil, fmt.Errorf("%w. Run nullify update, then run the upgrade again", err)
+		return nil, err
 	}
 
 	from, err := installedVersion(ctx, k)
@@ -307,14 +325,15 @@ func verifyTarget(ctx context.Context, k *kube, src releaseSource, index *releas
 	if err := m.CheckUpgradeFrom(from, installedRules); err != nil {
 		return nil, err
 	}
-	printReleaseNotes(ctx, k.stdout, src, index, from, m)
+	actions := printReleaseNotes(ctx, k.stdout, src, index, from, m)
 
 	chart, err := src.Chart(ctx, m)
 	if err != nil {
 		return nil, err
 	}
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: release %s verified: release.json signature, chart digest %s, chart archive sha256 %s\n", to, m.Chart.Digest, m.Chart.ArchiveSHA256)
-	return &upgradeTarget{manifest: m, from: from, chart: chart, sha256: m.Chart.ArchiveSHA256, vulnMigrations: vulnMigrationReleases(ctx, src, index, from, m)}, nil
+	return &upgradeTarget{manifest: m, from: from, chart: chart, sha256: m.Chart.ArchiveSHA256, vulnMigrations: vulnMigrationReleases(ctx, src, index, from, m), actions: actions,
+		keepsSchema: m.Upgrade != nil && m.Upgrade.RollbackSafeTo != "" && release.Compare(from, m.Upgrade.RollbackSafeTo) >= 0}, nil
 }
 
 // vulnMigrationReleases returns the releases after from up to the target
@@ -343,13 +362,12 @@ func vulnMigrationReleases(ctx context.Context, src releaseSource, index *releas
 }
 
 // printReleaseNotes prints the notes and required actions of each release
-// after from up to the target.
-func printReleaseNotes(ctx context.Context, out io.Writer, src releaseSource, index *release.Index, from string, target *release.Manifest) {
+// after from up to the target, and returns the actions.
+func printReleaseNotes(ctx context.Context, out io.Writer, src releaseSource, index *release.Index, from string, target *release.Manifest) []RequiredAction {
 	if release.Compare(target.Version, from) <= 0 {
 		_, _ = fmt.Fprintf(out, "release %s is not newer than %s, the installed release: the data stays on the schema of %s\n", target.Version, from, from)
-		return
+		return nil
 	}
-	var actions []string
 	for _, entry := range index.Between(from, target.Version) {
 		m := target
 		if entry.Version != target.Version {
@@ -372,17 +390,11 @@ func printReleaseNotes(ctx context.Context, out io.Writer, src releaseSource, in
 			if line := migrationLine(m.Upgrade.Migrations.Tenant.Added, m.Upgrade.Migrations.VulnDatabase.Added); line != "" {
 				_, _ = fmt.Fprintln(out, line)
 			}
-			for _, action := range m.Upgrade.RequiredActions {
-				actions = append(actions, entry.Version+": "+action)
-			}
 		}
 	}
-	if len(actions) > 0 {
-		_, _ = fmt.Fprintln(out, "Required actions before the upgrade:")
-		for _, action := range actions {
-			_, _ = fmt.Fprintln(out, "  - "+action)
-		}
-	}
+	actions := requiredActions(ctx, src, index, from, target.Version)
+	printRequiredActions(out, actions)
+	return actions
 }
 
 // upgradeRun is one run of the upgrade steps of a release.
@@ -412,17 +424,23 @@ type upgradeRun struct {
 // each step in the maintenance journal under the maintenance Lease, so
 // --resume continues after the last step that finished.
 func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, src releaseSource) error {
-	installed, err := k.releaseInstalled(ctx)
+	record, err := k.installRecord(ctx)
 	if err != nil {
 		return err
 	}
-	if !installed {
+	if record == recordNone {
 		return missingRelease(ctx, k, "; use nullify selfhosted install")
 	}
-	if o.apply {
-		if err := detectReleaseOwner(ctx, k).checkMutation(k); err != nil {
-			return err
-		}
+	owner, err := detectReleaseOwner(ctx, k)
+	if err != nil {
+		return err
+	}
+	if owner.IsGitOps() && o.moveObjectStore {
+		return fmt.Errorf("%w: --%s is a step of an upgrade that the CLI runs, and %s upgrades release %s. Stop the workloads with nullify selfhosted maintenance on --apply, copy each bucket with the tools of the object store, "+
+			"change objectStore in the Git repository and set advanced.allowDataStoreChange to true for that sync. Nothing changed", ErrInvalidOption, moveStoreFlag, owner, k.release)
+	}
+	if owner.IsGitOps() {
+		return upgradeInGit(ctx, k, o, src, owner, record == recordFacts)
 	}
 	holder := newHolder()
 
@@ -431,6 +449,8 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 	var targetManifest *release.Manifest
 	var targetDir string
 	var vulnMigrations []string
+	var actions []RequiredAction
+	keepsSchema := false
 	removeChart := func() {}
 	defer func() { removeChart() }()
 	switch {
@@ -462,6 +482,10 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		}
 		removeChart = remove
 		targetManifest, targetDir, vulnMigrations = target.manifest, filepath.Dir(target.chart), target.vulnMigrations
+		actions, keepsSchema = target.actions, target.keepsSchema
+		if o.found != nil {
+			o.found.actions = actions
+		}
 		o.release.chart = chartSource{ref: path}
 		o.release.allowDowngrade = release.Compare(o.to, target.from) < 0
 		want = o.to
@@ -507,13 +531,19 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		o.backup.skipVulnDatabase = !o.backupVulnDatabase
 		o.backup.skipFlag = "--backup-skip-databases"
 	}
+	var current *chartValues
 	if !o.noBackup && !o.resume {
-		current, err := installedRelease(ctx, k)
-		if err != nil {
+		if current, err = installedRelease(ctx, k); err != nil {
 			return err
 		}
 		if err := checkBackupMode(current, o.backup, "--backup-skip-databases"); err != nil {
 			return fmt.Errorf("backup before upgrade: %w", err)
+		}
+		if o.backupInCluster && !current.Advanced.Backup.Enabled {
+			return fmt.Errorf("%w: --backup-in-cluster runs the backup CronJob of the release, so it needs advanced.backup.enabled in the release values", ErrInvalidOption)
+		}
+		if o.backupInCluster && len(vulnMigrations) > 0 && !current.Advanced.Backup.VulnDatabase {
+			_, _ = fmt.Fprintf(k.stdout, "backup before the upgrade: %s. Release %s adds migrations to it\n", vulnDatabaseNote(current.Advanced.PostgreSQL.Databases.VulnDatabase), strings.Join(vulnMigrations, ", "))
 		}
 	}
 	values, err := plannedRelease(ctx, k, o.release, true)
@@ -551,8 +581,18 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 	if err := checkVolumeSizes(ctx, k, values); err != nil {
 		return err
 	}
-	if err := refuseDataStoreChange(ctx, k, values, o.allowDataStoreChange); err != nil {
+	if err := refuseDataStoreChange(ctx, k, values, o.allowDataStoreChange, o.moveObjectStore); err != nil {
 		return err
+	}
+	if o.moveObjectStore && !j.finished(stepMoveStore) {
+		present, err := installedRelease(ctx, k)
+		if err != nil {
+			return err
+		}
+		if err := checkObjectStoreMove(present, values); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintln(k.stderr, "nullify selfhosted: "+describeObjectStoreMove(present, values))
 	}
 	if o.allowRemovedValues && !o.noteless {
 		noteDroppedValues(ctx, k, o.release)
@@ -576,11 +616,17 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 	if !o.noMaintenance && !o.stopImport && !j.finished(stepQuiesce) {
 		importErr = refuseRunningImport(ctx, k)
 	}
+	if !o.noMaintenance && !o.stopWork && !j.finished(stepQuiesce) {
+		importErr = errors.Join(importErr, refuseRunningWork(ctx, k, cmp.Or(current, values)))
+	}
 	if !o.apply {
 		if err := errors.Join(upgradePlan(ctx, k, o.release, values), importErr); err != nil {
 			return err
 		}
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: with --apply the upgrade runs the steps %s\n", strings.Join(o.steps(), ", "))
+		if len(actions) > 0 {
+			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: with --yes or without a terminal, --apply needs --%s %s when the required actions above are done\n", acceptActionsFlag, o.to)
+		}
 		if needed, err := o.confirmsNoBackup(ctx, k, values); err != nil || !needed {
 			return err
 		}
@@ -596,6 +642,16 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 	}
 	if err := refuseLostKeys(ctx, k, values); err != nil {
 		return err
+	}
+	if !o.resume && o.release.backupDir != "" && !o.noBackup && !o.backup.skipDatabases {
+		if err := checkBackupSpace(ctx, k, o.backup); err != nil {
+			return fmt.Errorf("backup before upgrade (--backup-dir %s): %w. Nothing changed", o.release.backupDir, err)
+		}
+	}
+	if !o.resume {
+		if err := confirmActions(ctx, k, in, o.to, o.acceptActions, o.yes, actions); err != nil {
+			return err
+		}
 	}
 
 	confirmNoBackup, err := o.confirmsNoBackup(ctx, k, values)
@@ -670,12 +726,12 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		if err != nil {
 			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: warning: %v; a failed upgrade cannot roll helm back without a backup\n", err)
 		}
-		installedFacts, _ := readVersionFacts(ctx, k)
+		installedFacts, _ := readFacts(ctx, k)
 		*j = journal{Operation: operationUpgrade, From: from, To: j.To, Chart: j.Chart, ChartVersion: values.chartVersion,
 			ChartSHA256: j.ChartSHA256, ChartVerified: j.ChartVerified, Values: o.release.values, ValuesSHA256: valueDigests,
-			AllowDowngrade: o.release.allowDowngrade, AllowDataStoreChange: o.allowDataStoreChange, Set: o.release.set, BackupDir: o.release.backupDir, Recipient: fullPath(o.backup.recipient), SkipDatabases: o.backup.skipDatabases,
+			AllowDowngrade: o.release.allowDowngrade, AllowDataStoreChange: o.allowDataStoreChange, MoveObjectStore: o.moveObjectStore, Set: o.release.set, BackupDir: o.release.backupDir, Recipient: fullPath(o.backup.recipient), SkipDatabases: o.backup.skipDatabases,
 			IncludeVulnDatabase: o.backupVulnDatabase, NoBackup: o.noBackup, SkipVerify: o.skipVerify, NoRollback: o.noRollback, RepeatFlags: o.repeatFlags, FromRevision: revision, FromDeployed: deployed, MigrationKey: installedFacts.MigrationKey,
-			TargetMigrationKey: values.facts.MigrationKey, StartedAt: u.now().UTC()}
+			TargetMigrationKey: values.facts.MigrationKey, KeepsSchema: keepsSchema, BackupInCluster: o.backupInCluster, StartedAt: u.now().UTC()}
 	}
 	if o.resume {
 		started, err := helmStarted(ctx, k, j)
@@ -683,7 +739,7 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 	}
 	if o.resume && !u.servedBefore {
 		_, _ = fmt.Fprintln(k.stderr, "nullify selfhosted: helm upgrade did not start in the earlier run, so this run stops the workloads again and makes its own backup")
-		j.forget(stepQuiesce, stepBackup)
+		j.forget(stepQuiesce, stepBackup, stepMoveStore)
 	}
 	if stopped {
 		const again = "the workloads were stopped after helm upgrade, so this run does helm upgrade and the checks again"
@@ -745,6 +801,9 @@ func (o upgradeOptions) steps() []string {
 	if !o.noBackup {
 		steps = append(steps, "backup")
 	}
+	if o.moveObjectStore {
+		steps = append(steps, "object store copy")
+	}
 	steps = append(steps, "secrets init", "helm upgrade")
 	if !o.skipVerify {
 		steps = append(steps, "health and smoke checks")
@@ -766,10 +825,12 @@ func (o upgradeOptions) fromJournal(j *journal) upgradeOptions {
 	o.backup.recipient = j.Recipient
 	o.backup.skipDatabases = j.SkipDatabases || o.backup.skipDatabases && j.migrationsStarted()
 	o.backupVulnDatabase = j.IncludeVulnDatabase
+	o.backupInCluster = j.BackupInCluster
 	o.noBackup = j.NoBackup
 	o.skipVerify = j.SkipVerify
 	o.noRollback = o.noRollback || j.NoRollback
 	o.allowDataStoreChange = o.allowDataStoreChange || j.AllowDataStoreChange
+	o.moveObjectStore = j.MoveObjectStore
 	o.to = j.To
 	return o
 }
@@ -975,6 +1036,11 @@ func (u *upgradeRun) run(ctx context.Context) error {
 		{stepResume, o.noMaintenance, func(ctx context.Context) error { return resumeWorkloads(ctx, u.k, o.release.timeout) }},
 	}
 	for _, step := range steps {
+		if step.name == stepSecrets && o.moveObjectStore {
+			if err := u.step(ctx, stepMoveStore, false, u.moveStore); err != nil {
+				return err
+			}
+		}
 		if err := u.step(ctx, step.name, step.skip, step.run); err != nil {
 			return err
 		}
@@ -999,7 +1065,15 @@ func (u *upgradeRun) backup(ctx context.Context) error {
 // helm upgrade keeps a complete backup of that run, which is the only one from
 // before the upgrade, and verifies it again.
 func (u *upgradeRun) writeBackup(ctx context.Context) error {
+	if u.o.backupInCluster {
+		return u.clusterBackup(ctx)
+	}
 	o := u.o.backup
+	if u.o.resume {
+		if err := requireTools("bash", "openssl"); err != nil {
+			return err
+		}
+	}
 	if u.servedBefore {
 		complete, err := resumeBackupDir(u.k, o.output)
 		if err != nil {
@@ -1015,12 +1089,8 @@ func (u *upgradeRun) writeBackup(ctx context.Context) error {
 		}
 	}
 
-	if u.journal != nil && u.journal.migrationsStarted() {
-		_, _ = fmt.Fprintf(u.k.stderr, "nullify selfhosted: the backup in %s holds the databases after the migrations started, so it cannot take this upgrade back\n", o.output)
-		u.journal.BackupTooLate = true
-		if err := u.journal.save(ctx, u.k, u.now()); err != nil {
-			return err
-		}
+	if err := u.markLateBackup(ctx); err != nil {
+		return err
 	}
 	if err := backup(ctx, u.k, o); err != nil {
 		return err
@@ -1030,6 +1100,59 @@ func (u *upgradeRun) writeBackup(ctx context.Context) error {
 	}
 	if u.journal != nil {
 		u.journal.BackupDir = o.output
+	}
+	return nil
+}
+
+// markLateBackup records that a backup which starts now holds the databases
+// after the migrations started.
+func (u *upgradeRun) markLateBackup(ctx context.Context) error {
+	if u.journal == nil || !u.journal.migrationsStarted() {
+		return nil
+	}
+	_, _ = fmt.Fprintln(u.k.stderr, "nullify selfhosted: this backup holds the databases after the migrations started, so it cannot take this upgrade back")
+	u.journal.BackupTooLate = true
+	return u.journal.save(ctx, u.k, u.now())
+}
+
+// clusterBackup runs the backup CronJob of the release and checks its backup in
+// the cluster, as writeBackup does for a backup on this machine.
+func (u *upgradeRun) clusterBackup(ctx context.Context) error {
+	k, o := u.k, u.o.release
+	stamp := ""
+	if u.servedBefore {
+		stamp = u.journal.BackupStamp
+	}
+	if stamp == "" {
+		if err := u.markLateBackup(ctx); err != nil {
+			return err
+		}
+		installed, err := installedRelease(ctx, k)
+		if err != nil {
+			return err
+		}
+		limit, err := time.ParseDuration(o.timeout)
+		if err != nil {
+			return fmt.Errorf("%w: --timeout %q: %w", ErrInvalidOption, o.timeout, err)
+		}
+		run, err := runBackupCronJob(ctx, k, installed, limit)
+		if err != nil {
+			return err
+		}
+		if stamp = run.Stamp; stamp == "" {
+			return fmt.Errorf("%w: the stamp of the backup is not known. The upgrade did not start", ErrBackupUnverified)
+		}
+	}
+
+	manifest, err := checkStamp(ctx, k, o.chart, stamp, o.timeout)
+	if err != nil {
+		return fmt.Errorf("%w: %w. The upgrade did not start, because this backup could not take it back", ErrBackupUnverified, err)
+	}
+	if !manifest.KeySecrets {
+		return fmt.Errorf("%w: backup %s does not hold the key Secrets. Set advanced.backup.recipient to a certificate (PEM) whose private key you keep. The upgrade did not start", ErrBackupUnverified, stamp)
+	}
+	if u.journal != nil {
+		u.journal.BackupStamp = stamp
 	}
 	return nil
 }
@@ -1292,6 +1415,9 @@ func (u *upgradeRun) helmUpgrade(ctx context.Context) error {
 	if err := u.checkNoMigrationRunning(ctx); err != nil {
 		return err
 	}
+	if err := copyPullSecrets(ctx, k, u.values); err != nil {
+		return err
+	}
 	args := append(o.upgradeArgs(k.release), chartDescriptionArgs(o.chart)...)
 	if err := u.operation().record(stepUpgrade, stepStarted, ""); err != nil {
 		return fmt.Errorf("record the start of helm upgrade, which did not run: %w", err)
@@ -1428,7 +1554,7 @@ func (u *upgradeRun) finish(ctx context.Context, holder string, runErr error) er
 		}
 	}
 	switch failed {
-	case stepPreflight, stepQuiesce, stepBackup, stepSecrets:
+	case stepPreflight, stepQuiesce, stepBackup, stepMoveStore, stepSecrets:
 		report()
 		if j.migrationsStarted() {
 			return u.keepLock(ctx, failed, interrupted, runErr)
@@ -1527,9 +1653,9 @@ func (u *upgradeRun) keepLock(ctx context.Context, failed string, interrupted bo
 //     helm back to the revision of the backup. A resume does not do this when
 //     an earlier run started helm upgrade: the operator decides whether to
 //     lose what the release wrote since the backup.
-//   - no such backup, and the target chart has the migration key of the
-//     installed chart (no migration ran): helm rolls back to the revision
-//     before the upgrade.
+//   - no such backup, and the earlier release can use the databases (no
+//     migration ran, or the target keeps the schema): helm rolls back to the
+//     revision before the upgrade.
 //
 // In other cases, it does not handle the failure: the release keeps the
 // maintenance lock, because only a backup can return data that a migration
@@ -1544,7 +1670,7 @@ func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr err
 	if revision < j.FromRevision {
 		return false, fmt.Errorf("%w: release %s has revision %d, and it had revision %d before this upgrade, so somebody installed it again", ErrNoAutoRollback, k.release, revision, j.FromRevision)
 	}
-	if state := j.step(stepMigrate).State; state != "" && revision == j.FromRevision {
+	if state := j.step(stepMigrate).State; state != "" && revision == j.FromRevision && !j.sameSchema() {
 		return false, fmt.Errorf("%w: helm made no new revision, but migrate up is %s, and the earlier release cannot use the new schema", ErrNoAutoRollback, state)
 	}
 	if j.FromRevision > 0 && revision == j.FromRevision {
@@ -1561,20 +1687,20 @@ func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr err
 
 	switch {
 	case j.takesBack() && u.servedBefore:
-		return false, fmt.Errorf("%w: an earlier run of this upgrade can have started release %s on the new chart, and a rollback deletes what it wrote since the backup %s", ErrNoAutoRollback, k.release, j.BackupDir)
+		return false, fmt.Errorf("%w: an earlier run of this upgrade can have started release %s on the new chart, and a rollback deletes what it wrote since the backup %s", ErrNoAutoRollback, k.release, j.backupName())
 	case j.takesBack():
 		if err := j.save(ctx, k, u.now()); err != nil {
 			return false, fmt.Errorf("no automatic rollback: %w", err)
 		}
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the upgrade failed: %v\nnullify selfhosted: rolling back to the backup %s (databases and chart). "+
-			"The workloads of the new release ran after helm upgrade; what they wrote since the backup is lost\n", runErr, j.BackupDir)
-		if err := rollback(ctx, k, u.in, rollbackOptions{backupDir: j.BackupDir, timeout: u.o.release.timeout, timeoutGiven: u.o.timeoutGiven, apply: true, yes: true, confirmed: true}); err != nil {
-			return true, errors.Join(runErr, fmt.Errorf("the automatic rollback also failed: %w. nullify selfhosted maintenance status shows the state; run nullify selfhosted rollback --backup %s again when the cause is fixed (the preview prints how to confirm it); it %s", err, shellWord(j.BackupDir), replacesData))
+			"The workloads of the new release ran after helm upgrade; what they wrote since the backup is lost\n", runErr, j.backupName())
+		if err := rollback(ctx, k, u.in, rollbackOptions{backupDir: j.BackupDir, stamp: j.BackupStamp, chart: u.o.release.chart, timeout: u.o.release.timeout, timeoutGiven: u.o.timeoutGiven, apply: true, yes: true, confirmed: true}); err != nil {
+			return true, errors.Join(runErr, fmt.Errorf("the automatic rollback also failed: %w. nullify selfhosted maintenance status shows the state; run %s again when the cause is fixed (the preview prints how to confirm it); it %s", err, j.rollbackCommand(), replacesData))
 		}
 		return true, fmt.Errorf("%w to the backup %s: %w. Release %s runs %s again with the data of the backup. Fix the cause, then run the upgrade again",
-			ErrRolledBack, j.BackupDir, runErr, k.release, firstNonEmpty(j.From, "the earlier release"))
-	case j.FromRevision > 0 && j.MigrationKey != "" && j.MigrationKey == j.TargetMigrationKey:
-		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the upgrade failed: %v\nnullify selfhosted: no migration ran; rolling helm back to revision %d\n", runErr, j.FromRevision)
+			ErrRolledBack, j.backupName(), runErr, k.release, firstNonEmpty(j.From, "the earlier release"))
+	case j.FromRevision > 0 && j.sameSchema():
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the upgrade failed: %v\nnullify selfhosted: the earlier release can use the databases as they are; rolling helm back to revision %d\n", runErr, j.FromRevision)
 		if err := joinLicenseSecretFor(ctx, k, j.FromRevision); err != nil {
 			return false, fmt.Errorf("helm was not rolled back: %w", err)
 		}
@@ -1632,8 +1758,9 @@ func (o upgradeOptions) confirmsNoBackup(ctx context.Context, k *kube, values *c
 
 // refuseDataStoreChange refuses an upgrade that changes the mode of the
 // database or the object store: the release would start with an
-// empty store, and the data would stay in the old one.
-func refuseDataStoreChange(ctx context.Context, k *kube, planned *chartValues, allow bool) error {
+// empty store, and the data would stay in the old one. move accepts another object
+// store, because the upgrade copies its files.
+func refuseDataStoreChange(ctx context.Context, k *kube, planned *chartValues, allow, move bool) error {
 	if allow {
 		return nil
 	}
@@ -1645,9 +1772,9 @@ func refuseDataStoreChange(ctx context.Context, k *kube, planned *chartValues, a
 		{"database", "postgresql.mode", string(current.PostgresMode()), string(planned.PostgresMode()),
 			"ask Nullify support first: nobody has tested a move with backup and restore yet, and what the new release stores before the restore is lost. --allow-data-store-change lets the upgrade continue"},
 		{"object store", "objectStore.mode", current.ObjectStore.Mode, planned.ObjectStore.Mode,
-			"stop the workloads, copy each bucket with the tools of the object store (a backup holds no objects), then upgrade with --allow-data-store-change"},
+			"run nullify selfhosted upgrade with these values and --" + moveStoreFlag + ", which copies the files of each bucket to the external store. Or copy them yourself while the workloads are stopped, and upgrade with --allow-data-store-change"},
 	} {
-		if store.from == "" || store.to == "" || store.from == store.to {
+		if store.from == "" || store.to == "" || store.from == store.to || move && store.key == "objectStore.mode" {
 			continue
 		}
 		return fmt.Errorf("%w: the values change %s from %q to %q. The upgrade does not move the data: the release would start with an empty %s, and the data would stay in the old one. "+

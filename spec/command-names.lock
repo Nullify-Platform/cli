@@ -58,6 +58,7 @@ DELETE /dast/web-services/{}/credentials/{}	dast	delete-web-services-credentials
 DELETE /manager/action-items/{}	manager	delete-action-items
 DELETE /manager/agent-hosts/{}	manager	delete-agent-hosts
 DELETE /manager/agent-sessions/{}	manager	delete-agent-sessions
+DELETE /manager/agent-sessions/{}/members/{}/{}	manager	delete-members
 DELETE /manager/campaigns/{}	manager	delete-campaigns
 DELETE /manager/chat/sessions/{}	manager	delete-sessions
 DELETE /manager/customer-questions	manager	delete-customer-questions
@@ -707,6 +708,7 @@ PATCH /dast/bughunt/findings/{}/allowlist	dast	patch-allowlist
 PATCH /dast/pentest/applications/{}	dast	patch-applications
 PATCH /manager/action-items/{}	manager	patch-action-items
 PATCH /manager/agent-hosts/{}	manager	patch-agent-hosts
+PATCH /manager/agent-sessions/{}/sharing	manager	patch-sharing
 PATCH /manager/campaigns/{}	manager	patch-campaigns
 PATCH /manager/chat/sessions/{}	manager	patch-sessions
 PATCH /manager/customer-questions/{}/answers/{}	manager	patch-answers
@@ -1158,6 +1160,7 @@ PUT /dast/targets/{}/classification	dast	update-classification
 PUT /dast/targets/{}/exploit-validation-consent	dast	update-exploit-validation-consent
 PUT /dast/web-services/{}	dast	update-web-services
 PUT /manager/action-items/{}/chat	manager	update-chat
+PUT /manager/agent-sessions/{}/members/{}/{}	manager	update-members
 PUT /manager/chat/general	manager	update-general
 PUT /manager/escalations/config	manager	update-config
 PUT /pkgfirewall/exceptions/{}	pkgfirewall	update-exceptions

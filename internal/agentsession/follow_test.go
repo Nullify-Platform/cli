@@ -247,8 +247,8 @@ func TestStart(t *testing.T) {
 	}{
 		{name: "defaults", in: StartInput{Repository: "Acme/API", Prompt: " do it "}, create: []reply{created}, tries: 1,
 			want: `{` + base + `"repositoryId":"r1","mode":"coding","agentBackend":"nullify","prompt":"do it"}`},
-		{name: "everything", in: StartInput{Repository: "other/api", Prompt: "p", Mode: "security", Backend: "codex", Model: "m", Title: "t", Branch: "b", BudgetCents: 150, TTLSeconds: 60}, create: []reply{created}, tries: 1,
-			want: `{` + base + `"repositoryId":"r2","mode":"security","agentBackend":"codex","prompt":"p","model":"m","title":"t","branch":"b","budgetLimitCents":150,"ttlSeconds":60}`},
+		{name: "everything", in: StartInput{Repository: "other/api", Prompt: "p", Mode: "security", Backend: "codex", Model: "m", Title: "t", Branch: "b", BudgetMicrocredits: 1_500_000, TTLSeconds: 60}, create: []reply{created}, tries: 1,
+			want: `{` + base + `"repositoryId":"r2","mode":"security","agentBackend":"codex","prompt":"p","model":"m","title":"t","branch":"b","budgetMicrocredits":1500000,"ttlSeconds":60}`},
 		{name: "a name that one owner has", in: StartInput{Repository: "Web", Prompt: "p"}, create: []reply{created}, tries: 1,
 			want: `{` + base + `"repositoryId":"r3","mode":"coding","agentBackend":"nullify","prompt":"p"}`},
 		{name: "a name that two owners have", in: StartInput{Repository: "api", Prompt: "p"}, wantErr: ErrStart},

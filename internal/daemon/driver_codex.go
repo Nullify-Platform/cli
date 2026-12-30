@@ -19,7 +19,6 @@ import (
 
 	"github.com/nullify-platform/cli/internal/agentlink"
 	"github.com/nullify-platform/cli/internal/agentwire"
-	"github.com/nullify-platform/cli/internal/providerhome"
 )
 
 // The codex app-server speaks JSON-RPC 2.0 without the "jsonrpc" member, one
@@ -151,10 +150,12 @@ type codexOpen struct {
 
 // codexDriver runs `codex app-server` for one session.
 type codexDriver struct {
-	argv  []string
-	cwd   string
-	model string
-	env   []string
+	browserURL      string
+	skipPermissions bool
+	argv            []string
+	cwd             string
+	model           string
+	env             []string
 
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
@@ -181,16 +182,28 @@ type codexDriver struct {
 	exited bool
 }
 
-func (s *Server) newCodexDriver(req CreateSessionRequest, _ string) (Driver, error) {
-	home, err := providerhome.Resolve("codex")
-	if err != nil {
-		return nil, err
-	}
+func (s *Server) newCodexDriver(req CreateSessionRequest, id string) (Driver, error) {
+	baseEnv := os.Environ()
 	extra := map[string]string{}
-	if home.Dir != "" {
-		extra[home.Key] = home.Dir
+	if !req.ViaGateway && s.guest == nil {
+		home, err := req.providerHome("codex")
+		if err != nil {
+			return nil, err
+		}
+		if home.Dir != "" {
+			extra[home.Key] = home.Dir
+			if home.Named {
+				baseEnv = stripProviderKeys(baseEnv, "codex", req.subscriptionHome.Named)
+			}
+		}
 	}
-	return newCodexAppServer([]string{"codex", "app-server"}, req.WorkDir, req.Model, buildSessionEnv(os.Environ(), mergeEnv(req.Env, extra))), nil
+	argv := s.wrapViaGateway(req.ViaGateway, "codex", []string{"codex", "app-server"})
+	driver := newCodexAppServer(argv, req.WorkDir, req.Model, buildSessionEnv(baseEnv, mergeEnv(req.Env, extra)))
+	driver.skipPermissions = req.SkipPermissions
+	if browser := s.sessionBrowser(id); browser != nil {
+		driver.browserURL = browser.url
+	}
+	return driver, nil
 }
 
 func newCodexAppServer(argv []string, cwd, model string, env []string) *codexDriver {
@@ -241,6 +254,13 @@ func (d *codexDriver) Start(ctx context.Context, r Report) error {
 		return err
 	}
 	params := map[string]any{"cwd": d.cwd, "approvalPolicy": codexApprovalPolicy, "sandbox": codexSandbox}
+	if d.browserURL != "" {
+		params["config"] = map[string]any{"mcp_servers": map[string]any{browserMCPName: map[string]string{"url": d.browserURL}}}
+	}
+	if d.skipPermissions {
+		params["approvalPolicy"] = "never"
+		params["sandbox"] = "danger-full-access"
+	}
 	if d.model != "" {
 		params["model"] = d.model
 	}
@@ -315,7 +335,22 @@ func (d *codexDriver) Stop(force bool) error {
 	if d.cmd == nil || d.cmd.Process == nil {
 		return nil
 	}
-	return terminateProcessGroup(d.cmd.Process.Pid, force, defaultStopGrace)
+	if !force {
+		select {
+		case <-d.readDone:
+			return nil
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	err := terminateProcessGroup(d.cmd.Process.Pid, force, defaultStopGrace)
+	if err != nil {
+		select {
+		case <-d.readDone:
+			return nil
+		default:
+		}
+	}
+	return err
 }
 
 func (d *codexDriver) write(m codexMessage) error {

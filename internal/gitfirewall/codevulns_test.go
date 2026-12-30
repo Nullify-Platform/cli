@@ -1,6 +1,7 @@
 package gitfirewall
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -269,4 +270,28 @@ func TestDiffAddedLinesBoundedWindowLargeDiff(t *testing.T) {
 	require.NotEmpty(t, added)
 	require.Equal(t, 1, added[0].number)
 	require.Equal(t, "inserted-top", added[0].text)
+}
+
+func TestScanUnifiedDiffCodeVulnsReadsHunksByLength(t *testing.T) {
+	const unsafe = "+var cfg = &tls.Config{InsecureSkipVerify: true}\n"
+	tests := []struct {
+		name string
+		diff string
+		want []string
+	}{
+		{name: "an added line that looks like a file header", diff: "+++ b/a.go\n@@ -0,0 +1,2 @@\n+++ b/other.go\n" + unsafe, want: []string{"a.go:2"}},
+		{name: "a removed line, then the next file", diff: "+++ b/a.go\n@@ -1 +1 @@\n--- a/x\n" + unsafe + "+++ b/b.go\n@@ -3,0 +4 @@\n" + unsafe, want: []string{"a.go:1", "b.go:4"}},
+		{name: "context lines count", diff: "+++ b/a.go\n@@ -1,2 +1,3 @@\n x\n" + unsafe + " y\n", want: []string{"a.go:2"}},
+		{name: "a quoted file name", diff: "+++ \"b/a \\\"q\\\".go\"\n@@ -0,0 +1 @@\n" + unsafe, want: []string{`a "q".go:1`}},
+		{name: "a deleted file", diff: "+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			for _, v := range ScanUnifiedDiffCodeVulns(tt.diff, "") {
+				got = append(got, fmt.Sprintf("%s:%d", v.File, v.Line))
+			}
+			require.Equal(t, tt.want, got)
+		})
+	}
 }

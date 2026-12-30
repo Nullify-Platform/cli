@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -55,6 +56,106 @@ func TestUninstallPreviewNamesOnlyTheNamespacesThatAPurgeDeletes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestUninstallPreviewSaysThatRunningTaskJobsEnd checks that the preview of an
+// uninstall that keeps the data names the namespaces whose running task Jobs
+// it deletes, and does not also list these Jobs as kept.
+func TestUninstallPreviewSaysThatRunningTaskJobsEnd(t *testing.T) {
+	const (
+		created = "nullify/nullify/nullify"
+		shared  = "//"
+		ends    = "the task Jobs that release nullify still runs in namespace "
+		stays   = ", with its finished Jobs and the objects that are not of release nullify"
+	)
+	for _, tt := range []struct {
+		name        string
+		jobs        string
+		sandbox     string
+		args        []string
+		wantDeletes []string
+		wantKeeps   []string
+	}{
+		{name: "the operator created both namespaces", jobs: shared, sandbox: shared,
+			wantDeletes: []string{ends + "scan-jobs and namespace nullify-recipe-sandbox: running scans end"},
+			wantKeeps:   []string{"namespace scan-jobs" + stays, "namespace nullify-recipe-sandbox" + stays}},
+		{name: "the release created both namespaces", jobs: created, sandbox: created,
+			wantDeletes: []string{ends + "scan-jobs and namespace nullify-recipe-sandbox: running scans end"},
+			wantKeeps:   []string{"namespace scan-jobs" + stays, "namespace nullify-recipe-sandbox" + stays}},
+		{name: "with --keep-data and no recipe sandbox namespace", jobs: shared, args: []string{"--keep-data"},
+			wantDeletes: []string{ends + "scan-jobs: running scans end"},
+			wantKeeps:   []string{"namespace scan-jobs" + stays}},
+		{name: "no namespace for task Jobs"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			fakeTools(t, []response{
+				{match: "helm*list*", out: `[{"name":"nullify"}]`},
+				{match: "helm*get values*", out: `{"advanced":{"jobs":{"namespace":"scan-jobs"}}}`},
+				{match: "kubectl*get namespace scan-jobs*", out: tt.jobs},
+				{match: "kubectl*get namespace nullify-recipe-sandbox*", out: tt.sandbox},
+				{match: "kubectl*get priorityclasses*", out: `{"items":[]}`},
+			})
+			args := append([]string{"uninstall", "--kube-context", "c"}, tt.args...)
+
+			text, _, err := runSelfhosted(t, Options{}, args...)
+			require.NoError(t, err)
+			out, _, err := runSelfhosted(t, Options{}, append(args, "--output", "json")...)
+			require.NoError(t, err)
+			var plan UninstallPlan
+			dataOf(t, decodeEnvelope(t, out), &plan)
+
+			aboutJobs := func(items []string) []string {
+				var found []string
+				for _, item := range items {
+					if strings.Contains(item, "Jobs") {
+						found = append(found, item)
+					}
+				}
+				return found
+			}
+			require.Equal(t, tt.wantDeletes, aboutJobs(plan.Deletes))
+			require.Equal(t, tt.wantKeeps, aboutJobs(plan.Keeps))
+			deletes, keeps, found := strings.Cut(text, "and keep:")
+			require.True(t, found)
+			require.Equal(t, tt.wantDeletes, aboutJobs(listItems(deletes)))
+			require.Equal(t, tt.wantKeeps, aboutJobs(listItems(keeps)))
+		})
+	}
+}
+
+// TestUninstallPreviewKeepsTheRunningScansWarningWhenALaterReadFails checks
+// that the preview names the configured Job namespace from the values that it
+// already read, and does not fall back to the default namespace.
+func TestUninstallPreviewKeepsTheRunningScansWarningWhenALaterReadFails(t *testing.T) {
+	const ends = "the task Jobs that release nullify still runs in namespace scan-jobs: running scans end"
+	for _, output := range []string{"text", "json"} {
+		t.Run(output, func(t *testing.T) {
+			testHome(t)
+			fakeTools(t, []response{
+				{match: "helm*list*", out: `[{"name":"nullify"}]`},
+				{match: "helm*get values*", out: `{"advanced":{"jobs":{"namespace":"scan-jobs"}}}`, next: `{"advanced":`},
+				{match: "kubectl*get namespace scan-jobs*", out: "//"},
+				{match: "kubectl*get namespace nullify-*", out: ""},
+				{match: "kubectl*get priorityclasses*", out: `{"items":[]}`},
+			})
+
+			out, _, err := runSelfhosted(t, Options{}, "uninstall", "--kube-context", "c", "--output", output)
+			require.NoError(t, err)
+			require.Contains(t, out, ends)
+		})
+	}
+}
+
+// listItems returns the list items of a text preview.
+func listItems(text string) []string {
+	var items []string
+	for line := range strings.Lines(text) {
+		if item, ok := strings.CutPrefix(strings.TrimSpace(line), "- "); ok {
+			items = append(items, item)
+		}
+	}
+	return items
 }
 
 func TestForeignObjectsOfTheReleaseNamespace(t *testing.T) {
@@ -207,4 +308,53 @@ var noPodsAndJobs = []response{
 	{match: "helm*list*", out: installed},
 	{match: "kubectl*get pods*", out: `{"items":[]}`},
 	{match: "kubectl*get jobs*", out: `{"items":[]}`},
+}
+
+// TestKeptDataNamesEveryStoreThatAPurgeLeaves lists what the operator must delete
+// after a purge.
+func TestKeptDataNamesEveryStoreThatAPurgeLeaves(t *testing.T) {
+	const facts = `{"data":{"facts.json":"{\"factsSchema\":3,\"databases\":[\"nullify\",\"vuln_database\"],\"postgresHost\":\"db.test\",\"blob\":{\"endpoint\":\"https://s3.test\",\"buckets\":{\"A\":\"files\",\"B\":\"files\",\"C\":\"sboms\"}}}"}}`
+	const app = "the app or OAuth client of Nullify in GitLab, which still has access to your code"
+	databases := "the databases nullify, vuln_database on db.test, with the findings, settings and stored credentials"
+	buckets := "the buckets files, sboms on https://s3.test, with source code, reports and SBOMs"
+	for _, tt := range []struct {
+		name            string
+		values          string
+		secrets         string
+		gone            bool
+		deleteNamespace bool
+		// folder is a folder of the home of the CLI.
+		folder string
+		want   []string
+	}{
+		{name: "bundled stores", values: `{"postgresql":{"mode":"internal"},"objectStore":{"mode":"internal"},"advanced":{"tenant":{"provider":"GitLab"},"backup":{"enabled":true,"bucket":"nullify-backups"}}}`, want: []string{app}},
+		{name: "external stores", values: `{"postgresql":{"mode":"external"},"objectStore":{"mode":"external"},"advanced":{"tenant":{"provider":"GitLab"},"backup":{"enabled":true,"bucket":"backups","target":{"endpoint":"https://other.test"}}}}`,
+			want: []string{databases, buckets, "the bucket backups on https://other.test, with the scheduled backups of the databases", app}},
+		{name: "a CloudNativePG archive", values: `{"postgresql":{"mode":"cloudnativepg","cloudnativepg":{"backup":{"destinationPath":"s3://wal/nullify"}}},"objectStore":{"mode":"internal"},"advanced":{"tenant":{"provider":"GitLab"}}}`,
+			want: []string{"the PostgreSQL archive s3://wal/nullify, from which the databases can be made again", app}},
+		{name: "Secrets without the label of the release", values: `{"postgresql":{"mode":"external","external":{"existingSecret":"db"}},"objectStore":{"mode":"external"},"advanced":{"tenant":{"provider":"GitLab"}}}`,
+			secrets: "db\nnullify-generated nullify\nnullify-generated-before-restore\nbilling\n",
+			want: []string{databases, buckets, "the Secrets db, which you made: kubectl --context prod --namespace nullify delete secret db",
+				"the Secrets nullify-generated-before-restore, in which a restore saved old keys and passwords: kubectl --context prod --namespace nullify delete secret nullify-generated-before-restore", app}},
+		{name: "the namespace goes with its Secrets", values: `{"objectStore":{"mode":"internal"},"advanced":{"tenant":{"provider":"GitLab"}}}`, secrets: "nullify-generated-before-restore\n", deleteNamespace: true, want: []string{app}},
+		{name: "a folder of this machine", values: `{"objectStore":{"mode":"internal"},"advanced":{"tenant":{"provider":"GitLab"}}}`, folder: "installs/nullify.nullify.3f2a9c1b",
+			want: []string{"the folder FOLDER of this machine, with the backup key and the backups of upgrades, whose database dumps are not encrypted", app}},
+		{name: "a release that is gone", values: `{}`, gone: true,
+			want: []string{"the external databases, buckets and backups that the release used (the release is not installed, so the CLI cannot name them)", "the app or OAuth client of Nullify in your source control, which still has access to your code"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			home := filepath.Join(testHome(t), ".nullify", "selfhosted")
+			require.NoError(t, os.MkdirAll(filepath.Join(home, tt.folder), 0o700))
+			calls := fakeTools(t, []response{{match: factsCall, out: facts}, {match: "kubectl*get secrets*", out: tt.secrets}})
+			var raw map[string]any
+			require.NoError(t, json.Unmarshal([]byte(tt.values), &raw))
+			values, err := decodeValues(raw)
+			require.NoError(t, err)
+
+			got := keptData(t.Context(), testKube(), values, !tt.gone, tt.deleteNamespace)
+
+			require.Equal(t, strings.ReplaceAll(strings.Join(tt.want, "\n"), "FOLDER", filepath.Join(home, tt.folder)), strings.Join(got, "\n"))
+			requireNoWrites(t, calls)
+		})
+	}
 }

@@ -53,6 +53,7 @@ const installedFact = "installed"
 // envelope is the JSON that a selfhosted command prints with --output json.
 type envelope struct {
 	Schema string          `json:"schema"`
+	Checks []check         `json:"checks"`
 	OK     bool            `json:"ok"`
 	Error  string          `json:"error"`
 	Data   json.RawMessage `json:"data"`
@@ -73,11 +74,11 @@ type Output struct {
 	Text string `json:"text,omitempty"`
 	// Truncated is set when the output was cut to MaxOutputBytes.
 	Truncated bool `json:"truncated,omitempty"`
-	// OperationID identifies the change that an apply started. apply_status
-	// reads its progress and result.
+	// OperationID identifies the operation that the call started.
+	// apply_status reads its progress and result.
 	OperationID string `json:"operation_id,omitempty"`
-	// Running is set when the apply returned before the change ended. The
-	// change keeps running.
+	// Running is set when the call returned before the operation ended. The
+	// operation keeps running.
 	Running bool `json:"running,omitempty"`
 }
 
@@ -89,7 +90,10 @@ type Plan struct {
 	// Args are the arguments of the plan. An apply repeats them.
 	Args Args `json:"args"`
 	// Summary states the command and the installation that it changes.
-	Summary   string    `json:"summary"`
+	Summary string `json:"summary"`
+	// Warning names the failed checks of an installation that is not healthy,
+	// or is "". The ID does not depend on it.
+	Warning   string    `json:"warning,omitempty"`
 	Apply     string    `json:"apply_command"`
 	ExpiresAt time.Time `json:"expires_at"`
 	Preview   Output    `json:"preview"`
@@ -97,6 +101,15 @@ type Plan struct {
 	// apply must give the value that the preview printed (ConfirmRelease).
 	NeedsConfirmRelease bool   `json:"needs_confirm_release,omitempty"`
 	ConfirmRelease      string `json:"-"`
+}
+
+// StartedPlan is the answer of StartPlan: the plan, or the operation that
+// still makes it.
+type StartedPlan struct {
+	*Plan
+	OperationID string `json:"operation_id,omitempty"`
+	Running     bool   `json:"running,omitempty"`
+	Text        string `json:"text,omitempty"`
 }
 
 // ApplyRequest is the apply of a plan. Action and Args repeat those of the
@@ -126,8 +139,8 @@ type storedPlan struct {
 type Runner struct {
 	newCommand NewCommand
 	now        func() time.Time
-	// applyWait is how long Apply waits for a change before it returns that
-	// the change still runs.
+	// applyWait is how long a call waits for its operation before it returns
+	// that the operation still runs.
 	applyWait time.Duration
 	// applyTimeout bounds one change.
 	applyTimeout time.Duration
@@ -142,57 +155,126 @@ type Runner struct {
 
 	opMu       sync.Mutex
 	operations []*operation
+
+	// session ends the reads and plans that still run when Close ends it.
+	session    context.Context
+	endSession context.CancelFunc
 }
 
 // NewRunner returns a runner that builds each command tree with newCommand.
 func NewRunner(newCommand NewCommand) *Runner {
-	return &Runner{newCommand: newCommand, now: time.Now, applyWait: applyWait, applyTimeout: applyTimeout, kubeContext: selectedKubeContext, plans: map[string]storedPlan{}}
+	session, endSession := context.WithCancel(context.Background())
+	return &Runner{newCommand: newCommand, now: time.Now, applyWait: applyWait, applyTimeout: applyTimeout, kubeContext: selectedKubeContext, plans: map[string]storedPlan{},
+		session: session, endSession: endSession}
 }
 
-// Read runs a read action.
+// Read runs a read action until it ends or ctx ends.
 func (r *Runner) Read(ctx context.Context, name string, args Args) (Output, error) {
-	a, ok := Lookup(name)
-	switch {
-	case !ok:
-		return Output{}, fmt.Errorf("%w %q", ErrUnknownAction, name)
-	case a.Write:
-		return Output{}, fmt.Errorf("%s: %w", name, ErrWriteAction)
-	}
-	argv, err := a.argv(args)
+	a, argv, err := readCommand(name, args)
 	if err != nil {
 		return Output{}, err
 	}
 	if a.Local {
 		return r.applyStatus(ctx, args)
 	}
-	return r.exec(ctx, a, argv)
+	out, _, err := r.run(ctx, a, argv, &capture{})
+	return out, err
 }
 
-// Plan runs the dry run of a write action and returns a plan. The plan ID is
-// a hash of the action, its arguments, the content of its local paths and
-// the facts of the installed release.
-func (r *Runner) Plan(ctx context.Context, name string, args Args) (Plan, error) {
+// StartRead runs a read action as Read does. A read that creates objects can
+// take many minutes: when it does not end before ctx ends or within applyWait,
+// StartRead returns an Output with Running set and the operation ID that
+// apply_status reads. Close stops it.
+func (r *Runner) StartRead(ctx context.Context, name string, args Args) (Output, error) {
+	a, argv, err := readCommand(name, args)
+	switch {
+	case err != nil:
+		return Output{}, err
+	case !a.CreatesObjects:
+		return r.Read(ctx, name, args)
+	}
+
+	op := r.launch(ctx, &operation{action: a, args: args, command: display(argv)}, func(ctx context.Context, op *operation) {
+		op.out, _, op.err = r.run(ctx, a, argv, &op.progress)
+	})
+	return r.wait(ctx, op)
+}
+
+// readCommand returns the read action name and its command line for args.
+func readCommand(name string, args Args) (Action, []string, error) {
 	a, ok := Lookup(name)
 	switch {
 	case !ok:
-		return Plan{}, fmt.Errorf("%w %q", ErrUnknownAction, name)
+		return Action{}, nil, fmt.Errorf("%w %q", ErrUnknownAction, name)
+	case a.Write:
+		return Action{}, nil, fmt.Errorf("%s: %w", name, ErrWriteAction)
+	}
+	argv, err := a.argv(args)
+	return a, argv, err
+}
+
+// Plan runs the dry run of a write action until it ends or ctx ends and
+// returns a plan. The plan ID is a hash of the action, its arguments, the
+// content of its local paths and the facts of the installed release.
+func (r *Runner) Plan(ctx context.Context, name string, args Args) (Plan, error) {
+	a, args, argv, err := r.writeCommand(name, args)
+	if err != nil {
+		return Plan{}, err
+	}
+	return r.plan(ctx, a, args, argv)
+}
+
+// StartPlan makes a plan as Plan does. When the dry run does not end before
+// ctx ends or within applyWait, StartPlan returns the operation ID with which
+// apply_status gives the plan. Close stops it.
+func (r *Runner) StartPlan(ctx context.Context, name string, args Args) (StartedPlan, error) {
+	a, args, argv, err := r.writeCommand(name, args)
+	if err != nil {
+		return StartedPlan{}, err
+	}
+
+	op := r.launch(ctx, &operation{action: a, args: args, command: display(argv)}, func(ctx context.Context, op *operation) {
+		plan, err := r.plan(ctx, a, args, argv)
+		if err != nil {
+			op.err = err
+			return
+		}
+		op.plan = &plan
+	})
+	out, err := r.wait(ctx, op)
+	switch {
+	case err != nil:
+		return StartedPlan{}, err
+	case out.Running:
+		return StartedPlan{OperationID: out.OperationID, Running: true, Text: out.Text}, nil
+	}
+	return StartedPlan{Plan: op.plan}, nil
+}
+
+// writeCommand returns the write action name, args with the kube context, and
+// its command line.
+func (r *Runner) writeCommand(name string, args Args) (Action, Args, []string, error) {
+	a, ok := Lookup(name)
+	switch {
+	case !ok:
+		return Action{}, nil, nil, fmt.Errorf("%w %q", ErrUnknownAction, name)
 	case !a.Write:
-		return Plan{}, fmt.Errorf("%s: %w", name, ErrReadAction)
+		return Action{}, nil, nil, fmt.Errorf("%s: %w", name, ErrReadAction)
 	}
 	args, err := r.withKubeContext(args)
 	if err != nil {
-		return Plan{}, err
+		return Action{}, nil, nil, err
 	}
 	argv, err := a.argv(args)
-	if err != nil {
-		return Plan{}, err
-	}
+	return a, args, argv, err
+}
 
-	id, facts, dryRun, err := r.planID(ctx, a, args, argv)
+func (r *Runner) plan(ctx context.Context, a Action, args Args, argv []string) (Plan, error) {
+	id, basis, err := r.planID(ctx, a, args, argv)
 	if err != nil {
 		return Plan{}, err
 	}
-	preview := dryRun
+	preview := basis.dryRun
 	confirm := ""
 	if preview == nil {
 		out, e, err := r.run(ctx, a, argv, &capture{})
@@ -209,7 +291,7 @@ func (r *Runner) Plan(ctx context.Context, name string, args Args) (Plan, error)
 	p := storedPlan{action: a, args: args, argv: argv, expires: expires, confirm: confirm}
 	r.store(id, p)
 	apply := display(p.applyArgv())
-	return Plan{ID: id, Action: a.Name, Args: args, Summary: summary(apply, facts), Apply: apply, ExpiresAt: expires, Preview: *preview,
+	return Plan{ID: id, Action: a.Name, Args: args, Summary: summary(apply, basis.facts), Warning: basis.warning, Apply: apply, ExpiresAt: expires, Preview: *preview,
 		NeedsConfirmRelease: p.confirm != "", ConfirmRelease: p.confirm}, nil
 }
 
@@ -262,15 +344,15 @@ func (r *Runner) Apply(ctx context.Context, req ApplyRequest) (Output, error) {
 	if !req.Confirm {
 		return Output{}, ErrNotConfirmed
 	}
-	op, err := r.start(ctx, req)
+	op, err := r.startApply(ctx, req)
 	if err != nil {
 		return Output{}, err
 	}
 	return r.wait(ctx, op)
 }
 
-// start checks the plan of req and starts its change.
-func (r *Runner) start(ctx context.Context, req ApplyRequest) (*operation, error) {
+// startApply checks the plan of req and starts its change.
+func (r *Runner) startApply(ctx context.Context, req ApplyRequest) (*operation, error) {
 	r.applyMu.Lock()
 	defer r.applyMu.Unlock()
 
@@ -292,7 +374,7 @@ func (r *Runner) start(ctx context.Context, req ApplyRequest) (*operation, error
 		return nil, fmt.Errorf("%w: %s", ErrReleaseNotConfirmed, p.action.Name)
 	}
 
-	current, _, _, err := r.planID(ctx, p.action, p.args, p.argv)
+	current, _, err := r.planID(ctx, p.action, p.args, p.argv)
 	if err != nil {
 		r.store(req.PlanID, p)
 		return nil, err
@@ -300,7 +382,11 @@ func (r *Runner) start(ctx context.Context, req ApplyRequest) (*operation, error
 	if current != req.PlanID {
 		return nil, ErrStalePlan
 	}
-	return r.launch(ctx, p), nil
+
+	apply := p.applyArgv()
+	return r.launch(ctx, &operation{action: p.action, args: p.args, command: display(apply), changes: true}, func(ctx context.Context, op *operation) {
+		op.out, _, op.err = r.run(ctx, p.action, apply, &op.progress)
+	}), nil
 }
 
 func (r *Runner) store(id string, p storedPlan) {
@@ -335,37 +421,45 @@ func (r *Runner) take(id string) (storedPlan, bool) {
 	return p, ok && r.now().Before(p.expires)
 }
 
-// planID returns the id of a plan and the facts that it binds. For a
-// NewRelease action it also returns the output of the dry run that gave the
-// facts.
-func (r *Runner) planID(ctx context.Context, a Action, args Args, argv []string) (string, map[string]json.RawMessage, *Output, error) {
+// planBasis is what a plan knows about the installation.
+type planBasis struct {
+	facts map[string]json.RawMessage
+	// warning names the failed checks of the status, or is "".
+	warning string
+	// dryRun is the output of the dry run that gave the facts of a NewRelease
+	// action, or nil.
+	dryRun *Output
+}
+
+// planID returns the id of a plan and the basis of the plan. The id binds the
+// facts of the basis.
+func (r *Runner) planID(ctx context.Context, a Action, args Args, argv []string) (string, planBasis, error) {
 	paths, err := pathDigests(ctx, a, args)
 	if err != nil {
-		return "", nil, nil, err
+		return "", planBasis{}, err
 	}
-	var facts map[string]json.RawMessage
-	var dryRun *Output
+	var basis planBasis
 	if a.NewRelease {
 		var out Output
-		out, facts, err = r.newReleaseFacts(ctx, a, argv)
-		dryRun = &out
+		out, basis.facts, err = r.newReleaseFacts(ctx, a, argv)
+		basis.dryRun = &out
 	} else {
-		facts, err = r.facts(ctx, args)
+		basis.facts, basis.warning, err = r.facts(ctx, args)
 	}
 	if err != nil {
-		return "", nil, nil, err
+		return "", planBasis{}, err
 	}
 	data, err := json.Marshal(struct {
 		Action string                     `json:"action"`
 		Argv   []string                   `json:"argv"`
 		Paths  map[string]string          `json:"paths"`
 		Facts  map[string]json.RawMessage `json:"facts"`
-	}{a.Name, argv, paths, facts})
+	}{a.Name, argv, paths, basis.facts})
 	if err != nil {
-		return "", nil, nil, fmt.Errorf("encode plan: %w", err)
+		return "", planBasis{}, fmt.Errorf("encode plan: %w", err)
 	}
 	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:16]), facts, dryRun, nil
+	return hex.EncodeToString(sum[:16]), basis, nil
 }
 
 // newReleaseFacts runs the dry run of a NewRelease action and returns its
@@ -401,19 +495,43 @@ func summary(apply string, facts map[string]json.RawMessage) string {
 }
 
 // facts returns the fields of the status output that identify the installed
-// release of the target that args select.
-func (r *Runner) facts(ctx context.Context, args Args) (map[string]json.RawMessage, error) {
+// release of the target that args select. A status fails on an installation
+// that is not healthy, which is when a repair needs a plan: its facts then
+// come with a warning that names the failed checks.
+func (r *Runner) facts(ctx context.Context, args Args) (map[string]json.RawMessage, string, error) {
 	status, _ := Lookup("status")
 	argv, err := status.argv(targetArgs(args))
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	_, e, err := r.run(ctx, status, argv, &capture{})
-	if err != nil {
-		return nil, err
+	_, e, runErr := r.run(ctx, status, argv, &capture{})
+	if runErr != nil && (ctx.Err() != nil || e.Schema != EnvelopeSchema) {
+		return nil, "", runErr
 	}
 
-	return factsOf(e.Data)
+	facts, err := factsOf(e.Data)
+	switch {
+	case runErr == nil:
+		return facts, "", err
+	case err != nil:
+		return nil, "", runErr
+	}
+	return facts, unhealthyText(e), nil
+}
+
+// unhealthyText names the failed checks of a status that failed.
+func unhealthyText(e envelope) string {
+	var failed []string
+	for _, c := range e.Checks {
+		if c.Status == checkFailed {
+			failed = append(failed, c.text(checkWidths[0]))
+		}
+	}
+	if len(failed) == 0 {
+		failed = []string{clean(firstNonEmpty(e.Error, "the status failed"))}
+	}
+	text, _ := cutTo("The installation is not healthy:\n"+strings.Join(failed, "\n"), progressBytes, false)
+	return text
 }
 
 // factsOf returns the facts of the data of an envelope. The data must give
@@ -445,13 +563,6 @@ func emptyJSON(v json.RawMessage) bool {
 	return false
 }
 
-// exec runs `nullify selfhosted <argv> --output json` in a new command tree
-// and returns its envelope, redacted and cut.
-func (r *Runner) exec(ctx context.Context, a Action, argv []string) (Output, error) {
-	out, _, err := r.run(ctx, a, argv, &capture{})
-	return out, err
-}
-
 // run runs `nullify selfhosted <argv> --output json` in a new command tree.
 // The command reads no input. It returns the output, redacted and cut, and
 // the envelope as the command printed it. The standard error of the
@@ -476,12 +587,17 @@ func (r *Runner) run(ctx context.Context, a Action, argv []string, stderr *captu
 	decodeErr := json.Unmarshal([]byte(raw), &e)
 	switch {
 	case runErr != nil || (decodeErr == nil && e.Schema == EnvelopeSchema && !e.OK):
-		detail := firstNonEmpty(e.Error, errorText(runErr))
+		reason := firstNonEmpty(e.Error, errorText(runErr))
+		detail := reason
 		if decodeErr == nil && e.Schema == EnvelopeSchema {
 			detail += "\n" + raw
 		}
-		detail = clean(strings.TrimSpace(detail + "\n" + stderr.String()))
-		text, _ := cut(detail, true)
+		text, long := cut(clean(strings.TrimSpace(detail+"\n"+stderr.String())), true)
+		if long && len(e.Checks) > 0 {
+			reason, _ = cutTo(clean(reason), progressBytes, false)
+			progress, _ := cutTo(clean(stderr.String()), progressBytes, true)
+			text = strings.TrimSpace(reason + "\n" + checksText(e.Checks, MaxOutputBytes-2*progressBytes-2) + "\n" + progress)
+		}
 		return out, e, fmt.Errorf("%w: %s", ErrCommandFailed, text)
 	case decodeErr != nil || e.Schema != EnvelopeSchema:
 		text, _ := cut(clean(raw), false)
@@ -497,7 +613,11 @@ func (r *Runner) run(ctx context.Context, a Action, argv []string, stderr *captu
 	if len(e.Data) > 0 && body == "" {
 		body = string(e.Data)
 	}
-	out.Text, out.Truncated = cut(clean(body), a.KeepTail)
+	body = clean(body)
+	if len(e.Checks) > 0 {
+		body = strings.TrimSpace(checksText(e.Checks, MaxOutputBytes) + "\n" + body)
+	}
+	out.Text, out.Truncated = cut(body, a.KeepTail)
 	out.Truncated = out.Truncated || len(text) > MaxOutputBytes || stdout.truncated
 	return out, e, nil
 }

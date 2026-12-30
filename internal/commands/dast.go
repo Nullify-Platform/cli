@@ -1162,7 +1162,7 @@ func RegisterDastCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "get-bughunt-scans-diff <scanId>",
 			Short: "Get BugHunt Scan Diff",
-			Args:  cobra.ExactArgs(1),
+			Args:  cobra.MatchAll(cobra.ExactArgs(1), requireQueryFlags("against")),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -1196,7 +1196,8 @@ func RegisterDastCommands(parent *cobra.Command, getClient ClientFactory) {
 		}
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /dast/bughunt/scans/{scanId}/diff")
-		cmd.Flags().String("against", "", "")
+		cmd.Flags().String("against", "", "(required)")
+		_ = cmd.MarkFlagRequired("against")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		serviceCmd.AddCommand(cmd)
 	}
@@ -1896,6 +1897,50 @@ func RegisterDastCommands(parent *cobra.Command, getClient ClientFactory) {
 
 	{
 		cmd := &cobra.Command{
+			Use:   "create-login-reset-by-id <credentialId>",
+			Short: "Reset Credential Login",
+			Long: "Request body (JSON) fields: expectedRevision (integer, required), reason (string, required).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.CreateDastCredentialsCredentialIdLoginResetInput{}
+				if err := readRequestBody(cmd, &in); err != nil {
+					return err
+				}
+				in.CredentialID = args[0]
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				out, err := client.CreateDastCredentialsCredentialIdLoginReset(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "POST /dast/credentials/{credentialId}/login-reset")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		cmd.Flags().String("data", "", "Request body as a raw JSON string")
+		cmd.Flags().String("data-file", "", "Read request body JSON from a file (- for stdin)")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
 			Use:   "get-credentials-login-runs <credentialId>",
 			Short: "Credential Login Runs",
 			Args:  cobra.ExactArgs(1),
@@ -2371,7 +2416,7 @@ func RegisterDastCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "get-exploit-validation-findings-evidence <findingId> <evidenceId>",
 			Short: "Get an Exploit Validation Evidence File",
-			Args:  cobra.ExactArgs(2),
+			Args:  cobra.MatchAll(cobra.ExactArgs(2), requireQueryFlags("finding-type")),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -2406,7 +2451,8 @@ func RegisterDastCommands(parent *cobra.Command, getClient ClientFactory) {
 		}
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /dast/exploit-validation/findings/{findingId}/evidence/{evidenceId}")
-		cmd.Flags().String("finding-type", "", "")
+		cmd.Flags().String("finding-type", "", "(required)")
+		_ = cmd.MarkFlagRequired("finding-type")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		serviceCmd.AddCommand(cmd)
 	}
@@ -3068,7 +3114,7 @@ func RegisterDastCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "delete-access-policy <applicationId>",
 			Short: "Create Interactor []",
-			Args:  cobra.ExactArgs(1),
+			Args:  cobra.MatchAll(cobra.ExactArgs(1), requireQueryFlags("revision")),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -3104,7 +3150,8 @@ func RegisterDastCommands(parent *cobra.Command, getClient ClientFactory) {
 		setRoute(cmd, "DELETE /dast/pentest/applications/{applicationId}/access-policy")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		cmd.Flags().String("reason", "", "Why the policy was cleared. Recorded in the audit log.")
-		cmd.Flags().String("revision", "", "The revision from the last read.")
+		cmd.Flags().String("revision", "", "The revision from the last read. (required)")
+		_ = cmd.MarkFlagRequired("revision")
 		serviceCmd.AddCommand(cmd)
 	}
 

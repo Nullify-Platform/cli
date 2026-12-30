@@ -3,6 +3,7 @@ package pkgpolicy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -227,6 +228,45 @@ func TestProbe(t *testing.T) {
 			err := NewChecker(Config{Explainer: explainerFor(fw)}).Probe(context.Background())
 
 			require.ErrorIs(t, err, tt.wantErr)
+		})
+	}
+}
+
+func TestPackagePolicyNotFoundResponses(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		body string
+		want error
+	}{
+		{name: "disabled workspace", body: `{"error":"package firewall is not enabled for this tenant","context":{"reason":"package_firewall_disabled"}}`, want: ErrNoPolicy},
+		{name: "missing gateway route", body: `{"message":"Not Found"}`, want: ErrNoFirewall},
+		{name: "missing service route", body: "404 page not found\n", want: ErrNoFirewall},
+		{name: "unrelated application error", body: `{"error":"package firewall is not enabled for this tenant","context":{"reason":"other"}}`, want: ErrFirewall},
+		{name: "unknown 404", body: "unrecognized response", want: ErrFirewall},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/pkgfirewall/policy", "/pkgfirewall/exception-requests/explain":
+				default:
+					t.Errorf("unexpected path %s", r.URL.Path)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			t.Cleanup(server.Close)
+			explainer := explainerFor(server)
+			c, err := explainer.Client(t.Context())
+			require.NoError(t, err)
+			_, settingsErr := FetchPolicySettings(t.Context(), c)
+			probeErr := NewChecker(Config{Explainer: explainer}).Probe(t.Context())
+
+			for _, got := range []error{settingsErr, probeErr} {
+				require.ErrorIs(t, got, tt.want)
+				require.Equal(t, errors.Is(tt.want, ErrNoPolicy), errors.Is(got, ErrNoPolicy))
+				require.Equal(t, errors.Is(tt.want, ErrNoFirewall), errors.Is(got, ErrNoFirewall))
+			}
 		})
 	}
 }

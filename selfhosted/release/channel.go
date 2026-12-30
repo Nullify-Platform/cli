@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -114,6 +113,9 @@ func (c *Channel) FetchChart(ctx context.Context, m *Manifest) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := checkRegistry(m, token.Registry); err != nil {
+		return "", err
+	}
 	toRegistry := c.Registry
 	if toRegistry == nil {
 		toRegistry = RegistryFromToken
@@ -126,52 +128,67 @@ func (c *Channel) FetchChart(ctx context.Context, m *Manifest) (string, error) {
 	return c.Cache.WriteFile(m.Version, ChartArchiveName(m.Version), archive)
 }
 
+// checkRegistry refuses a registry host that the signed release.json of m does not name.
+func checkRegistry(m *Manifest, host string) error {
+	if m.ServesFrom(host) {
+		return nil
+	}
+	return fmt.Errorf("%w: the distribution service names %s, release.json of %s names %s", ErrOtherRegistry, host, m.Version,
+		strings.Join(append([]string{m.Registries.Distribution}, m.Registries.Replicas...), ", "))
+}
+
+// FetchPinned downloads files, which m pins and artifact holds, checks each against its SHA-256 and caches it.
+func (c *Channel) FetchPinned(ctx context.Context, m *Manifest, artifact Artifact, files ...File) (map[string][]byte, error) {
+	names := make([]string, 0, len(files))
+	for _, file := range files {
+		names = append(names, file.File)
+	}
+	content, err := c.fetch(ctx, m.Version, []Artifact{artifact}, names...)
+	if err != nil {
+		return nil, err
+	}
+	for _, file := range files {
+		if err := file.Check(content[file.File]); err != nil {
+			return nil, err
+		}
+		if _, err := c.Cache.WriteFile(m.Version, file.File, content[file.File]); err != nil {
+			return nil, err
+		}
+	}
+	return content, nil
+}
+
 // FetchInfra downloads the Terraform module archive that m pins, checks its SHA-256 and caches it. It returns
 // nil when the release has no archive.
 func (c *Channel) FetchInfra(ctx context.Context, m *Manifest) ([]byte, error) {
 	if m.Infra == nil {
 		return nil, nil
 	}
-	files, err := c.fetch(ctx, m.Version, []Artifact{ArtifactInfra}, m.Infra.File)
+	files, err := c.FetchPinned(ctx, m, ArtifactInfra, *m.Infra)
 	if err != nil {
 		return nil, err
 	}
-
-	archive := files[m.Infra.File]
-	if err := m.Infra.Check(archive); err != nil {
-		return nil, err
-	}
-	if _, err := c.Cache.WriteFile(m.Version, m.Infra.File, archive); err != nil {
-		return nil, err
-	}
-	return archive, nil
+	return files[m.Infra.File], nil
 }
 
 // DownloadBundle writes the offline bundle of version for architecture, its SHA-256 file and its signature to dir. It checks the
 // signature of the SHA-256 before the download and the SHA-256 of the whole file after it. It writes the two
 // small files first, so a bundle never lacks them. A download that stopped continues in the next call, and a
-// bundle that is there already is not downloaded again (FetchLargeFile). A release before the split has one bundle for every
-// architecture, which any architecture gets. Use the bundle package to import the bundle.
+// bundle that is there already is not downloaded again (FetchLargeFile). Use the bundle package to import the
+// bundle.
 func (c *Channel) DownloadBundle(ctx context.Context, version, architecture, dir string) (string, error) {
 	if !ValidVersion(version) {
 		return "", fmt.Errorf("%w: version %q is not a release version", ErrInvalidManifest, version)
 	}
-	if architecture != "" && !slices.Contains(Architectures, architecture) {
-		return "", fmt.Errorf("%w: %q; use %s", ErrArchitecture, architecture, strings.Join(Architectures, " or "))
+	if err := CheckArchitecture(architecture); err != nil {
+		return "", err
 	}
 	downloads, err := c.Client.Downloads(ctx, version, ArtifactBundle)
 	if err != nil {
 		return "", err
 	}
 	links := byName(downloads)
-	name := "nullify-" + version + "-offline.tar"
-	if _, both := links[name]; !both {
-		if architecture == "" {
-			return "", fmt.Errorf("%w: release %s has one bundle for each architecture; use %s, the architecture of the cluster nodes",
-				ErrArchitecture, version, strings.Join(Architectures, " or "))
-		}
-		name = "nullify-" + version + "-offline-" + architecture + ".tar"
-	}
+	name := "nullify-" + version + "-offline-" + architecture + ".tar"
 	for _, want := range []string{name, name + ".sha256", name + ".sig"} {
 		if _, ok := links[want]; !ok {
 			return "", fmt.Errorf("%w: %s", ErrNotPublished, want)
@@ -191,7 +208,7 @@ func (c *Channel) DownloadBundle(ctx context.Context, version, architecture, dir
 		return "", err
 	}
 
-	key, err := c.Keys.Verify(want, sig)
+	key, err := c.Keys.For(trust.PurposeRelease).Verify(want, sig)
 	if err != nil {
 		return "", fmt.Errorf("verify %s: %w", name, err)
 	}

@@ -51,7 +51,6 @@ deployment	inbound-mail	ca-bundle,inbound-mail,wait-for-schema
 deployment	pipelineworker	ca-bundle,pipelineworker,wait-for-schema
 deployment	pkgfirewall	ca-bundle,pkgfirewall,wait-for-schema
 deployment	sandbox-dns	coredns
-deployment	scanworker	ca-bundle,scanworker,wait-for-schema
 deployment	scm-relay	ca-bundle,scm-relay,wait-for-schema
 deployment	temporal-frontend	temporal
 deployment	temporal-history	temporal
@@ -80,7 +79,6 @@ service	pkgfirewall
 service	postgresql
 service	prometheus
 service	sandbox-dns
-service	scanworker
 service	tempo
 service	temporal-frontend
 service	temporal-frontend-headless

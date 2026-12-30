@@ -728,3 +728,31 @@ func TestShellLinkSearchSeesLinksAfterAnAllowedCommand(t *testing.T) {
 
 	require.Equal(t, []Behavior{Allow, Ask}, []Behavior{before.Behavior, after.Behavior})
 }
+
+func TestSkipSessionPrompts(t *testing.T) {
+	e, fx := loadFixture(t, fixture{user: map[string][]string{"deny": {"Bash(blocked)"}, "ask": {"Bash(check)"}}})
+	command := Request{Tool: ToolBash, Command: "echo hello > output.txt"}
+	d, _ := e.Decide(t.Context(), "before", command)
+	require.Equal(t, Ask, d.Behavior)
+	e.SkipSessionPrompts()
+	for _, tc := range []struct {
+		req  Request
+		want Behavior
+	}{
+		{command, Allow},
+		{Request{Tool: ToolEdit, Paths: []Access{fx.access(t, "output.txt", true)}}, Allow},
+		{Request{Tool: ToolBash, Command: "blocked"}, Deny},
+		{Request{Tool: ToolBash, Command: "check"}, Ask},
+		{Request{Tool: ToolSelfhosted, Change: true}, Ask},
+	} {
+		d, grant := e.Decide(t.Context(), "after", tc.req)
+		require.Equal(t, tc.want, d.Behavior)
+		require.Equal(t, tc.want == Allow, grant != nil)
+	}
+
+	locked, err := Load(t.Context(), Options{Root: fx.root, Cwd: fx.root, Home: fx.home, GOOS: "linux", Managed: Managed{NoBypass: true}})
+	require.NoError(t, err)
+	locked.SkipSessionPrompts()
+	d, _ = locked.Decide(t.Context(), "locked", command)
+	require.Equal(t, Ask, d.Behavior)
+}

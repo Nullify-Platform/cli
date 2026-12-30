@@ -71,9 +71,11 @@ func configInitCommand(s *settings) *cobra.Command {
 					return err
 				}
 				claims = &lic.claims
-				a.licensePentests = slices.Contains(claims.Products, productPentest)
 			}
 			a.applyInstallProfile(s.installProfileWith(claims))
+			if err := a.readCatalog(cmd.Context(), s, cmd.ErrOrStderr()); err != nil {
+				return err
+			}
 			var cluster *kube
 			if settingFromEnv(s.kubeContext, "K8S_CONTEXT", "") != "" {
 				if k, err := s.kube(cmd); err == nil {
@@ -102,14 +104,20 @@ func configInitCommand(s *settings) *cobra.Command {
 
 func configValidateCommand(s *settings) *cobra.Command {
 	var set []string
+	var gitops bool
 	cmd := &cobra.Command{
 		Use:   "validate",
 		Short: "Render the chart with the values to check them against its schema, and against the licence",
 		Long: "validate renders the chart (--chart, else the newest cached release) with the -f files and --set values, which\n" +
 			"checks them against the values schema of the chart, and with --license checks that no value conflicts with the\n" +
-			"licence. It needs no cluster. It prints one check row each and exits 1 on a failure.",
+			"licence. It needs no cluster. --gitops checks the files of a release that Argo CD or Flux syncs: they must hold\n" +
+			"each setting that the licence decides, because no command of the CLI adds it (nullify selfhosted license values\n" +
+			"prints them). It prints one check row each and exits 1 on a failure.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if gitops && (s.g.license == "" || len(s.values) == 0) {
+				return fmt.Errorf("%w: --gitops compares the values files with the licence: give -f and --license", ErrInvalidOption)
+			}
 			r := &report{out: cmd.OutOrStdout(), table: true}
 			defer r.flush()
 
@@ -137,6 +145,18 @@ func configValidateCommand(s *settings) *cobra.Command {
 				}
 			}
 
+			if gitops {
+				given, err := readValuesFiles(s.values)
+				if err != nil {
+					return err
+				}
+				for _, setting := range missingSettings(settings, given) {
+					r.add(checkResult{check: "licence setting " + setting.option(), status: statusFail, detail: fmt.Sprintf("the values files do not set %s to %q, which the licence decides", setting.option(), setting.value),
+						fix: "commit the output of nullify selfhosted license values"})
+				}
+				settings = nil
+			}
+
 			if _, err := s.renderChart(cmd, set, settings); err != nil {
 				r.add(checkResult{check: "chart render", status: statusFail, detail: err.Error(), fix: "fix the values that the chart refuses"})
 			} else {
@@ -146,6 +166,7 @@ func configValidateCommand(s *settings) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringArrayVar(&set, "set", nil, "value override key=value, repeatable")
+	cmd.Flags().BoolVar(&gitops, "gitops", false, "check that the values files hold every setting that the licence decides, for a release that Argo CD or Flux syncs")
 	return cmd
 }
 
@@ -227,9 +248,9 @@ func configDiffCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			installed, err := k.helm(cmd.Context(), "get", "manifest", k.release)
+			installed, err := helmManifest(cmd.Context(), k)
 			if err != nil {
-				return fmt.Errorf("read the manifest of release %s: %w", k.release, unreachable(err))
+				return err
 			}
 			installedValues, err := k.helm(cmd.Context(), "get", "values", k.release, "--output", "json")
 			if err != nil {
@@ -283,7 +304,7 @@ func (s *settings) renderChart(cmd *cobra.Command, set []string, licence []licen
 		defer cleanup()
 		o.licenseValues = file
 	}
-	args := append([]string{"template", releaseName, chart.ref,
+	args := append([]string{"template", releaseName, chart.ref, "--skip-tests",
 		"--namespace", settingFromEnv(s.namespace, "K8S_NAMESPACE", "nullify")}, chart.versionArgs()...)
 	return capture(cmd.Context(), nil, "helm template", "helm", append(args, o.helmValues()...)...)
 }

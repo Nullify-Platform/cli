@@ -43,7 +43,7 @@ func registerOrgContextTools(s *server.MCPServer, c *api.Client, d Defaults) {
 			if teamID == "" {
 				return toolError(errors.New("team_id is required")), nil
 			}
-			return redactToolResult(wrapTyped(c.GetAdminTeamTeamID(ctx, api.GetAdminTeamTeamIDInput{TeamID: teamID})))
+			return wrapTyped(c.GetAdminTeamTeamID(ctx, api.GetAdminTeamTeamIDInput{TeamID: teamID}))
 		},
 	)
 

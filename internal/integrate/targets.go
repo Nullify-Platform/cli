@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nullify-platform/cli/internal/agenthook"
 )
 
 // Guidance tells a coding agent how to use Nullify. AGENTS.md and the Cursor rule hold it.
@@ -39,7 +41,7 @@ func (p *planner) typedServer() any {
 	if p.env.MCPURL != "" {
 		return remoteServer{Type: "http", URL: p.env.MCPURL}
 	}
-	return p.stdioServer()
+	return stdioServer()
 }
 
 // signInNote tells the user how the client signs in to the hosted MCP server.
@@ -53,7 +55,6 @@ func (p *planner) claudeCode() error {
 	p.signInNote("Claude Code opens the browser for you to sign in to Nullify the first time it connects; run /mcp to sign in again.")
 	switch p.plan.Scope {
 	case ScopeProject:
-		p.sharedCABundleNote()
 		if err := p.jsonServer(filepath.Join(p.project, ".mcp.json"), "mcpServers", p.typedServer()); err != nil {
 			return err
 		}
@@ -106,7 +107,7 @@ func (p *planner) claudeUserServer() error {
 				Args    []string `json:"args"`
 			}
 			err := json.Unmarshal(have, &server)
-			local := p.env.MCPURL == "" && server.URL == "" && server.Command == mcpCommand[0] && slices.Equal(server.Args, p.userCommand()[1:])
+			local := p.env.MCPURL == "" && server.URL == "" && server.Command == mcpCommand[0] && slices.Equal(server.Args, mcpCommand[1:])
 			hosted := p.env.MCPURL != "" && server.Command == "" && server.URL == p.env.MCPURL
 			if err == nil && (local || hosted) {
 				p.plan.Unchanged = append(p.plan.Unchanged, "the nullify MCP server in "+config)
@@ -120,7 +121,7 @@ func (p *planner) claudeUserServer() error {
 		p.plan.Commands = append(p.plan.Commands, []string{"claude", "mcp", "add", "--transport", "http", "--scope", "user", "nullify", p.env.MCPURL})
 		return nil
 	}
-	p.plan.Commands = append(p.plan.Commands, append([]string{"claude", "mcp", "add", "--scope", "user", "nullify", "--"}, p.userCommand()...))
+	p.plan.Commands = append(p.plan.Commands, append([]string{"claude", "mcp", "add", "--scope", "user", "nullify", "--"}, mcpCommand...))
 	return nil
 }
 
@@ -136,7 +137,7 @@ func (p *planner) codex() error {
 		return err
 	}
 	p.signInNote("Run 'codex mcp login nullify' once to sign in to Nullify.")
-	after, err := setCodexServer(string(before), codexServerFor(p.env.MCPURL, p.userCommand()))
+	after, err := setCodexServer(string(before), codexServerFor(p.env.MCPURL, mcpCommand))
 	if err != nil {
 		return fmt.Errorf("%s: %w", config, err)
 	}
@@ -149,6 +150,9 @@ func (p *planner) codex() error {
 	if err := p.markedBlock(agents); err != nil {
 		return err
 	}
+	p.plan.Notes = append(p.plan.Notes, "Optional: the Nullify plugin for Codex adds the review skill and the hooks that check packages, pushes and changed files (Codex 0.175.0 or later). To install it, run:\n"+
+		"    codex plugin marketplace add "+PluginMarketplaceRepo+"\n"+
+		"    codex plugin add "+PluginName+"@"+PluginMarketplace)
 
 	if p.plan.Scope == ScopeProject {
 		p.plan.Notes = append(p.plan.Notes, "Codex reads MCP servers from "+config+", so the server is set for every project. The guidance goes to this project's AGENTS.md.")
@@ -173,7 +177,7 @@ func (p *planner) cursorServer() any {
 	if p.env.MCPURL != "" {
 		return remoteServer{URL: p.env.MCPURL}
 	}
-	return p.stdioServer()
+	return stdioServer()
 }
 
 func (p *planner) cursor() error {
@@ -182,21 +186,18 @@ func (p *planner) cursor() error {
 		if err := p.jsonServer(filepath.Join(p.env.Home, ".cursor", "mcp.json"), "mcpServers", p.cursorServer()); err != nil {
 			return err
 		}
+		if err := p.jsonHooks(filepath.Join(p.env.Home, ".cursor", "hooks.json"), agenthook.Cursor, map[string]any{"version": 1}); err != nil {
+			return err
+		}
 		p.plan.Notes = append(p.plan.Notes, "Cursor rules belong to a project. Run 'nullify integrate cursor' in a project to add .cursor/rules/nullify.mdc.")
 		return nil
 	}
 
-	p.sharedCABundleNote()
 	if err := p.jsonServer(filepath.Join(p.project, ".cursor", "mcp.json"), "mcpServers", p.cursorServer()); err != nil {
 		return err
 	}
-	rule := filepath.Join(p.project, ".cursor", "rules", "nullify.mdc")
-	before, err := read(rule)
-	if err != nil {
-		return err
-	}
-	p.file(rule, before, []byte(cursorRule))
-	return nil
+	p.hookNote()
+	return p.ownFile(filepath.Join(p.project, ".cursor", "rules", "nullify.mdc"), cursorRule)
 }
 
 // vscodeExtensionNote tells a person how to install the Nullify VS Code extension.
@@ -208,7 +209,6 @@ func (p *planner) vscode() error {
 			ErrScopeNotSupported, snippet(map[string]any{"nullify": p.typedServer()}))
 	}
 	p.signInNote("VS Code asks you to sign in to Nullify when it first starts the server.")
-	p.sharedCABundleNote()
 	if err := p.jsonServer(filepath.Join(p.project, ".vscode", "mcp.json"), "servers", p.typedServer()); err != nil {
 		return err
 	}
@@ -217,25 +217,16 @@ func (p *planner) vscode() error {
 }
 
 // pasteServer is the MCP server entry for an editor that a person configures by hand.
-func (p *planner) pasteServer() map[string]any {
-	command := p.userCommand()
-	return map[string]any{"mcpServers": map[string]any{"nullify": serverEntry{Command: command[0], Args: command[1:]}}}
-}
-
-func (p *planner) windsurf() {
-	if p.env.MCPURL != "" {
-		p.plan.Notes = append(p.plan.Notes, "This entry is the local server: nullify could not check the Windsurf form for a remote server against the Windsurf documentation.")
-	}
-	p.plan.Notes = append(p.plan.Notes, "Windsurf has no project MCP file that nullify can change safely, so nullify writes nothing. "+
-		"Open Windsurf Settings > Cascade > MCP servers, select View raw config (mcp_config.json), and add this entry to \"mcpServers\":\n"+indent(snippet(p.pasteServer())))
+func pasteServer() map[string]any {
+	return map[string]any{"mcpServers": map[string]any{"nullify": serverEntry{Command: mcpCommand[0], Args: mcpCommand[1:]}}}
 }
 
 func (p *planner) jetbrains() {
-	entry := any(p.pasteServer())
+	entry := any(pasteServer())
 	if p.env.MCPURL != "" {
 		entry = map[string]any{"mcpServers": map[string]any{"nullify": remoteServer{URL: p.env.MCPURL}}}
 	}
-	p.plan.Notes = append(p.plan.Notes, "JetBrains IDEs keep MCP servers in the IDE settings, so nullify writes nothing. "+
+	p.plan.Notes = append(p.plan.Notes, "For Junie, run 'nullify integrate junie'. JetBrains AI Assistant keeps MCP servers in the IDE settings, so nullify writes nothing. "+
 		"Open Settings | Tools | AI Assistant | Model Context Protocol (MCP), add a server, select the JSON form, and paste:\n"+indent(snippet(entry)))
 }
 

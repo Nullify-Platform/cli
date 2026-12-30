@@ -14,17 +14,21 @@ import (
 
 	"github.com/nullify-platform/cli/internal/agentbackend/streamparse"
 	"github.com/nullify-platform/cli/internal/agentwire"
+	"github.com/nullify-platform/cli/internal/providerhome"
 )
 
 const printMaxOutput = 16 << 20
 
-// printDriver runs Cursor or Antigravity one print-mode turn per message and
-// resumes the provider session on later turns. These CLIs ask no approvals in
-// print mode, so the driver raises no requests.
+// printDriver runs Cursor, Antigravity, or Devin one print-mode turn per
+// message and resumes the provider session on later turns. These CLIs ask no
+// approvals in print mode, so the driver raises no requests.
 type printDriver struct {
-	agent   string
-	workDir string
-	env     []string
+	agent      string
+	workDir    string
+	model      string
+	viaGateway bool
+	nullifyBin string
+	env        []string
 
 	r       Report
 	prompts chan string
@@ -35,11 +39,33 @@ type printDriver struct {
 	mu        sync.Mutex
 	sessionID string
 	pid       int
+	stopped   bool
+	stopForce bool
 	err       error
 }
 
 func (s *Server) newPrintDriver(req CreateSessionRequest, _ string) (Driver, error) {
-	return newPrintTurns(req.Agent, req.WorkDir, buildSessionEnv(os.Environ(), req.Env)), nil
+	baseEnv := os.Environ()
+	extra := map[string]string{}
+	if !req.ViaGateway {
+		home, err := providerhome.Resolve(req.Agent)
+		if err != nil {
+			return nil, err
+		}
+		if home.Dir != "" {
+			extra[home.Key] = home.Dir
+			if home.Named {
+				baseEnv = stripProviderKeys(baseEnv, req.Agent, false)
+			}
+		}
+	}
+	d := newPrintTurns(req.Agent, req.WorkDir, buildSessionEnv(baseEnv, mergeEnv(req.Env, extra)))
+	d.model = strings.TrimSpace(req.Model)
+	d.viaGateway = req.ViaGateway
+	if req.ViaGateway {
+		d.nullifyBin = s.resolveNullifyBin()
+	}
+	return d, nil
 }
 
 func newPrintTurns(agent, workDir string, env []string) *printDriver {
@@ -79,10 +105,16 @@ func (d *printDriver) Wait() error {
 }
 
 func (d *printDriver) Stop(force bool) error {
-	d.cancel()
 	d.mu.Lock()
+	d.stopped = true
+	if force {
+		d.stopForce = true
+	}
 	pid := d.pid
 	d.mu.Unlock()
+	if d.cancel != nil {
+		d.cancel()
+	}
 	if pid == 0 {
 		return nil
 	}
@@ -109,27 +141,43 @@ func (d *printDriver) loop() {
 	}
 }
 
-// printArgs returns the print-mode command line of one turn.
-func printArgs(agent, workDir, resume, prompt string) ([]string, error) {
+// printArgs returns the print-mode command line of one turn and whether the
+// prompt should also be sent on stdin.
+func printArgs(agent, workDir, model, resume, prompt string) (argv []string, useStdin bool, err error) {
 	switch agent {
 	case "cursor-agent":
 		args := []string{"cursor-agent", "--print", "--output-format", "stream-json", "--workspace", workDir}
+		if model != "" {
+			args = append(args, "--model", model)
+		}
 		if resume != "" {
 			args = append(args, "--resume", resume)
 		}
-		return args, nil
+		return args, true, nil
 	case "antigravity":
 		bin := "antigravity"
 		if _, err := exec.LookPath(bin); err != nil {
 			bin = "agy"
 		}
 		args := []string{bin, "--output-format", "stream-json"}
+		if model != "" {
+			args = append(args, "--model", model)
+		}
 		if resume != "" {
 			args = append(args, "--conversation", resume)
 		}
-		return append(args, "--print="+prompt), nil
+		return append(args, "--print="+prompt), false, nil
+	case "devin":
+		args := []string{"devin", "--print", "--output-format", "stream-json"}
+		if model != "" {
+			args = append(args, "--model", model)
+		}
+		if resume != "" {
+			args = append(args, "--resume", resume)
+		}
+		return args, true, nil
 	}
-	return nil, fmt.Errorf("%w: %s has no print mode", ErrInvalidAction, agent)
+	return nil, false, fmt.Errorf("%w: %s has no print mode", ErrInvalidAction, agent)
 }
 
 func (d *printDriver) turn(prompt string) error {
@@ -139,14 +187,28 @@ func (d *printDriver) turn(prompt string) error {
 	d.mu.Lock()
 	resume := d.sessionID
 	d.mu.Unlock()
-	argv, err := printArgs(d.agent, d.workDir, resume, prompt)
+	argv, useStdin, err := printArgs(d.agent, d.workDir, d.model, resume, prompt)
 	if err != nil {
 		return err
+	}
+	if d.viaGateway {
+		bin := d.nullifyBin
+		if bin == "" {
+			bin = "nullify"
+		}
+		wrapped := make([]string, 0, 6+len(argv))
+		wrapped = append(wrapped, bin, "gateway", "exec", "--provider", gatewayProviderForAgent(d.agent), "--")
+		wrapped = append(wrapped, argv...)
+		argv = wrapped
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = d.workDir
 	cmd.Env = d.env
-	cmd.Stdin = strings.NewReader(prompt)
+	if useStdin {
+		cmd.Stdin = strings.NewReader(prompt)
+	} else {
+		cmd.Stdin = strings.NewReader("")
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &capped{buf: &stderr, max: codexMaxOutput}
 	configureProcessGroup(cmd)
@@ -154,10 +216,23 @@ func (d *printDriver) turn(prompt string) error {
 	if err != nil {
 		return fmt.Errorf("%s stdout: %w", d.agent, err)
 	}
+	d.mu.Lock()
+	if d.stopped {
+		d.mu.Unlock()
+		return context.Canceled
+	}
+	d.mu.Unlock()
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start %s: %w; check its installation and login", d.agent, err)
 	}
 	d.mu.Lock()
+	if d.stopped {
+		force := d.stopForce
+		d.mu.Unlock()
+		_ = terminateProcessGroup(cmd.Process.Pid, force, defaultStopGrace)
+		_ = cmd.Wait()
+		return context.Canceled
+	}
 	d.pid = cmd.Process.Pid
 	d.mu.Unlock()
 

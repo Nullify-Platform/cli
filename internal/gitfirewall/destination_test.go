@@ -35,6 +35,9 @@ func TestGitDestinationPreflight(t *testing.T) {
 	check("origin", false)
 	check(safe, false)
 	check(other, true)
+	unread := p.CheckDestinations(t.Context(), dir, "https://jane:secret@github.com/acme/project.git", false)
+	require.True(t, unread.Blocked)
+	require.Equal(t, []Finding{{"destination", "The push address has a form that Nullify does not read: github.com"}}, unread.Findings)
 	git("remote", "add", "external", other)
 	git("config", "branch."+head+".remote", "external")
 	check("", true)
@@ -69,4 +72,44 @@ func TestGitDestinationPreflight(t *testing.T) {
 	overridable := p.CheckDestinations(t.Context(), dir, "origin", false)
 	require.True(t, overridable.Blocked)
 	require.True(t, overridable.OverridableOnly)
+}
+
+func TestLocalDestination(t *testing.T) {
+	dir := t.TempDir()
+	run := func(args ...string) {
+		out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		require.NoError(t, err, string(out))
+	}
+	run("init", "-q")
+	run("remote", "add", "disk", "/srv/app.git")
+	run("remote", "add", "host", "https://git.example.com/acme/app.git")
+	run("remote", "add", "both", "/srv/app.git")
+	run("remote", "set-url", "--add", "--push", "both", "/srv/app.git")
+	run("remote", "set-url", "--add", "--push", "both", "https://git.example.com/acme/app.git")
+	run("config", "url.https://git.example.com/.pushInsteadOf", "/mirror/")
+	run("config", "remote.../scripted.git.receivepack", "/tmp/script")
+	run("config", "remote.../named.git.url", "https://git.example.com/acme/app.git")
+	tests := []struct {
+		target string
+		want   bool
+	}{
+		{target: "../scripted.git"},
+		{target: "../named.git"},
+		{target: "disk", want: true},
+		{target: "/srv/app.git", want: true},
+		{target: "../app.git", want: true},
+		{target: "file:///srv/app.git", want: true},
+		{target: "host"},
+		{target: "both"},
+		{target: "/mirror/app.git"},
+		{target: "//server/share/app.git"},
+		{target: "file://server/share/app.git"},
+		{target: "git@git.example.com:acme/app.git"},
+		{target: "missing"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.target, func(t *testing.T) {
+			require.Equal(t, tt.want, LocalDestination(t.Context(), dir, tt.target))
+		})
+	}
 }

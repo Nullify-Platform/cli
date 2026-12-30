@@ -34,3 +34,11 @@ matcher = "^apply_patch$"
 type = "command"
 command = '"C:\Program Files\Nullify\bin\nullify.exe" secrets scan-file --hook codex'
 timeout = 30
+
+# Check the changes for secrets and packages when the agent finishes.
+[[hooks.Stop]]
+
+[[hooks.Stop.hooks]]
+type = "command"
+command = '"C:\Program Files\Nullify\bin\nullify.exe" hooks stop --hook codex'
+timeout = 30

@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/nullify-platform/cli/internal/chat"
+	"github.com/nullify-platform/cli/internal/output"
 	"github.com/nullify-platform/cli/internal/termsafe"
 	"github.com/nullify-platform/cli/internal/tui/transcript"
 )
@@ -74,22 +75,22 @@ type FleetApproval struct {
 
 // FleetAgent is the unified representation of local, remote daemon, cloud sandbox, and workflow agents.
 type FleetAgent struct {
-	ID              string
-	Name            string
-	Target          FleetTarget
-	Host            string
-	Backend         string
-	Model           string
-	Status          FleetStatus
-	StartedAt       time.Time
-	UpdatedAt       time.Time
-	LiveLine        string
-	ProgressPct     int
-	SpentCents      int64
-	PendingApproval *FleetApproval
-	DiffSummary     string
-	PRURL           string
-	Output          string
+	ID                string
+	Name              string
+	Target            FleetTarget
+	Host              string
+	Backend           string
+	Model             string
+	Status            FleetStatus
+	StartedAt         time.Time
+	UpdatedAt         time.Time
+	LiveLine          string
+	ProgressPct       int
+	SpentMicrocredits int64
+	PendingApproval   *FleetApproval
+	DiffSummary       string
+	PRURL             string
+	Output            string
 }
 
 // FleetProvider supplies remote daemon and cloud sandbox agents merged with local TUI agent jobs.
@@ -616,11 +617,11 @@ func (m model) fleetCounts() (needsApproval, running, total int) {
 	return needsApproval, running, total
 }
 
-func (m model) fleetTotalSpendCents() int64 {
+func (m model) fleetTotalSpend() int64 {
 	var total int64
 	for _, a := range m.fleet.remote {
-		if a.SpentCents > 0 {
-			total += a.SpentCents
+		if a.SpentMicrocredits > 0 {
+			total += a.SpentMicrocredits
 		}
 	}
 	return total
@@ -683,7 +684,7 @@ func (m model) fleetRailLines(width, height int) []string {
 	rows := make([]string, 0, height)
 	agents := m.allFleetAgents()
 	approvals, running, total := m.fleetCounts()
-	spend := m.fleetTotalSpendCents()
+	spend := m.fleetTotalSpend()
 
 	header := m.theme.Bold.Render(fmt.Sprintf("Fleet (%d)", total))
 	var badges []string
@@ -694,7 +695,7 @@ func (m model) fleetRailLines(width, height int) []string {
 		badges = append(badges, m.theme.Accent.Render(fmt.Sprintf("●%d", running)))
 	}
 	if spend > 0 {
-		badges = append(badges, m.theme.Muted.Render("$"+formatCents(spend)))
+		badges = append(badges, m.theme.Muted.Render(output.Credits(spend)))
 	}
 	if len(badges) > 0 {
 		header += " " + strings.Join(badges, " ")
@@ -732,8 +733,8 @@ func (m model) fleetRailLines(width, height int) []string {
 			if a.ProgressPct > 0 && a.Status == FleetStatusRunning {
 				meta = fmt.Sprintf(" %d%%", a.ProgressPct)
 			}
-			if a.SpentCents > 0 {
-				meta += " $" + formatCents(a.SpentCents)
+			if a.SpentMicrocredits > 0 {
+				meta += " " + output.Credits(a.SpentMicrocredits)
 			}
 			line := fmt.Sprintf(" %s %s%s %s%s", icon, tag, host, chat.SafeLine(a.Name), m.theme.Muted.Render(meta))
 			rows = append(rows, ansi.Truncate(line, width, "…"))
@@ -832,7 +833,7 @@ func (m model) fleetOverlayView() string {
 	inner := width - 4
 	agents := m.filteredFleetAgents()
 	approvals, running, total := m.fleetCounts()
-	spend := m.fleetTotalSpendCents()
+	spend := m.fleetTotalSpend()
 
 	title := fmt.Sprintf("Agent Fleet · %d total", total)
 	if approvals > 0 {
@@ -842,7 +843,7 @@ func (m model) fleetOverlayView() string {
 		title += fmt.Sprintf(" · %d running", running)
 	}
 	if spend > 0 {
-		title += " · $" + formatCents(spend)
+		title += " · " + output.Credits(spend)
 	}
 	body := []string{m.theme.Bold.Render(ansi.Truncate(title, inner, "…"))}
 
@@ -1074,8 +1075,8 @@ func (m model) formatFleetRow(a FleetAgent, width int) string {
 		detail = chat.SafeLine(a.DiffSummary)
 	}
 	cost := ""
-	if a.SpentCents > 0 {
-		cost = " $" + formatCents(a.SpentCents)
+	if a.SpentMicrocredits > 0 {
+		cost = " " + output.Credits(a.SpentMicrocredits)
 	}
 	prog := ""
 	if a.ProgressPct > 0 && a.Status == FleetStatusRunning {
@@ -1657,8 +1658,8 @@ func (m model) showRemoteAgentPager(a FleetAgent, returnToFleet bool) model {
 	inner := m.infoWidth() - 4
 	meta := joinNonEmpty(" · ", string(a.Target), chat.SafeLine(a.Host), chat.SafeLine(a.Backend), chat.SafeLine(a.Model))
 	lines := wrapText(meta, inner)
-	if a.SpentCents > 0 {
-		lines = append(lines, m.theme.Muted.Render("Spend: $"+formatCents(a.SpentCents)))
+	if a.SpentMicrocredits > 0 {
+		lines = append(lines, m.theme.Muted.Render("Used: "+output.Credits(a.SpentMicrocredits)))
 	}
 	if a.PRURL != "" {
 		lines = append(lines, "PR: "+chat.SafeLine(a.PRURL))

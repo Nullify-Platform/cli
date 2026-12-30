@@ -34,9 +34,10 @@ func TestCapabilities(t *testing.T) {
 	}{
 		{name: "this build", build: func() *cobra.Command { return rootCmd }, want: []string{
 			"chat.ide.v1", "doctor.managed", "doctor.managed.report",
-			"packages.check.hook.claude-code", "packages.check.hook.codex", "packages.check.hook.cursor",
+			"hooks.stop.hook.antigravity", "hooks.stop.hook.claude-code", "hooks.stop.hook.codex", "hooks.stop.hook.copilot", "hooks.stop.hook.cursor", "hooks.stop.hook.devin", "hooks.stop.hook.gemini", "hooks.stop.hook.junie", "hooks.stop.hook.kiro", "hooks.stop.hook.opencode",
+			"packages.check.hook.antigravity", "packages.check.hook.claude-code", "packages.check.hook.codex", "packages.check.hook.copilot", "packages.check.hook.cursor", "packages.check.hook.devin", "packages.check.hook.gemini", "packages.check.hook.junie", "packages.check.hook.kiro", "packages.check.hook.opencode",
 			"packages.check.json.v1",
-			"secrets.scan-file.hook.claude-code", "secrets.scan-file.hook.codex", "secrets.scan-file.hook.cursor",
+			"secrets.scan-file.hook.antigravity", "secrets.scan-file.hook.claude-code", "secrets.scan-file.hook.codex", "secrets.scan-file.hook.copilot", "secrets.scan-file.hook.cursor", "secrets.scan-file.hook.devin", "secrets.scan-file.hook.gemini", "secrets.scan-file.hook.junie", "secrets.scan-file.hook.kiro", "secrets.scan-file.hook.opencode",
 		}},
 		{name: "a build without the features", build: func() *cobra.Command {
 			root := &cobra.Command{Use: "nullify"}
@@ -60,9 +61,9 @@ func TestCapabilities(t *testing.T) {
 			return root
 		}, want: []string{
 			"chat.ide.v1", "doctor.managed", "doctor.managed.report",
-			"packages.check.hook.claude-code", "packages.check.hook.codex", "packages.check.hook.cursor",
+			"packages.check.hook.antigravity", "packages.check.hook.claude-code", "packages.check.hook.codex", "packages.check.hook.copilot", "packages.check.hook.cursor", "packages.check.hook.devin", "packages.check.hook.gemini", "packages.check.hook.junie", "packages.check.hook.kiro", "packages.check.hook.opencode",
 			"packages.check.json.v1",
-			"secrets.scan-file.hook.claude-code", "secrets.scan-file.hook.codex", "secrets.scan-file.hook.cursor",
+			"secrets.scan-file.hook.antigravity", "secrets.scan-file.hook.claude-code", "secrets.scan-file.hook.codex", "secrets.scan-file.hook.copilot", "secrets.scan-file.hook.cursor", "secrets.scan-file.hook.devin", "secrets.scan-file.hook.gemini", "secrets.scan-file.hook.junie", "secrets.scan-file.hook.kiro", "secrets.scan-file.hook.opencode",
 		}},
 	}
 	for _, tt := range tests {

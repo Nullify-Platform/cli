@@ -154,6 +154,11 @@ func probeSandboxIsolation(ctx context.Context, k *kube, values *chartValues, r 
 	notChecked := func(err error) {
 		sandboxesNotChecked(r, err.Error(), "correct the cause and run nullify selfhosted doctor again")
 	}
+	if !values.runsSandboxes() {
+		r.skip(sandboxIsolationCheck, noSandboxes)
+		r.skip(sandboxPortCheck, noSandboxes)
+		return
+	}
 	if !values.Advanced.NetworkPolicy.Enabled {
 		sandboxesNotChecked(r, "advanced.networkPolicy.enabled is false, so the release has no rules for the sandboxes", "set advanced.networkPolicy.enabled to true")
 		return

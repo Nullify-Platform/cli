@@ -2,6 +2,7 @@
   "host": "acme.nullify.ai",
   "org": "acme",
   "minimumVersion": "0.34.0",
+  "caBundle": "/etc/ssl/corp-ca.pem",
   "permissions": {
     "allow": ["Bash(npm test)"],
     "deny": ["Read(./.env)"],

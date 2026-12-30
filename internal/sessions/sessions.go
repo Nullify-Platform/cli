@@ -600,6 +600,8 @@ func (c Client) remote(ctx context.Context, r Request) error {
 		line = append(line, r.Name)
 	}
 	switch r.Action {
+	case "list":
+		line = append(line, "--output", "table")
 	case "new":
 		dir := quoteRemoteDir(r.Directory)
 		line = append(line, "--agent", r.Agent, "--dir", dir, "--detach")

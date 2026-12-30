@@ -19,6 +19,22 @@ import (
 // read from the cluster.
 var errHelmRecord = errors.New("the helm record of the revision cannot be used")
 
+// errNoHelmRecord means that helm has no revision of a release that is
+// installed, or that the release is not installed.
+var errNoHelmRecord = errors.New("the CLI cannot read the manifest of a release that Helm does not manage")
+
+// helmManifest returns the manifest that helm keeps of the installed release.
+func helmManifest(ctx context.Context, k *kube) ([]byte, error) {
+	manifest, err := k.helm(ctx, "get", "manifest", k.release)
+	if helmKnowsNoRelease(err) {
+		return nil, fmt.Errorf("%w: %w", errNoHelmRecord, err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the manifest of release %s: %w", k.release, unreachable(err))
+	}
+	return manifest, nil
+}
+
 // helmBusy is the error text of helm for a release whose last revision is
 // pending.
 const helmBusy = "another operation (install/upgrade/rollback) is in progress"

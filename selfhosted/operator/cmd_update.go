@@ -1,10 +1,15 @@
 package operator
 
 import (
+	"archive/tar"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -13,9 +18,7 @@ import (
 
 // UpdateCheck is the data of nullify selfhosted update check.
 type UpdateCheck struct {
-	// Source is "distribution" for a fresh signed index or "cache" for the
-	// cached index.
-	Source    string `json:"source"`
+	indexOrigin
 	Installed string `json:"installed,omitempty"`
 	Latest    string `json:"latest,omitempty"`
 	// Available are the releases newer than Installed (all releases when
@@ -23,6 +26,9 @@ type UpdateCheck struct {
 	Available []release.IndexEntry `json:"available"`
 	// SecurityFix is true when a release of Available fixes a security issue.
 	SecurityFix bool `json:"securityFix"`
+	// SupportedUntil is the last day of support of the installed release (YYYY-MM-DD). It is empty while its
+	// release line has no end of support.
+	SupportedUntil string `json:"supportedUntil,omitempty"`
 	// Unsupported is true when the support window of Installed has ended.
 	Unsupported bool `json:"unsupported"`
 	// Withdrawn is why Nullify withdrew Installed.
@@ -30,13 +36,107 @@ type UpdateCheck struct {
 	Registry  string `json:"registry,omitempty"`
 }
 
+// The origins of a release index.
+const (
+	originDistribution = "distribution"
+	originCache        = "cache"
+)
+
+// indexOrigin tells where a release index comes from and how old it is.
+type indexOrigin struct {
+	// Source is "distribution" for a fresh signed index or "cache" for the
+	// cached index.
+	Source string `json:"source"`
+	// IndexGeneratedAt is when Nullify made the index.
+	IndexGeneratedAt time.Time `json:"indexGeneratedAt"`
+	// IndexStale is true for a cached index that is too old to tell which
+	// release is the newest.
+	IndexStale bool `json:"indexStale,omitempty"`
+}
+
+func newIndexOrigin(source string, index *release.Index, now time.Time) indexOrigin {
+	return indexOrigin{Source: source, IndexGeneratedAt: index.GeneratedAt, IndexStale: source == originCache && now.Sub(index.GeneratedAt) > releaseNoticeMaxAge}
+}
+
+func (o indexOrigin) describe() string {
+	return fmt.Sprintf("index of %s from the %s", o.IndexGeneratedAt.UTC().Format(time.DateOnly), o.Source)
+}
+
+// staleIndexNote tells how to get a newer index than a stale one.
+const staleIndexNote = "The index is older than 14 days: newer releases can exist, also with a security fix. Import the newest bundle (nullify selfhosted bundle import or vulndata import), " +
+	"or run nullify selfhosted update check --license " + LicenseFileName + " on a machine with internet access"
+
+// checkedIndex is the release index that a command reads.
+type checkedIndex struct {
+	indexOrigin
+	index *release.Index
+	// registry is the registry host that serves the releases.
+	registry string
+	// channel is nil for the cached index.
+	channel *release.Channel
+}
+
+// readIndex reads the release index: from the distribution service with the
+// licence, or the cached one with offline and for an air-gapped install. An
+// air-gapped licence of --license reads the service, as release download does,
+// because it can be on a connected machine.
+func (s *settings) readIndex(cmd *cobra.Command, offline bool) (checkedIndex, error) {
+	channel, err := s.checkChannel(cmd, offline)
+	if err != nil {
+		return checkedIndex{}, err
+	}
+	if channel != nil {
+		releases, err := channel.Check(cmd.Context())
+		if err != nil {
+			return checkedIndex{}, err
+		}
+		return checkedIndex{indexOrigin: newIndexOrigin(originDistribution, releases.Index, s.now()), index: releases.Index, registry: releases.Registry, channel: channel}, nil
+	}
+
+	keys, err := s.releaseKeys()
+	if err != nil {
+		return checkedIndex{}, err
+	}
+	cache, err := s.releaseCache()
+	if err != nil {
+		return checkedIndex{}, err
+	}
+	index, err := cache.Index(keys, s.now())
+	if err != nil {
+		return checkedIndex{}, fmt.Errorf("read the cached release index: %w", err)
+	}
+	return checkedIndex{indexOrigin: newIndexOrigin(originCache, index, s.now()), index: index}, nil
+}
+
+// checkChannel returns the release channel of an update command, or nil when it
+// must read the cache.
+func (s *settings) checkChannel(cmd *cobra.Command, offline bool) (*release.Channel, error) {
+	allowed, purpose := s.installProfile().CanCallDistribution(), forOperation
+	if s.g.license != "" && !s.g.licenseFromProfile {
+		allowed, purpose = s.installProfile().CanDownloadOfflineArtifacts(), forDownload
+	}
+	if offline || !allowed {
+		return nil, nil
+	}
+	airgapped, err := s.clusterIsAirgapped(cmd.Context(), cmd)
+	if err != nil || airgapped {
+		return nil, err
+	}
+	channel, err := s.commandChannel(cmd.Context(), cmd, purpose)
+	if errors.Is(err, errAirgapped) {
+		return nil, nil
+	}
+	return channel, err
+}
+
 func updateCommand(s *settings) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "update",
 		Short: "Check for new releases and read their release notes",
 		Long: "update check and update notes read the signed release index of the distribution service with the licence\n" +
-			"credential, or the cached index with --offline and on an air-gapped install. nullify selfhosted upgrade\n" +
-			"installs a release.",
+			"credential, or the cached index with --offline and on an air-gapped install. With --license, a connected\n" +
+			"machine reads the index of the service also for an air-gapped licence, and needs no cluster. nullify\n" +
+			"selfhosted upgrade installs a release.",
 	}
 	cmd.AddCommand(updateCheckCommand(s), updateNotesCommand(s))
 	return cmd
@@ -50,45 +150,19 @@ func updateCheckCommand(s *settings) *cobra.Command {
 		Short: "List the releases newer than the installed release that the licence allows",
 		Long: "check gets the signed release index from the distribution service, refuses an index older than the cached\n" +
 			"one, caches it and lists the releases the licence allows that are newer than the installed release. --offline\n" +
-			"reads the cached index only (from an earlier check or nullify selfhosted bundle import).",
+			"reads the cached index only (from an earlier check, nullify selfhosted bundle import or vulndata import).\n" +
+			"The output has the date of the index. A cached index that is older than 14 days cannot tell which release is\n" +
+			"the newest. Exit code 0: no newer release is known, or the installed release is not known; " + fmt.Sprint(ExitUpdateAvailable) + ": a newer\n" +
+			"release is available.",
+		Example: "  nullify selfhosted update check\n" +
+			"  nullify selfhosted update check --license nullify-license.json",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			result := UpdateCheck{Installed: strings.TrimPrefix(installed, "v")}
-			var index *release.Index
-			useCache := offline || !s.installProfile().CanCallDistribution()
-			if !useCache && s.clusterIsAirgapped(cmd.Context(), cmd) {
-				useCache = true
+			checked, err := s.readIndex(cmd, offline)
+			if err != nil {
+				return err
 			}
-			var ch *release.Channel
-			if !useCache {
-				var err error
-				ch, err = s.commandChannel(cmd.Context(), cmd, forOperation)
-				if errors.Is(err, errAirgapped) {
-					useCache = true
-				} else if err != nil {
-					return err
-				}
-			}
-			if useCache {
-				keys, err := s.releaseKeys()
-				if err != nil {
-					return err
-				}
-				cache, err := s.releaseCache()
-				if err != nil {
-					return err
-				}
-				if index, err = cache.Index(keys, s.now()); err != nil {
-					return fmt.Errorf("read the cached release index: %w", err)
-				}
-				result.Source = "cache"
-			} else {
-				releases, err := ch.Check(cmd.Context())
-				if err != nil {
-					return err
-				}
-				index, result.Source, result.Registry = releases.Index, "distribution", releases.Registry
-			}
+			result := UpdateCheck{indexOrigin: checked.indexOrigin, Installed: strings.TrimPrefix(installed, "v"), Registry: checked.registry}
 
 			if result.Installed == "" {
 				facts, _, _, err := s.installedVersion(cmd.Context(), cmd)
@@ -97,13 +171,69 @@ func updateCheckCommand(s *settings) *cobra.Command {
 				}
 				result.Installed = facts.Version
 			}
-			fillUpdateCheck(&result, index, s.now().UTC().Format("2006-01-02"))
-			return emit(cmd, result, func(w io.Writer) error { return printUpdateCheck(w, result) })
+			fillUpdateCheck(&result, checked.index, s.now().UTC().Format("2006-01-02"))
+			if err := emit(cmd, result, func(w io.Writer) error { return printUpdateCheck(w, result) }); err != nil {
+				return err
+			}
+			if result.Installed == "" || len(result.Available) == 0 {
+				return nil
+			}
+			cmd.SilenceErrors = true
+			return &outcomeError{code: ExitUpdateAvailable, err: fmt.Errorf("release %s is available (installed %s)", result.Latest, result.Installed)}
 		},
 	}
 	cmd.Flags().BoolVar(&offline, "offline", false, "read the cached release index only; make no network call")
 	cmd.Flags().StringVar(&installed, "installed", "", "installed release version (default read from --host or the cluster)")
 	return cmd
+}
+
+// bundleIndexPath is the path of the signed release index in a vulnerability data
+// bundle, below the folder of the bundle.
+const bundleIndexPath = "releases/index.json"
+
+// storeBundleIndex gives the signed release index of a verified vulnerability
+// data bundle to the release cache, so that update check on an air-gapped install
+// knows the releases of that day. The cache checks the signature and keeps a newer
+// index that it already has. A bundle can hold no index.
+func (s *settings) storeBundleIndex(bundle string) error {
+	keys, err := s.releaseKeys()
+	if err != nil {
+		return err
+	}
+	cache, err := s.releaseCache()
+	if err != nil {
+		return err
+	}
+	file, err := os.Open(bundle)
+	if err != nil {
+		return fmt.Errorf("open the bundle: %w", err)
+	}
+	defer file.Close()
+
+	reader := tar.NewReader(file)
+	for {
+		header, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read %s: %w", bundle, err)
+		}
+		if header.Typeflag != tar.TypeReg || !strings.HasSuffix("/"+path.Clean(header.Name), "/"+bundleIndexPath) {
+			continue
+		}
+		var signed struct {
+			Index     []byte `json:"index"`
+			Signature []byte `json:"signature"`
+		}
+		if err := json.NewDecoder(reader).Decode(&signed); err != nil {
+			return fmt.Errorf("decode %s of %s: %w", bundleIndexPath, bundle, err)
+		}
+		if _, err := cache.StoreIndex(keys, s.now(), signed.Index, signed.Signature); !errors.Is(err, release.ErrIndexReplayed) {
+			return err
+		}
+		return nil
+	}
 }
 
 // fillUpdateCheck fills the releases newer than the installed release.
@@ -114,8 +244,9 @@ func fillUpdateCheck(result *UpdateCheck, index *release.Index, today string) {
 	}
 	for _, entry := range index.Releases {
 		if result.Installed != "" && release.ValidVersion(result.Installed) && release.Compare(entry.Version, result.Installed) <= 0 {
-			if entry.Version == result.Installed && entry.SupportedUntil != "" && entry.SupportedUntil < today {
-				result.Unsupported = true
+			if entry.Version == result.Installed {
+				result.SupportedUntil = entry.SupportedUntil
+				result.Unsupported = entry.SupportedUntil != "" && entry.SupportedUntil < today
 			}
 			continue
 		}
@@ -139,14 +270,21 @@ func printUpdateCheck(w io.Writer, result UpdateCheck) error {
 		}
 		_, _ = fmt.Fprintln(w, withdrawnWarning(installed, result.Withdrawn, next))
 	}
+	if result.SupportedUntil != "" && !result.Unsupported {
+		_, _ = fmt.Fprintf(w, "Nullify supports %s until %s.\n", installed, result.SupportedUntil)
+	}
 	if len(result.Available) == 0 {
-		_, _ = fmt.Fprintf(w, "Installed %s is the newest release the licence allows (index from the %s).\n", installed, result.Source)
+		if result.IndexStale {
+			_, _ = fmt.Fprintf(w, "The %s has no release after %s. %s\n", result.describe(), installed, staleIndexNote)
+		} else {
+			_, _ = fmt.Fprintf(w, "Installed %s is the newest release the licence allows (%s).\n", installed, result.describe())
+		}
 		if result.Unsupported {
 			_, _ = fmt.Fprintf(w, "The support window of %s has ended: ask Nullify for a licence that allows a newer release.\n", installed)
 		}
 		return nil
 	}
-	_, _ = fmt.Fprintf(w, "Installed %s; %d newer releases (index from the %s):\n", installed, len(result.Available), result.Source)
+	_, _ = fmt.Fprintf(w, "Installed %s; %d newer releases (%s):\n", installed, len(result.Available), result.describe())
 	for _, entry := range result.Available {
 		flags := ""
 		if entry.SecurityFix {
@@ -156,6 +294,9 @@ func printUpdateCheck(w io.Writer, result UpdateCheck) error {
 			flags += " (upgrades from " + entry.MinUpgradeFrom + " or later)"
 		}
 		_, _ = fmt.Fprintf(w, "  %s  published %s%s\n", entry.Version, entry.PublishedAt.UTC().Format("2006-01-02"), flags)
+	}
+	if result.IndexStale {
+		_, _ = fmt.Fprintln(w, staleIndexNote)
 	}
 	if result.Unsupported {
 		_, _ = fmt.Fprintf(w, "The support window of %s has ended: upgrade.\n", installed)
@@ -181,6 +322,7 @@ type ReleaseNotes struct {
 
 // UpdateNotes is the data of nullify selfhosted update notes.
 type UpdateNotes struct {
+	indexOrigin
 	From     string         `json:"from,omitempty"`
 	To       string         `json:"to"`
 	Releases []ReleaseNotes `json:"releases"`
@@ -198,10 +340,6 @@ func updateNotesCommand(s *settings) *cobra.Command {
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			from, to = strings.TrimPrefix(from, "v"), strings.TrimPrefix(to, "v")
-			useCache := offline || !s.installProfile().CanCallDistribution()
-			if !useCache && s.clusterIsAirgapped(cmd.Context(), cmd) {
-				useCache = true
-			}
 			keys, err := s.releaseKeys()
 			if err != nil {
 				return err
@@ -211,27 +349,11 @@ func updateNotesCommand(s *settings) *cobra.Command {
 				return err
 			}
 
-			var ch *release.Channel
-			var index *release.Index
-			if !useCache {
-				ch, err = s.commandChannel(cmd.Context(), cmd, forOperation)
-				if errors.Is(err, errAirgapped) {
-					useCache = true
-				} else if err != nil {
-					return err
-				}
+			checked, err := s.readIndex(cmd, offline)
+			if err != nil {
+				return err
 			}
-			if useCache {
-				if index, err = cache.Index(keys, s.now()); err != nil {
-					return fmt.Errorf("read the cached release index: %w", err)
-				}
-			} else {
-				releases, err := ch.Check(cmd.Context())
-				if err != nil {
-					return err
-				}
-				index = releases.Index
-			}
+			index := checked.index
 
 			if from == "" {
 				facts, _, _, err := s.installedVersion(cmd.Context(), cmd)
@@ -250,8 +372,12 @@ func updateNotesCommand(s *settings) *cobra.Command {
 			lower := firstNonEmpty(from, "0.0.0")
 			entries := index.Between(lower, to)
 			if len(entries) == 0 && from != "" && release.Compare(from, to) == 0 {
-				return emit(cmd, UpdateNotes{From: from, To: to, Releases: []ReleaseNotes{}}, func(w io.Writer) error {
-					_, err := fmt.Fprintf(w, "Release %s is up to date: there is no newer release.\n", from)
+				return emit(cmd, UpdateNotes{indexOrigin: checked.indexOrigin, From: from, To: to, Releases: []ReleaseNotes{}}, func(w io.Writer) error {
+					if checked.IndexStale {
+						_, err := fmt.Fprintf(w, "The %s has no release after %s. %s\n", checked.describe(), from, staleIndexNote)
+						return err
+					}
+					_, err := fmt.Fprintf(w, "Release %s is up to date: there is no newer release (%s).\n", from, checked.describe())
 					return err
 				})
 			}
@@ -259,12 +385,12 @@ func updateNotesCommand(s *settings) *cobra.Command {
 				return fmt.Errorf("%w: no release after %s up to %s", ErrInvalidOption, lower, to)
 			}
 
-			result := UpdateNotes{From: from, To: to, Releases: []ReleaseNotes{}}
+			result := UpdateNotes{indexOrigin: checked.indexOrigin, From: from, To: to, Releases: []ReleaseNotes{}}
 			for _, entry := range entries {
 				m, err := cache.Manifest(keys, s.now(), entry.Version)
-				if errors.Is(err, release.ErrNotCached) && ch != nil {
+				if errors.Is(err, release.ErrNotCached) && checked.channel != nil {
 					var downloaded *release.Downloaded
-					if downloaded, err = ch.Download(cmd.Context(), entry.Version); err == nil {
+					if downloaded, err = checked.channel.Download(cmd.Context(), entry.Version); err == nil {
 						m = downloaded.Manifest
 					}
 				}

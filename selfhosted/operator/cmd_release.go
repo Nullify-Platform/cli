@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -36,11 +38,13 @@ type ReleaseFiles struct {
 	InfraNote string `json:"infraNote,omitempty"`
 	// KeyFingerprint is the release key that signed release.json.
 	KeyFingerprint string `json:"keyFingerprint"`
+	// VulnDataKeyFingerprint is the key that signs the vulnerability data, as release.json names it.
+	VulnDataKeyFingerprint string `json:"vulnDataKeyFingerprint,omitempty"`
 }
 
 func releaseCommand(s *settings) *cobra.Command {
 	cmd := &cobra.Command{Use: "release", Short: "Download and verify signed releases"}
-	cmd.AddCommand(releaseDownloadCommand(s), releaseVerifyCommand(s))
+	cmd.AddCommand(releaseDownloadCommand(s), releaseVerifyCommand(s), releaseSBOMCommand(s))
 	return cmd
 }
 
@@ -55,13 +59,19 @@ func releaseDownloadCommand(s *settings) *cobra.Command {
 			"by digest, into ~/.nullify/selfhosted/releases/<version>/. It unpacks the Terraform modules of the release\n" +
 			"into <dir>/infra. It never changes an infra directory that has other content, for example your edits or the\n" +
 			"modules of an earlier release: then the modules go to <dir>/infra-<version>, for you to compare.\n" +
-			"--bundle also downloads the offline bundle (air-gapped licences) into --dir, for nullify selfhosted bundle\n" +
-			"import on the air-gapped side. A bundle download that stops keeps its data in <dir>/<name>.part, and the same\n" +
+			"--bundle also downloads the offline bundle (air-gapped licences) of --arch into --dir, for nullify selfhosted\n" +
+			"bundle import on the air-gapped side. A bundle download that stops keeps its data in <dir>/<name>.part, and the same\n" +
 			"command continues it.",
 		Example: "  nullify selfhosted release download 1.4.0 --license nullify-license.json\n" +
+			"  nullify selfhosted release download 1.4.0 --bundle --arch amd64 --dir bundles --license nullify-license.json\n" +
 			"  cd infra/eks",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if withBundle {
+				if err := release.CheckArchitecture(architecture); err != nil {
+					return fmt.Errorf("%w: --arch: %w", ErrInvalidOption, err)
+				}
+			}
 			version := strings.TrimPrefix(args[0], "v")
 			ch, err := s.commandChannel(cmd.Context(), cmd, forDownload)
 			if err != nil {
@@ -71,10 +81,10 @@ func releaseDownloadCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := downloaded.Manifest.CheckCLI(s.opts.CLIVersion); err != nil {
+			if err := s.checkOperable(downloaded.Manifest); err != nil {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "nullify selfhosted: warning: %v\n", err)
 			}
-			result := ReleaseFiles{Version: version, Dir: downloaded.Dir, KeyFingerprint: downloaded.Manifest.Signing.KeyFingerprint}
+			result := releaseFiles(downloaded.Manifest, downloaded.Dir)
 			if !noChart {
 				if result.Chart, err = ch.FetchChart(cmd.Context(), downloaded.Manifest); err != nil {
 					return err
@@ -102,7 +112,7 @@ func releaseDownloadCommand(s *settings) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&withBundle, "bundle", false, "also download the offline bundle with its SHA-256 and signature")
-	cmd.Flags().StringVar(&architecture, "arch", "", "architecture of the offline bundle, the one of the cluster nodes: amd64 or arm64")
+	cmd.Flags().StringVar(&architecture, "arch", "", "with --bundle, the architecture of the cluster nodes: amd64 or arm64")
 	cmd.Flags().StringVar(&dir, "dir", ".", "directory for infra, and for the offline bundle with --bundle")
 	cmd.Flags().BoolVar(&noChart, "no-chart", false, "do not pull the chart")
 	cmd.Flags().BoolVar(&noInfra, "no-infra", false, "do not download and unpack the Terraform modules")
@@ -155,7 +165,7 @@ func releaseVerifyCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			result := ReleaseFiles{Version: m.Version, Dir: dir, KeyFingerprint: m.Signing.KeyFingerprint}
+			result := releaseFiles(m, dir)
 			if archive, err := cache.ReadFile(m.Version, release.ChartArchiveName(m.Version)); err == nil {
 				if err := release.CheckChartArchive(m, archive); err != nil {
 					return err
@@ -188,6 +198,92 @@ func releaseVerifyCommand(s *settings) *cobra.Command {
 	return cmd
 }
 
+func releaseFiles(m *release.Manifest, dir string) ReleaseFiles {
+	return ReleaseFiles{Version: m.Version, Dir: dir, KeyFingerprint: m.Signing.KeyFingerprint, VulnDataKeyFingerprint: m.Signing.VulnDataKeyFingerprint}
+}
+
+// ReleaseSBOM is the data of release sbom: verified files that the command wrote.
+type ReleaseSBOM struct {
+	Version string   `json:"version"`
+	Files   []string `json:"files"`
+}
+
+func releaseSBOMCommand(s *settings) *cobra.Command {
+	var dir string
+	cmd := &cobra.Command{
+		Use:   "sbom <version>",
+		Short: "Write the software bills of materials, the image scan report and the licence notices of a release",
+		Long: "sbom writes the archive with the software bills of materials of the images, the vulnerability scan report of\n" +
+			"the images and the licence notices of the third-party software to --dir. It checks each file against the\n" +
+			"signed release.json. It reads the files of an imported offline bundle, else it downloads them with the licence\n" +
+			"credential.",
+		Example: "  nullify selfhosted release sbom 1.4.0 --dir release-1.4.0",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			m, cache, err := s.cachedRelease(strings.TrimPrefix(args[0], "v"))
+			if err != nil {
+				return err
+			}
+			if m.SBOM == nil || m.Vulnerabilities == nil {
+				return fmt.Errorf("%w: release %s has no software bill of materials", release.ErrNotPublished, m.Version)
+			}
+
+			files, err := s.cachedPinned(cmd, m, cache, release.ArtifactSBOM, *m.SBOM, *m.Vulnerabilities)
+			if err != nil {
+				return err
+			}
+			if m.Notices != nil {
+				notices, err := s.cachedPinned(cmd, m, cache, release.ArtifactNotices, *m.Notices)
+				if err != nil {
+					return err
+				}
+				maps.Copy(files, notices)
+			}
+
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return fmt.Errorf("create %s: %w", dir, err)
+			}
+			result := ReleaseSBOM{Version: m.Version}
+			for _, name := range slices.Sorted(maps.Keys(files)) {
+				path := filepath.Join(dir, name)
+				if err := os.WriteFile(path, files[name], 0o644); err != nil { //nolint:gosec // the files are public
+					return err
+				}
+				result.Files = append(result.Files, path)
+			}
+			return emit(cmd, result, func(w io.Writer) error {
+				_, err := fmt.Fprintf(w, "release %s: wrote\n  %s\n", result.Version, strings.Join(result.Files, "\n  "))
+				return err
+			})
+		},
+	}
+	cmd.Flags().StringVar(&dir, "dir", ".", "directory for the files")
+	return cmd
+}
+
+// cachedPinned returns files, which m pins, from the release cache, or downloads artifact, which holds them.
+func (s *settings) cachedPinned(cmd *cobra.Command, m *release.Manifest, cache *release.Cache, artifact release.Artifact, files ...release.File) (map[string][]byte, error) {
+	content := make(map[string][]byte, len(files))
+	for _, file := range files {
+		data, err := cache.ReadFile(m.Version, file.File)
+		if errors.Is(err, release.ErrNotCached) {
+			ch, err := s.commandChannel(cmd.Context(), cmd, forDownload)
+			if err != nil {
+				return nil, fmt.Errorf("the release cache has no %s of %s, and the distribution service is not reachable: %w", file.File, m.Version, err)
+			}
+			return ch.FetchPinned(cmd.Context(), m, artifact, files...)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := file.Check(data); err != nil {
+			return nil, err
+		}
+		content[file.File] = data
+	}
+	return content, nil
+}
+
 func verifyReleaseFiles(s *settings, keys trust.KeySet, file, signature, chart string) (ReleaseFiles, error) {
 	raw, err := os.ReadFile(file)
 	if err != nil {
@@ -201,7 +297,7 @@ func verifyReleaseFiles(s *settings, keys trust.KeySet, file, signature, chart s
 	if err != nil {
 		return ReleaseFiles{}, err
 	}
-	result := ReleaseFiles{Version: m.Version, Dir: filepath.Dir(file), KeyFingerprint: m.Signing.KeyFingerprint}
+	result := releaseFiles(m, filepath.Dir(file))
 	if chart != "" {
 		archive, err := os.ReadFile(chart)
 		if err != nil {
@@ -217,6 +313,9 @@ func verifyReleaseFiles(s *settings, keys trust.KeySet, file, signature, chart s
 
 func printReleaseFiles(w io.Writer, verb string, result ReleaseFiles) error {
 	_, _ = fmt.Fprintf(w, "release %s %s (key %s)\n  cache: %s\n", result.Version, verb, result.KeyFingerprint, result.Dir)
+	if result.VulnDataKeyFingerprint != "" {
+		_, _ = fmt.Fprintf(w, "  vulnerability data key: %s\n", result.VulnDataKeyFingerprint)
+	}
 	if result.Chart != "" {
 		_, _ = fmt.Fprintf(w, "  chart: %s\n", result.Chart)
 	}
@@ -278,7 +377,7 @@ func bundleCommand(s *settings) *cobra.Command {
 	var sumFile, sigFile, dir string
 	var noInfra bool
 	importCmd := &cobra.Command{
-		Use:   "import <nullify-<version>-offline.tar>",
+		Use:   "import <nullify-<version>-offline-<arch>.tar>",
 		Short: "Check the SHA-256 and the signature of an offline bundle and extract it into the release cache",
 		Long: "import checks the bundle against <bundle>.sha256 and the release key signature <bundle>.sig before it reads\n" +
 			"the bundle, extracts it into ~/.nullify/selfhosted/releases/<version>/ (no links, absolute paths or ..), and\n" +
@@ -439,6 +538,9 @@ func imagesMirrorCommand(s *settings) *cobra.Command {
 			target := offline.Target{Prefix: prefix, Registry: release.Registry{Host: host, Insecure: insecure, Auth: keychainAuth(host)}}
 			list := ImageList{Version: m.Version, Target: to, Images: imageRows(m.ImageList())}
 			if !apply {
+				if chart := m.CollectorChart; chart != nil {
+					list.Images = append(list.Images, collectorChartRow(offline.Mirrored{Path: offline.CollectorChartPath, Tag: chart.Version}))
+				}
 				return emit(cmd, list, func(w io.Writer) error {
 					if err := printImages(w, list); err != nil {
 						return err
@@ -452,15 +554,18 @@ func imagesMirrorCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if list.Architecture, err = offline.Architecture(dir); err != nil {
+				return err
+			}
 			var mirrored []offline.Mirrored
-			if info, statErr := os.Stat(filepath.Join(dir, "images")); statErr == nil && info.IsDir() {
-				mirrored, err = offline.MirrorBundleSkipping(cmd.Context(), dir, full, skipPaths, target)
+			if list.Architecture != "" {
+				mirrored, err = offline.MirrorBundle(cmd.Context(), dir, full, skipPaths, target)
 			} else {
 				ch, chErr := s.commandChannel(cmd.Context(), cmd, forOperation)
 				if chErr != nil {
 					return fmt.Errorf("the cache has no offline bundle images for %s and the release registry is not reachable: %w", m.Version, chErr)
 				}
-				from, loginErr := ch.SourceRegistry(cmd.Context())
+				from, loginErr := ch.SourceRegistry(cmd.Context(), m)
 				if loginErr != nil {
 					return loginErr
 				}
@@ -480,8 +585,17 @@ func imagesMirrorCommand(s *settings) *cobra.Command {
 			if len(unread) > 0 {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "WARNING: %s refused to show these images after the copy (403), so nothing checked that it has them: %s. Check them with a login that can read\n", host, strings.Join(unread, ", "))
 			}
-			if list.Architecture, err = offline.Architecture(dir); err != nil {
-				return err
+			if m.CollectorChart != nil {
+				copied, err := s.mirrorCollectorChart(cmd, m, cache, target)
+				switch {
+				case errors.Is(err, release.ErrNotPublished):
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "WARNING: the chart of the Kubernetes collector was not copied: %v. Copy it from its public repository to %s/%s if a cluster can reach only your registry\n",
+						err, strings.TrimSuffix(to, "/"), offline.CollectorChartPath)
+				case err != nil:
+					return err
+				default:
+					list.Images = append(list.Images, collectorChartRow(copied))
+				}
 			}
 			return emit(cmd, list, func(w io.Writer) error {
 				if err := printImages(w, list); err != nil || list.Architecture == "" {
@@ -498,6 +612,20 @@ func imagesMirrorCommand(s *settings) *cobra.Command {
 	f.BoolVar(&apply, "apply", false, "copy the artifacts (default: list them)")
 	f.BoolVar(&insecure, "insecure", false, "use plain HTTP to the target registry (only on a trusted local network)")
 	return cmd
+}
+
+// mirrorCollectorChart copies the chart of the Kubernetes collector that m pins to target.
+func (s *settings) mirrorCollectorChart(cmd *cobra.Command, m *release.Manifest, cache *release.Cache, target offline.Target) (offline.Mirrored, error) {
+	file := m.CollectorChart.File
+	content, err := s.cachedPinned(cmd, m, cache, release.ArtifactRelease, file)
+	if err != nil {
+		return offline.Mirrored{}, err
+	}
+	return offline.MirrorCollectorChart(cmd.Context(), *m.CollectorChart, content[file.File], target)
+}
+
+func collectorChartRow(m offline.Mirrored) ImageRow {
+	return ImageRow{Kind: string(release.KindChart), Name: "nullify-k8s-collector", Path: m.Path, Digest: m.Digest, Tag: m.Tag}
 }
 
 // keychainAuth returns the login of the Docker config for host.

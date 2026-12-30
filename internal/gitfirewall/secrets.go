@@ -1,6 +1,7 @@
 package gitfirewall
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -10,8 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +35,84 @@ var compileCredentials = sync.OnceValues(func() (*engine.Ruleset, error) {
 var errSecretCoverage = errors.New("secret scan incomplete")
 var substitution = regexp.MustCompile(`^\$\{[A-Za-z_][A-Za-z0-9_]{0,127}\}$`)
 var errClassification = errors.New("secret classification unavailable")
+
+// publishedExamples are the credentials that AWS prints in its own documentation. They open nothing.
+var publishedExamples = []string{
+	"AKIAIOSFODNN7EXAMPLE",
+	"AKIAI44QH8DHBEXAMPLE",
+	"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+	"je7MtGbClwBF/2Zp9Utk/h3yCo8nvbEXAMPLEKEY",
+}
+
+// defaultPasswords are the passwords that local databases and queues start with.
+var defaultPasswords = []string{"admin", "guest", "mysql", "password", "postgres", "root", "test"}
+
+// localHost matches one host at the start of the text: a loopback address or a name without a domain, such as a Compose
+// service. A list of hosts, a numeric address and a host parameter do not match.
+var localHost = regexp.MustCompile("^(?:127\\.0\\.0\\.1|\\[::1\\]|[A-Za-z][A-Za-z0-9_-]*)(?::[0-9]+)?(?:/[A-Za-z0-9_-]*)?(?:\\?(?:sslmode|charset|parseTime|retryWrites)=[A-Za-z0-9_-]*)?(?:[\"'`\\s]|$)")
+
+// sourceExtensions are the files in which an unquoted value is an expression, not text.
+var sourceExtensions = []string{".cs", ".go", ".java", ".js", ".jsx", ".kt", ".mjs", ".py", ".rb", ".rs", ".swift", ".ts", ".tsx"}
+
+// memberExpression matches a whole assignment of an unquoted member expression, such as token := login.RefreshToken.
+var memberExpression = regexp.MustCompile("^[^\\w\"'`]?[\\w.-]+[ \\t]*(?::=|=|:)[ \\t]*[A-Za-z_]+(?:\\.[A-Za-z_]+)+[\\s,;})\\]]?$")
+
+// knownPublic reports whether a match is not a secret: a published example, a member expression in source code, or a
+// default password that the content uses only in URLs of local hosts.
+func knownPublic(file string, content []byte, match engine.Match) bool {
+	if slices.Contains(publishedExamples, match.Secret) {
+		return true
+	}
+	if match.RuleID == "generic-credential-assignment" {
+		return !match.Encoded && slices.Contains(sourceExtensions, path.Ext(file)) && memberExpression.MatchString(match.Match) && !commentLine(file, content, match.StartLine)
+	}
+	if match.RuleID != "url-embedded-credentials" || match.Encoded || !slices.Contains(defaultPasswords, match.Secret) {
+		return false
+	}
+	_, rest, found := bytes.Cut(content, []byte(match.Match))
+	if !found {
+		return false
+	}
+	for found {
+		if !localHost.Match(rest) {
+			return false
+		}
+		_, rest, found = bytes.Cut(rest, []byte(match.Match))
+	}
+	return true
+}
+
+// commentLine reports whether the numbered line of a source file is a comment, in which a value is text.
+func commentLine(file string, content []byte, number int) bool {
+	lines := bytes.Split(content, []byte("\n"))
+	if number < 1 || number > len(lines) {
+		return true
+	}
+	line := bytes.TrimSpace(lines[number-1])
+	if ext := path.Ext(file); ext == ".py" || ext == ".rb" {
+		return bytes.HasPrefix(line, []byte("#"))
+	}
+	return bytes.HasPrefix(line, []byte("//")) || bytes.HasPrefix(line, []byte("/*")) || bytes.HasPrefix(line, []byte("* "))
+}
+
+// knownSecrets returns the secrets that the file held before the change. The commit that added them is the one to report.
+// When the old content cannot be scanned, it returns none, and the check reports every match.
+func knownSecrets(ctx context.Context, ruleset *engine.Ruleset, change Change, needed bool) map[string]bool {
+	if !needed || len(change.Before) == 0 {
+		return nil
+	}
+	matches, err := ruleset.ScanContext(ctx, change.Path, change.Before)
+	if err != nil {
+		return nil
+	}
+	known := make(map[string]bool, len(matches))
+	for _, match := range matches {
+		if !knownPublic(change.Path, change.Before, match) {
+			known[match.Secret] = true
+		}
+	}
+	return known
+}
 
 // Evidence contains only local, non-reversible identifiers and categorical features.
 type Evidence struct {
@@ -54,14 +135,14 @@ func evidenceKey() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	path := filepath.Join(home, ".nullify", "push-evidence.key")
+	file := filepath.Join(home, ".nullify", "push-evidence.key")
 	var key []byte
-	err = statefile.WithLock(path, func() error {
-		data, readErr := statefile.Read(path, 32)
+	err = statefile.WithLock(file, func() error {
+		data, readErr := statefile.Read(file, 32)
 		if errors.Is(readErr, os.ErrNotExist) {
 			data = make([]byte, 32)
 			_, _ = rand.Read(data)
-			if err := statefile.Replace(path, data, 32); err != nil {
+			if err := statefile.Replace(file, data, 32); err != nil {
 				return err
 			}
 		} else if readErr != nil {
@@ -96,7 +177,8 @@ func evidenceFor(key []byte, scope string, match engine.Match) Evidence {
 	return e
 }
 
-// SecretCheck scans every outgoing object supplied by the history walker.
+// SecretCheck scans every outgoing object supplied by the history walker. It asks classify only about variable
+// references, because its answer does not change any other finding.
 func SecretCheck(scope string, classify Classifier) Check {
 	return func(ctx context.Context, changes []Change) ([]Finding, error) {
 		ruleset, err := compileCredentials()
@@ -106,24 +188,22 @@ func SecretCheck(scope string, classify Classifier) Check {
 		var key []byte
 		var candidates []Evidence
 		occurrences := make(map[string][]Finding)
-		var confirmed []Finding
+		var confirmed, reported []Finding
 		for i, change := range changes {
 			if err := ctx.Err(); err != nil {
-				return nil, errSecretCoverage
+				return append(confirmed, reported...), errSecretCoverage
 			}
 			if change.NewOID == "" {
 				continue
 			}
 			matches, err := ruleset.ScanContext(ctx, change.Path, change.After)
 			if err != nil {
-				return nil, errSecretCoverage
+				return append(confirmed, reported...), errSecretCoverage
 			}
+			before := knownSecrets(ctx, ruleset, change, len(matches) > 0)
 			for _, match := range matches {
-				if key == nil {
-					key, err = evidenceKey()
-					if err != nil {
-						return nil, errSecretCoverage
-					}
+				if before[match.Secret] || knownPublic(change.Path, change.After, match) {
+					continue
 				}
 				ev := evidenceFor(key, scope, match)
 				location := change.Path
@@ -138,9 +218,23 @@ func SecretCheck(scope string, classify Classifier) Check {
 					}
 					continue
 				}
+				if !ev.Template {
+					reported = append(reported, f)
+					if len(reported) >= maxCandidates {
+						return append(confirmed, reported...), nil
+					}
+					continue
+				}
+				if key == nil {
+					key, err = evidenceKey()
+					if err != nil {
+						return append(confirmed, append(reported, f)...), errSecretCoverage
+					}
+				}
+				ev = evidenceFor(key, scope, match)
 				if _, ok := occurrences[ev.ID]; !ok {
 					if len(candidates) == maxCandidates {
-						return nil, errSecretCoverage
+						return append(confirmed, append(reported, f)...), errSecretCoverage
 					}
 					candidates = append(candidates, ev)
 				}
@@ -153,11 +247,11 @@ func SecretCheck(scope string, classify Classifier) Check {
 			return confirmed, nil
 		}
 		if len(candidates) == 0 {
-			return nil, nil
+			return reported, nil
 		}
 		work, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
-		var findings []Finding
+		findings := reported
 		for len(candidates) > 0 {
 			n := min(maxBatch, len(candidates))
 			batch := candidates[:n]
@@ -197,3 +291,15 @@ func validResults(batch []Evidence, results map[string]string) bool {
 	}
 	return true
 }
+
+// CheckLocalSecrets reports the secrets that the updates add. It uses the rules on this computer and no policy.
+func CheckLocalSecrets(ctx context.Context, dir string, updates []Update) Decision {
+	return localSecretsPolicy.Evaluate(ctx, dir, "", updates, SecretCheck("", nil), nil)
+}
+
+// CheckLocalMessage reports the secrets in a commit message. It uses the rules on this computer and no policy.
+func CheckLocalMessage(ctx context.Context, message []byte) Decision {
+	return localSecretsPolicy.EvaluateCommitMessage(ctx, message, SecretCheck("", nil))
+}
+
+var localSecretsPolicy = Policy{Secrets: Block}

@@ -27,9 +27,10 @@ var (
 // to list on.
 func stubOrgList(t *testing.T, list func(listHost string) (auth.OrgList, error)) {
 	t.Helper()
-	old := listOrgs
+	old, oldInstall := listOrgs, listInstallOrgs
 	listOrgs = func(_ context.Context, _, listHost, _ string) (auth.OrgList, error) { return list(listHost) }
-	t.Cleanup(func() { listOrgs = old })
+	listInstallOrgs = func(_ context.Context, host, _ string) (auth.OrgList, error) { return list(host) }
+	t.Cleanup(func() { listOrgs, listInstallOrgs = old, oldInstall })
 }
 
 // loginEnv sets up a browser login on acme bound to the router, with no
@@ -499,6 +500,7 @@ func TestWhoamiReportsHostsAndOrg(t *testing.T) {
 	var info map[string]any
 	require.NoError(t, json.Unmarshal([]byte(out), &info), out)
 	require.Equal(t, "acme.nullify.ai", info["host"])
+	require.Equal(t, "https://app.acme.nullify.ai", info["dashboard_url"])
 	require.Equal(t, "api.nullify.ai", info["auth_host"])
 	require.Equal(t, "acme.nullify.ai", info["data_host"])
 	require.Equal(t, true, info["authenticated"])
@@ -530,7 +532,7 @@ func TestWhoamiChecksAnAPIToken(t *testing.T) {
 			t.Setenv("NULLIFY_TOKEN", "machine-token")
 			t.Setenv("NULLIFY_GITHUB_OWNER_ID", "")
 			stubOrgList(t, func(string) (auth.OrgList, error) { return tt.list, tt.listErr })
-			maps.Copy(tt.want, map[string]any{"host": "acme.nullify.ai", "auth_host": "acme.nullify.ai", "data_host": "acme.nullify.ai", "auth": "api_token"})
+			maps.Copy(tt.want, map[string]any{"host": "acme.nullify.ai", "dashboard_url": "https://app.acme.nullify.ai", "auth_host": "acme.nullify.ai", "data_host": "acme.nullify.ai", "auth": "api_token"})
 
 			whoamiCmd.SetContext(context.Background())
 			out := captureStdout(t, func() { require.NoError(t, whoamiCmd.RunE(whoamiCmd, nil)) })
@@ -767,4 +769,68 @@ func TestAuthStatusWithoutADataHostPointsToLogin(t *testing.T) {
 	statusCmd.SetContext(context.Background())
 	out := captureStdout(t, func() { require.NoError(t, statusCmd.RunE(statusCmd, nil)) })
 	require.Contains(t, out, "Data host: none selected - run 'nullify auth login'")
+}
+
+// Each organization of an install has its own login: --org uses the login of that organization for one command,
+// 'org use' changes the default, and a logout leaves the other login.
+func TestOrganizationsOfAnInstall(t *testing.T) {
+	const install = "nullify.example.com/api"
+	org := func(name, id string, signedIn bool) auth.Org {
+		return auth.Org{Name: name, Provider: "github", Key: "githubOwnerId", ID: id, Host: install, Tenant: "GitHub-" + id, SignedIn: signedIn}
+	}
+	login := func(name, id string) auth.HostCredentials {
+		return auth.HostCredentials{AccessToken: name + "-token", ExpiresAt: time.Now().Add(time.Hour).Unix(), Installation: name, QueryParameters: map[string]string{"githubOwnerId": id}}
+	}
+	setup := func(t *testing.T) {
+		loginEnv(t)
+		t.Setenv("NULLIFY_HOST", "https://"+install)
+		require.NoError(t, auth.SaveCredentials(auth.Credentials{install + "#GitHub-1": login("acme", "1"), install + "#GitHub-2": login("globex", "2")}))
+		require.NoError(t, auth.UpdateHostConfig(install, func(auth.HostConfig) auth.HostConfig {
+			return auth.HostConfig{AuthHost: install, Tenant: "GitHub-1", Org: &auth.OrgPick{Name: "acme", Key: "githubOwnerId", ID: "1"}}
+		}))
+		stubOrgList(t, func(string) (auth.OrgList, error) {
+			return auth.OrgList{Orgs: []auth.Org{org("acme", "1", true), org("globex", "2", true), org("initech", "3", false)}}, nil
+		})
+	}
+
+	commands := []struct {
+		name, flag, wantToken string
+		wantExit              int
+	}{
+		{name: "the default", wantToken: "acme-token"},
+		{name: "another organization", flag: "globex", wantToken: "globex-token"},
+		{name: "an organization without a login", flag: "initech", wantExit: ExitAuthError},
+	}
+	for _, tt := range commands {
+		t.Run(tt.name, func(t *testing.T) {
+			setup(t)
+			orgFlag = tt.flag
+
+			authCtx, err := resolveScopedAuth(t.Context(), false)
+
+			require.Equal(t, tt.wantExit, ExitCodeForError(err), "%v", err)
+			require.Equal(t, tt.wantToken, tokenOf(authCtx))
+		})
+	}
+
+	t.Run("org use and logout", func(t *testing.T) {
+		setup(t)
+		orgUseCmd.SetContext(t.Context())
+		require.NoError(t, orgUseCmd.RunE(orgUseCmd, []string{"globex"}))
+		hosts, err := auth.LoadHosts()
+		require.NoError(t, err)
+		require.Equal(t, "GitHub-2", hosts[install].Tenant)
+		require.Equal(t, "globex", hosts[install].Org.Name)
+
+		out := captureStdout(t, func() { require.NoError(t, logoutInstallOrg(t.Context(), install)) })
+		require.Contains(t, out, "Logged out from globex")
+		require.Contains(t, out, "still signed in to acme")
+	})
+}
+
+func tokenOf(authCtx *commandAuthContext) string {
+	if authCtx == nil {
+		return ""
+	}
+	return authCtx.Token
 }

@@ -3,6 +3,7 @@ package operator
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -22,11 +23,13 @@ type valuesAnswer struct {
 	// answer that only selects other questions.
 	path string
 	read func(values map[string]any) (string, bool)
+	// scalar is true when the value at path is the text of the flag.
+	scalar bool
 }
 
 // valuesAnswers maps the questions of setup to the values keys that answer
 // them.
-var valuesAnswers = []valuesAnswer{
+var valuesAnswers = append([]valuesAnswer{
 	scalarAnswer("platform", "platform"),
 	{flag: "profile", path: "advanced.airGapped", read: airGappedProfile},
 	{flag: "scm", read: sourceControl},
@@ -54,7 +57,6 @@ var valuesAnswers = []valuesAnswer{
 	scalarAnswer("github-client-id", "github.clientId"),
 	scalarAnswer("github-owner-id", "github.ownerId"),
 	scalarAnswer("github-owner-type", "github.ownerType"),
-	scalarAnswer("github-installation-id", "github.installationId"),
 	scalarAnswer("gitlab-base-url", "advanced.scm.gitlab.baseURL"),
 	scalarAnswer("gitlab-group-id", "advanced.tenant.gitlab.groupId"),
 	scalarAnswer("gitlab-group-name", "advanced.tenant.gitlab.groupName"),
@@ -62,6 +64,13 @@ var valuesAnswers = []valuesAnswer{
 	scalarAnswer("bitbucket-workspace-id", "advanced.tenant.bitbucket.workspaceId"),
 	scalarAnswer("bitbucket-workspace-name", "advanced.tenant.bitbucket.workspaceName"),
 	{flag: "scm-cidrs", path: "advanced.scm.bitbucketDataCenter.privateCIDRs", read: listAnswer("advanced.scm.bitbucketDataCenter.privateCIDRs")},
+	{flag: "scm-cidrs", path: "advanced.scm.azureDevOpsServer.privateCIDRs", read: listAnswer("advanced.scm.azureDevOpsServer.privateCIDRs")},
+	{flag: "scm-host", path: "advanced.scm.bitbucketDataCenter.hosts", read: listAnswer("advanced.scm.bitbucketDataCenter.hosts")},
+	scalarAnswer("azure-tenant-id", "advanced.tenant.azureDevOps.tenantId"),
+	scalarAnswer("azure-organization-id", "advanced.tenant.azureDevOps.organizationId"),
+	scalarAnswer("azure-organization-name", "advanced.tenant.azureDevOps.organizationName"),
+	scalarAnswer("azure-devops-client-id", "advanced.scm.azureDevOps.clientId"),
+	{flag: "azure-collection-url", path: "advanced.scm.azureDevOpsServer.hosts", read: setInFiles("advanced.scm.azureDevOpsServer.hosts")},
 	{flag: "scm-cidrs", path: "advanced.networkPolicy.allowedEgressCIDRs", read: setInFiles("advanced.networkPolicy.allowedEgressCIDRs")},
 	{flag: "scm-ca-file", path: "advanced.trust.caConfigMap", read: setInFiles("advanced.trust.caConfigMap")},
 	{flag: "private-cidrs", path: "advanced.networkPolicy.allowedEgressCIDRs", read: setInFiles("advanced.networkPolicy.allowedEgressCIDRs")},
@@ -70,7 +79,9 @@ var valuesAnswers = []valuesAnswer{
 	scalarAnswer("admin-email", "admin.email"),
 	{flag: "admin-email", read: mapsAdminGroup},
 	{flag: "admin-email", read: setInFiles("admin.subject")},
-	{flag: "admin-group", path: "identity.roleMapping", read: mapsAdminGroup},
+	{flag: "admin-group", path: roleMappingPath, read: mapsAdminGroup},
+	{flag: "member-group", path: roleMappingPath, read: mapsGroups},
+	{flag: "default-role", path: "identity.defaultRole", read: defaultRoleAnswer},
 	{flag: "admin-group", read: setInFiles("admin.subject")},
 	scalarAnswer("postgres-mode", "postgresql.mode"),
 	scalarAnswer("postgres-provider", "postgresql.external.provider"),
@@ -87,14 +98,16 @@ var valuesAnswers = []valuesAnswer{
 	scalarAnswer("object-store-region", "objectStore.external.region"),
 	scalarAnswer("object-store-auth", "objectStore.external.auth"),
 	scalarAnswer("aws-role-arn", "advanced.workloadIdentity.aws.roleArn"),
+	scalarAnswer("gcp-service-account", "advanced.workloadIdentity.gcp.serviceAccount"),
+	scalarAnswer("azure-client-id", "advanced.workloadIdentity.azure.clientId"),
+	scalarAnswer("azure-identity-tenant-id", "advanced.workloadIdentity.azure.tenantId"),
 	scalarAnswer("object-store-endpoint", "objectStore.external.endpoint"),
 	scalarAnswer("object-store-path-style", "objectStore.external.pathStyle"),
+	scalarAnswer("gcs-signer-email", "objectStore.external.gcs.signerEmail"),
+	scalarAnswer("azure-storage-account", "objectStore.external.azureBlob.account"),
 	scalarAnswer("bucket-prefix", "objectStore.bucketPrefix"),
 	{flag: "ai-providers", path: "ai", read: aiProviders},
-	{flag: "bedrock-region", path: "ai.providers", read: aiProviderField("bedrock", "region")},
-	{flag: "bedrock-models", path: "ai.providers", read: aiProviderSet("bedrock", "models")},
-	{flag: "ai-base-url", path: "ai.providers", read: aiProviderField("openai-compatible", "baseURL")},
-	{flag: "ai-model", path: "ai.providers", read: gatewayModel},
+	scalarAnswer("model-fast", "ai.roles.fast.model"),
 	scalarAnswer("model-small", "ai.roles.small.model"),
 	scalarAnswer("model-standard", "ai.roles.standard.model"),
 	scalarAnswer("model-large", "ai.roles.large.model"),
@@ -113,10 +126,18 @@ var valuesAnswers = []valuesAnswer{
 	scalarAnswer("webhook-host", "exposure.webhooks.host"),
 	scalarAnswer("webhook-ingress-class", "exposure.webhooks.className"),
 	{flag: "webhook-allow-from", path: "exposure.webhooks.allowFrom", read: peerCIDRs("exposure.webhooks.allowFrom")},
+}, append(packageMirrorAnswers(), aiValuesAnswers()...)...)
+
+func packageMirrorAnswers() []valuesAnswer {
+	entries := []valuesAnswer{scalarAnswer("public-github-token-secret", "advanced.scpm.publicGitHubToken.existingSecret")}
+	for _, kind := range packageMirrorKinds {
+		entries = append(entries, scalarAnswer("package-mirror-"+kind.key, "advanced.sbom.packageMirrors."+kind.key))
+	}
+	return entries
 }
 
 func scalarAnswer(flag, path string) valuesAnswer {
-	return valuesAnswer{flag: flag, path: path, read: func(values map[string]any) (string, bool) {
+	return valuesAnswer{flag: flag, path: path, scalar: true, read: func(values map[string]any) (string, bool) {
 		value, ok := valuesAt(values, path)
 		if !ok {
 			return "", false
@@ -237,8 +258,7 @@ func airGappedProfile(values map[string]any) (string, bool) {
 	return "", false
 }
 
-// sourceControl reads --scm from the tenant and the GitHub values. A tenant
-// that the questions do not write is scmFromValues.
+// sourceControl reads --scm from the tenant and the settings of the systems.
 func sourceControl(values map[string]any) (string, bool) {
 	provider, _ := valuesAt(values, "advanced.tenant.provider")
 	switch provider {
@@ -246,11 +266,14 @@ func sourceControl(values map[string]any) (string, bool) {
 		return scmGitLab, true
 	case "Bitbucket":
 		if cloud, _ := valuesAt(values, "advanced.scm.bitbucket.enabled"); cloud == true {
-			return scmFromValues, true
+			return scmBitbucketCloud, true
 		}
 		return scmBitbucketDataCenter, true
 	case "Azure":
-		return scmFromValues, true
+		if services, _ := valuesAt(values, "advanced.scm.azureDevOps.enabled"); services == true {
+			return scmAzureDevOps, true
+		}
+		return scmAzureDevOpsServer, true
 	}
 	if base, ok := valuesAt(values, "github.baseURL"); ok && base != "" && base != githubCom {
 		return scmGitHubEnterprise, true
@@ -282,7 +305,7 @@ func hasDexConnectors(values map[string]any) bool {
 // mapsAdminGroup reports that a group of the identity provider has the admin
 // role: the install then needs no --admin-email.
 func mapsAdminGroup(values map[string]any) (string, bool) {
-	value, _ := valuesAt(values, "identity.roleMapping")
+	value, _ := valuesAt(values, roleMappingPath)
 	mappings, _ := value.([]any)
 	for _, mapping := range mappings {
 		if asMap(mapping)["role"] == "admin" {
@@ -290,6 +313,28 @@ func mapsAdminGroup(values map[string]any) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// roleMappingPath is the list of groups and their roles. Two answers write it.
+const roleMappingPath = "identity.roleMapping"
+
+// mapsGroups reports values that map groups to roles themselves: helm takes the
+// list of the last file, so a mapping of the questions would get lost.
+func mapsGroups(values map[string]any) (string, bool) {
+	value, _ := valuesAt(values, roleMappingPath)
+	mappings, _ := value.([]any)
+	return "", len(mappings) > 0
+}
+
+// defaultRoleAnswer reads identity.defaultRole. Values that map groups and have no
+// default role give nobody else a role on purpose.
+func defaultRoleAnswer(values map[string]any) (string, bool) {
+	value, _ := valuesAt(values, "identity.defaultRole")
+	if role, _ := value.(string); role != "" {
+		return role, true
+	}
+	_, mapped := mapsGroups(values)
+	return defaultRoleNone, mapped
 }
 
 func dexGitHubOrg(values map[string]any) (string, bool) {
@@ -315,98 +360,53 @@ func dexGitLabClientID(values map[string]any) (string, bool) {
 	return text, true
 }
 
-// aiProviderNames maps the ai.providers types to the --ai-providers names.
-func aiProviderNames() map[string]string {
-	names := map[string]string{}
-	for name, kind := range aiProviderTypeOf {
-		names[kind] = name
-	}
-	return names
-}
-
+// aiProviders reads --ai-providers. It leaves out the types that no answer gives.
 func aiProviders(values map[string]any) (string, bool) {
 	if enabled, ok := valuesAt(values, "ai.enabled"); ok && enabled == false {
 		return "off", true
 	}
-	value, _ := valuesAt(values, "ai.providers")
-	providers, _ := value.([]any)
+	providers := providersOf(values)
 	if len(providers) == 0 {
-		if mode, _ := valuesAt(values, "ai.mode"); mode == string(AIModeNullifyGateway) {
-			return aiProviderNullify, true
-		}
-		return "", false
+		mode, _ := valuesAt(values, "ai.mode")
+		return aiProviderNullify, mode == string(AIModeNullifyGateway)
 	}
-	names := aiProviderNames()
-	var list []string
+	var names []string
 	for _, provider := range providers {
-		name, known := names[fmt.Sprint(asMap(provider)["type"])]
-		if !known {
-			return "", true
-		}
-		list = append(list, name)
-	}
-	return strings.Join(list, ","), true
-}
-
-// knownAIProviders returns the --ai-providers names of the providers that the
-// files name and the questions know.
-func knownAIProviders(values map[string]any) []string {
-	value, _ := valuesAt(values, "ai.providers")
-	providers, _ := value.([]any)
-	names := aiProviderNames()
-	var known []string
-	for _, provider := range providers {
-		if name := names[fmt.Sprint(asMap(provider)["type"])]; name != "" {
-			known = append(known, name)
+		if name := fmt.Sprint(asMap(provider)["type"]); slices.Contains(aiKindNames(anyAIKind), name) {
+			names = append(names, name)
 		}
 	}
-	return known
+	return strings.Join(names, ","), true
 }
 
-func providerValues(values map[string]any, kind string) map[string]any {
-	value, _ := valuesAt(values, "ai.providers")
-	providers, _ := value.([]any)
-	for _, provider := range providers {
-		if m := asMap(provider); m["type"] == kind {
-			return m
+func asMap(value any) map[string]any {
+	m, _ := value.(map[string]any)
+	return m
+}
+
+// valueTree reads values by their dotted path. A backslash keeps the next
+// dot in the key.
+type valueTree struct {
+	values map[string]any
+}
+
+func (v valueTree) get(path string) (any, bool) {
+	var current any = v.values
+	for _, key := range splitPath(path) {
+		m, ok := current.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		if current, ok = m[key]; !ok {
+			return nil, false
 		}
 	}
-	return nil
+	return current, true
 }
 
-func aiProviderField(kind, key string) func(map[string]any) (string, bool) {
-	return func(values map[string]any) (string, bool) {
-		provider := providerValues(values, kind)
-		if provider == nil || provider[key] == nil {
-			return "", false
-		}
-		return scalarText(provider[key])
-	}
-}
-
-func aiProviderSet(kind, key string) func(map[string]any) (string, bool) {
-	return func(values map[string]any) (string, bool) {
-		provider := providerValues(values, kind)
-		return "", provider != nil && provider[key] != nil
-	}
-}
-
-// gatewayModel reads --ai-model, id:inputUSD:outputUSD, from the first model
-// of the OpenAI-compatible provider.
-func gatewayModel(values map[string]any) (string, bool) {
-	provider := providerValues(values, "openai-compatible")
-	models, _ := provider["models"].([]any)
-	if len(models) == 0 {
-		return "", false
-	}
-	model := asMap(models[0])
-	id, idOK := scalarText(model["id"])
-	in, inOK := scalarText(asMap(model["pricing"])["input"])
-	out, outOK := scalarText(asMap(model["pricing"])["output"])
-	if !idOK || !inOK || !outOK {
-		return "", true
-	}
-	return id + ":" + in + ":" + out, true
+func (v valueTree) has(path string) bool {
+	_, ok := v.get(path)
+	return ok
 }
 
 // valuesAt returns the value at a dotted path. A backslash keeps the next
@@ -500,13 +500,9 @@ func (a *answers) answerFields() map[string]*string {
 func (a *answers) prefillFromValues(values map[string]any) {
 	a.valuesAnswered, a.valuesGiven = map[string]bool{}, map[string]string{}
 	a.otherConnectors = hasDexConnectors(values) && dexConnector(values, "github") == nil && dexConnector(values, "gitlab") == nil
-	if list, _ := aiProviders(values); list == "" {
-		a.valuesAIProviders = knownAIProviders(values)
-	}
+	a.valuesAI = providersOf(values)
 	allowPublicApp, _ := valuesAt(values, "exposure.allowPublicApp")
 	a.allowPublicApp = allowPublicApp == true
-	autofix, _ := valuesAt(values, "features.autofix")
-	a.autofixOff = autofix == false
 	temporalUser, _ := valuesAt(values, "advanced.temporal.postgresql.user")
 	a.temporalUser, _ = temporalUser.(string)
 	temporalSecret, _ := valuesAt(values, "advanced.temporal.postgresql.existingSecret")
@@ -540,11 +536,99 @@ func (a *answers) flagOverrides(f *pflag.FlagSet, files, wizard map[string]any) 
 		if _, inFiles := valuesAt(files, entry.path); !inFiles {
 			continue
 		}
+		if entry.path == roleMappingPath {
+			a.overrideGroup(overrides, files, entry.flag)
+			continue
+		}
 		if value, ok := valuesAt(wizard, entry.path); ok {
 			setPath(overrides, entry.path, value)
 		}
 	}
 	return overrides
+}
+
+// overrideGroup puts the group of flag in the mapping of the files, in place of
+// the groups that have its role there. The groups of the other roles stay.
+func (a *answers) overrideGroup(overrides, files map[string]any, flag string) {
+	value, ok := valuesAt(overrides, roleMappingPath)
+	if !ok {
+		value, _ = valuesAt(files, roleMappingPath)
+	}
+	list, _ := value.([]any)
+	for _, m := range a.givenGroups() {
+		if m.flag == flag {
+			others := slices.DeleteFunc(slices.Clone(list), func(item any) bool { return asMap(item)["role"] == m.role })
+			setPath(overrides, roleMappingPath, roleMappingWith(others, m.group, m.role))
+		}
+	}
+}
+
+// changedAnswers compares the answer flags on the command line with the values
+// of the installed release, else with the answers that setup saved. It returns
+// one line with the way to change it for each flag that differs, and the flags
+// that neither has.
+func changedAnswers(f *pflag.FlagSet, values map[string]any, saved map[string]string) (changed, unknown []string) {
+	compared := map[string]bool{}
+	for _, entry := range valuesAnswers {
+		flag := f.Lookup(entry.flag)
+		if compared[entry.flag] || flag == nil || !flag.Changed {
+			continue
+		}
+		compared[entry.flag] = true
+
+		installed, known := installedAnswer(entry.flag, values)
+		if !known {
+			installed, known = saved[entry.flag]
+		}
+		given := flag.Value.String()
+		switch {
+		case !known:
+			unknown = append(unknown, "--"+entry.flag)
+		case !sameAnswer(installed, given):
+			changed = append(changed, fmt.Sprintf("--%s (the release has %s)%s", entry.flag, withoutURLSecrets(installed), changeAnswer(entry, given)))
+		}
+	}
+	return changed, unknown
+}
+
+// installedAnswer reads the answer of flag from the values of a release.
+func installedAnswer(flag string, values map[string]any) (string, bool) {
+	for _, entry := range valuesAnswers {
+		if entry.flag != flag {
+			continue
+		}
+		if value, ok := entry.read(values); ok && value != "" {
+			return value, true
+		}
+	}
+	return "", false
+}
+
+// sameAnswer compares two answers as setup reads them: the space around the
+// items of a list and the slash at the end of a URL mean nothing.
+func sameAnswer(a, b string) bool {
+	items := func(answer string) []string {
+		list := strings.Split(answer, ",")
+		for i, item := range list {
+			list[i] = strings.TrimSuffix(strings.TrimSpace(item), "/")
+		}
+		return list
+	}
+	return slices.Equal(items(a), items(b))
+}
+
+// changeAnswer names the command that gives the installed release the answer.
+func changeAnswer(entry valuesAnswer, given string) string {
+	given = withoutURLSecrets(given)
+	switch {
+	case entry.scalar:
+		return ": nullify selfhosted config set " + shellWord(entry.path+"="+given)
+	case strings.HasPrefix(entry.path, "ai"):
+		return ": nullify selfhosted config set --" + entry.flag + " " + shellWord(given)
+	case entry.path != "":
+		return ": nullify selfhosted config set " + entry.path + "=<value>"
+	}
+	return ": see nullify selfhosted config show"
 }
 
 // referencedNames returns every string in the values: the names of the

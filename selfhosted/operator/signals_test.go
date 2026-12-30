@@ -93,12 +93,18 @@ func TestASecondSignalStopsTheCleanup(t *testing.T) {
 	<-sig.run.Done()
 	require.True(t, sig.interrupted())
 	require.NoError(t, sig.cleanup.Err())
+	done := make(chan error, 1)
 	go func() {
-		time.Sleep(500 * time.Millisecond)
-		signals <- os.Interrupt
+		done <- resumeWorkloads(sig.cleanup, k, "45m")
 	}()
+	require.Eventually(t, func() bool {
+		log, err := os.ReadFile(calls)
+		return err == nil && bytes.Contains(log, []byte("rollout status"))
+	}, 10*time.Second, 10*time.Millisecond)
+
 	started := time.Now()
-	err := resumeWorkloads(sig.cleanup, k, "45m")
+	signals <- os.Interrupt
+	err := <-done
 
 	require.ErrorIs(t, err, ErrCommand)
 	require.Less(t, time.Since(started), 10*time.Second)

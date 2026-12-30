@@ -42,6 +42,8 @@ func writeToolCases(t mcpgo.Tool) ([]toolCase, string) {
 		args = map[string]any{"provider": "AWS", "account_ids": []string{shapeArg}}
 	case "nullify_create_threat_investigation":
 		args = map[string]any{"title": "Compatibility fixture", "description": "Fixture", "severity": "high", "advice": "Fixture", "ecosystem": "npm", "keywords": "fixture", "cvss": 7.0, "cve_ids": "CVE-2000-0001", "article_links": "https://example.invalid/fixture"}
+	case "nullify_request_package_exception":
+		args = map[string]any{"ecosystem": "npm", "name": "compat-package", "version": "1.0.0"}
 	case "nullify_save_memory":
 		args = map[string]any{"content": "Compatibility fixture", "title": "Fixture"}
 	case "nullify_retract_memory":

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -56,6 +57,7 @@ func isOutcome(err error) bool {
 // UpgradeCheck is the data of upgrade --check and of an upgrade without a
 // target.
 type UpgradeCheck struct {
+	indexOrigin
 	Installed string `json:"installed"`
 	// Next is the release that upgrade without --to installs.
 	Next string `json:"next,omitempty"`
@@ -73,6 +75,8 @@ type UpgradeCheck struct {
 	NoPath bool `json:"noPath,omitempty"`
 	// MinUpgradeFrom is the minUpgradeFrom of Latest when NoPath is true.
 	MinUpgradeFrom string `json:"minUpgradeFrom,omitempty"`
+	// RequiredActions are what a person does before the upgrade to Next.
+	RequiredActions []RequiredAction `json:"requiredActions,omitempty"`
 	// Withdrawn is why Nullify withdrew the installed release.
 	Withdrawn string `json:"withdrawn,omitempty"`
 	// Values is the result of upgrade --check when it renders the chart of
@@ -184,16 +188,142 @@ func upgradePath(index *release.Index, installed string) []string {
 
 // checkUpgrade compares the installed release with the release index of the
 // licence.
-func checkUpgrade(ctx context.Context, k *kube, src releaseSource) (UpgradeCheck, error) {
+func checkUpgrade(ctx context.Context, k *kube, src releaseSource, now time.Time) (UpgradeCheck, error) {
 	installed, err := installedVersion(ctx, k)
 	if err != nil {
 		return UpgradeCheck{}, err
 	}
 	index, err := src.Index(ctx)
 	if err != nil {
-		return UpgradeCheck{}, fmt.Errorf("%w. On an air-gapped install, import the release bundle first: nullify selfhosted bundle import <nullify-<version>-offline.tar>", err)
+		return UpgradeCheck{}, fmt.Errorf("%w. On an air-gapped install, import the release bundle first: nullify selfhosted bundle import <nullify-<version>-offline-<arch>.tar>", err)
 	}
-	return compareIndex(index, installed), nil
+	check := compareIndex(index, installed)
+	check.indexOrigin = newIndexOrigin(src.Origin(), index, now)
+	if check.Next != "" {
+		check.RequiredActions = requiredActions(ctx, src, index, installed, check.Next)
+	}
+	return check, nil
+}
+
+// RequiredAction is a step that a person does before an upgrade to Version or later.
+type RequiredAction struct {
+	Version string `json:"version"`
+	Action  string `json:"action"`
+}
+
+// requiredActions returns the actions of each release after from up to to. A
+// release whose release.json the CLI cannot read is an action itself.
+func requiredActions(ctx context.Context, src releaseSource, index *release.Index, from, to string) []RequiredAction {
+	var actions []RequiredAction
+	for _, entry := range index.Between(from, to) {
+		m, err := src.Manifest(ctx, entry.Version)
+		if err != nil {
+			actions = append(actions, RequiredAction{entry.Version, fmt.Sprintf("the actions of this release cannot be read, so read its release notes: %v", err)})
+			continue
+		}
+		if m.Upgrade == nil {
+			continue
+		}
+		for _, action := range m.Upgrade.RequiredActions {
+			actions = append(actions, RequiredAction{entry.Version, action})
+		}
+	}
+	return actions
+}
+
+func printRequiredActions(w io.Writer, actions []RequiredAction) {
+	if len(actions) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintln(w, "Required actions before the upgrade:")
+	for _, action := range actions {
+		_, _ = fmt.Fprintln(w, "  - "+action.Version+": "+action.Action)
+	}
+}
+
+const acceptActionsFlag = "accept-required-actions"
+
+// confirmActions asks whether the required actions of the upgrade to release
+// to are done. accepted is the release of --accept-required-actions. Nobody can
+// answer without a terminal or with --yes.
+func confirmActions(ctx context.Context, k *kube, in io.Reader, to, accepted string, yes bool, actions []RequiredAction) error {
+	if len(actions) == 0 || accepted == to {
+		return nil
+	}
+	if yes || noTerminal(in) {
+		return fmt.Errorf("%w: do the required actions of the upgrade to %s that are listed above, then run the same command with --%s %s. Nothing changed", ErrPersonNeeded, to, acceptActionsFlag, to)
+	}
+	_, _ = fmt.Fprintf(k.stdout, "Are the required actions above done? Type the target release (%s) to continue: ", to)
+	return untilDone(ctx.Done(), func() error { return confirm(in, to) })
+}
+
+// noteOldBackups names the backups that earlier upgrades wrote to the default
+// folder of this machine, and deletes them with remove. It leaves out the one in
+// keep, the backup of this upgrade.
+func noteOldBackups(ctx context.Context, k *kube, keep string, remove bool) error {
+	id, err := clusterID(ctx, k)
+	if err != nil {
+		return err
+	}
+	dir, err := installDir(k, id)
+	if err != nil {
+		return err
+	}
+	folder := filepath.Join(dir, "backups")
+	if _, err := os.Stat(folder); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	backups, err := listBackups(folder)
+	if err != nil {
+		return err
+	}
+	backups = slices.DeleteFunc(backups, func(b listedBackup) bool {
+		return b.Manifest.Release != k.release || keep != "" && (keep == b.Path || strings.HasPrefix(keep, b.Path+string(filepath.Separator)))
+	})
+	if len(backups) == 0 {
+		return nil
+	}
+
+	var size int64
+	var lines []string
+	for _, b := range backups {
+		bytes, err := folderSize(b.Path)
+		if err != nil {
+			return err
+		}
+		size += bytes
+		lines = append(lines, fmt.Sprintf("  %s (%d MiB)", b.Path, bytes>>20))
+		if remove {
+			if err := os.RemoveAll(b.Path); err != nil {
+				return fmt.Errorf("delete the old backup %s: %w", b.Path, err)
+			}
+		}
+	}
+	what := "backups of earlier upgrades on this machine: %d (%d MiB). The database dumps in them are not encrypted. Delete those that you do not need, or run the next upgrade with --delete-old-backups:\n%s\n"
+	if remove {
+		what = "deleted backups of earlier upgrades: %d (%d MiB)\n%s\n"
+	}
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: "+what, len(backups), size>>20, strings.Join(lines, "\n"))
+	return nil
+}
+
+func folderSize(dir string) (int64, error) {
+	var size int64
+	err := filepath.WalkDir(dir, func(_ string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		size += info.Size()
+		return nil
+	})
+	if err != nil {
+		return 0, fmt.Errorf("read the size of %s: %w", dir, err)
+	}
+	return size, nil
 }
 
 // compareIndex compares the installed release with the release index.
@@ -238,15 +368,23 @@ func (c UpgradeCheck) print(w io.Writer) {
 			c.Installed, c.Latest, c.MinUpgradeFrom, c.Installed, c.Installed)
 		return
 	}
+	if c.UpToDate && c.IndexStale {
+		_, _ = fmt.Fprintf(w, "The %s has no release after %s. %s\n", c.describe(), c.Installed, staleIndexNote)
+		return
+	}
 	if c.UpToDate {
-		_, _ = fmt.Fprintf(w, "Release %s is up to date (the newest release of the licence is %s).\n", c.Installed, firstNonEmpty(c.Latest, c.Installed))
+		_, _ = fmt.Fprintf(w, "Release %s is up to date (the newest release of the licence is %s; %s).\n", c.Installed, firstNonEmpty(c.Latest, c.Installed), c.describe())
 		return
 	}
 	security := ""
 	if c.SecurityFix {
 		security = " It includes security fixes."
 	}
-	_, _ = fmt.Fprintf(w, "Release %s is installed; release %s is available.%s\n", c.Installed, c.Next, security)
+	_, _ = fmt.Fprintf(w, "Release %s is installed; release %s is available (%s).%s\n", c.Installed, c.Next, c.describe(), security)
+	if c.IndexStale {
+		_, _ = fmt.Fprintln(w, staleIndexNote)
+	}
+	printRequiredActions(w, c.RequiredActions)
 	switch c.Values {
 	case valuesAccepted:
 		_, _ = fmt.Fprintf(w, "The chart of release %s accepts the values of the install.\n", c.Next)

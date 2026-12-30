@@ -7,8 +7,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/nullify-platform/cli/internal/lib"
 )
 
 var errDestination = errors.New("cannot verify the Git push destinations")
@@ -180,6 +183,43 @@ func (g localGit) destinations(ctx context.Context, target string) ([]string, er
 	return urls, nil
 }
 
+// unreadAddress names only the host, because the address can hold a credential.
+func unreadAddress(raw string) string {
+	const message = "The push address has a form that Nullify does not read"
+	remote, ok := lib.ParseRemote(raw)
+	if !ok {
+		return message + "."
+	}
+	return message + ": " + remote.Host
+}
+
+// LocalPath reports whether a push address is a folder on this computer.
+func LocalPath(address string) bool {
+	address = strings.TrimPrefix(address, "file://")
+	return strings.HasPrefix(address, "./") || strings.HasPrefix(address, "../") ||
+		filepath.IsAbs(address) && !strings.HasPrefix(filepath.ToSlash(address), "//")
+}
+
+// LocalDestination reports whether every push address of target is a folder on this computer.
+func LocalDestination(ctx context.Context, dir, target string) bool {
+	git := localGit{dir: dir}
+	if LocalPath(target) {
+		cfg, err := git.settings(ctx)
+		if err != nil {
+			return false
+		}
+		for key := range cfg.values {
+			if strings.HasPrefix(key, "remote."+target+".") {
+				return false
+			}
+		}
+		address, err := cfg.resolveURL(target)
+		return err == nil && LocalPath(address)
+	}
+	urls, err := git.destinations(ctx, target)
+	return err == nil && len(urls) > 0 && !slices.ContainsFunc(urls, func(u string) bool { return !LocalPath(u) })
+}
+
 // CheckDestinations resolves all push URLs without starting a transport.
 func (p Policy) CheckDestinations(ctx context.Context, dir, target string, single bool) Decision {
 	if !p.Destination.Enabled() && !single {
@@ -198,7 +238,12 @@ func (p Policy) CheckDestinations(ctx context.Context, dir, target string, singl
 		return b.finish()
 	}
 	for _, raw := range urls {
-		if !approved(Repository(raw), p.Owners) {
+		repo := Repository(raw)
+		if repo == "" {
+			b.add(Finding{"destination", unreadAddress(raw)}, Off)
+			return b.finish()
+		}
+		if !approved(repo, p.Owners) {
 			b.add(Finding{"destination", "The push destination is outside the approved repository owners."}, Off)
 			return b.finish()
 		}

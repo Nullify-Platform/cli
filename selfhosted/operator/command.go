@@ -10,11 +10,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
 )
 
 // settings are the flags shared by every subcommand, and the options of the
@@ -30,6 +32,8 @@ type settings struct {
 	version     string
 	opts        Options
 	g           globalOptions
+	// facts are those of the release that the running command changes.
+	facts chartFacts
 	// nodeAutoscaler is --node-autoscaler.
 	nodeAutoscaler bool
 	// targetGiven is true when a flag or the environment, and not only the
@@ -57,11 +61,17 @@ func settingFromEnv(flag, env, fallback string) string {
 
 // kube returns the cluster client for a command and prints its target. A
 // command that changes the cluster needs an explicit kubeconfig context
-// (--kube-context, $K8S_CONTEXT or the install profile), and with --host it
-// refuses a release that serves another API address.
+// (--kube-context, $K8S_CONTEXT or the install profile) and a release that
+// checkInstalledRelease accepts.
 func (s *settings) kube(cmd *cobra.Command) (*kube, error) {
 	if err := requireTools("helm", "kubectl"); err != nil {
 		return nil, err
+	}
+	if s.kubeconfig == "" {
+		var err error
+		if s.kubeconfig, err = inClusterKubeconfig(serviceAccountDir); err != nil {
+			return nil, err
+		}
 	}
 	k := &kube{
 		context:     settingFromEnv(s.kubeContext, "K8S_CONTEXT", ""),
@@ -96,29 +106,31 @@ func (s *settings) kube(cmd *cobra.Command) (*kube, error) {
 	if err := s.checkCluster(cmd, k); err != nil {
 		return nil, err
 	}
-	if writes && s.g.host != "" {
-		if err := s.checkReleaseHost(cmd.Context(), k); err != nil {
+	if writes {
+		if err := s.checkInstalledRelease(cmd.Context(), k); err != nil {
 			return nil, err
 		}
 	}
 	return k, nil
 }
 
-// checkReleaseHost refuses a release that serves another API address than
-// --host. A release without its facts ConfigMap is not installed yet and
-// passes. Facts that cannot be read refuse the command, because the check
-// cannot tell that --host and the context are the same install.
-func (s *settings) checkReleaseHost(ctx context.Context, k *kube) error {
-	info, err := releaseInfo(ctx, k)
-	if err != nil {
-		if strings.Contains(err.Error(), "NotFound") {
-			return nil
-		}
-		return fmt.Errorf("%w: cannot read the API address of release %s from ConfigMap %s to compare it with --host: %w. Nothing changed. "+
-			"Check that the context can read ConfigMaps in namespace %s, or run the command without --host",
-			ErrInvalidOption, k.release, name(k.release, "operator"), err, k.namespace)
+// checkInstalledRelease refuses to change a release that this CLI cannot
+// operate, or that serves another API address than --host. A release without
+// its facts ConfigMap is not installed yet and passes. Facts that cannot be
+// read refuse the command, because they can be those of such a release.
+func (s *settings) checkInstalledRelease(ctx context.Context, k *kube) error {
+	facts, err := readFacts(ctx, k)
+	if errors.Is(err, errNoFacts) {
+		return nil
 	}
-	return s.checkHost(info.PublicURL.API)
+	if err != nil {
+		return fmt.Errorf("%w. Nothing changed. The CLI must read ConfigMap %s in namespace %s before it changes the release", err, name(k.release, "operator"), k.namespace)
+	}
+	s.facts = facts
+	if err := facts.checkCLI(s.opts.CLIVersion); err != nil {
+		return fmt.Errorf("%w. Nothing changed", err)
+	}
+	return s.checkHost(facts.PublicURL["api"])
 }
 
 // checkCluster refuses the context of the selected install profile when it
@@ -240,7 +252,7 @@ Guide: https://docs.nullify.ai/self-hosted`,
 	}
 	flags := cmd.PersistentFlags()
 	flags.StringVar(&s.kubeContext, "kube-context", "", "kubeconfig context (default the current context; a command that changes the cluster needs it, $K8S_CONTEXT or an install profile)")
-	flags.StringVar(&s.kubeconfig, "kubeconfig", "", "kubeconfig file (default $KUBECONFIG or ~/.kube/config)")
+	flags.StringVar(&s.kubeconfig, "kubeconfig", "", "kubeconfig file (default $KUBECONFIG or ~/.kube/config; in a Pod without one, the context in-cluster of its ServiceAccount)")
 	flags.StringVar(&s.namespace, "namespace", "", "release namespace (default nullify)")
 	flags.StringVar(&s.release, "release", "", "Helm release name (default nullify)")
 	flags.StringVar(&s.chart, "chart", "", "chart directory, archive or OCI reference (default the recorded chart source of the release)")
@@ -269,7 +281,9 @@ Guide: https://docs.nullify.ai/self-hosted`,
 		backupCommand(s),
 		restoreCommand(s),
 		uninstallCommand(s),
+		keysCommand(s),
 		supportBundleCommand(s),
+		accessCommand(s),
 		licenseCommand(s),
 	)
 	cmd.AddCommand(maintenanceCommands(s)...)
@@ -286,10 +300,8 @@ func doctorCommand(s *settings) *cobra.Command {
 			"RuntimeClasses, ingress and the Secrets and ConfigMaps the values name, with the values of -f files\n" +
 			"or of the installed release; with -f, helm renders the chart, which refuses wrong values. It checks the platform\n" +
 			"value and that every Secret of nullify selfhosted secrets init has its keys. It sends each AI provider with an API key\n" +
-			"Secret a model list request from this machine, which costs nothing, to catch a rejected key. On an installed release it also checks\n" +
-			"the release, workloads (with those of the features the values turn on), migrations, wrapping key and the age of the vulnerability data.\n" +
-			"It checks PostgreSQL from a temporary Pod: the version, TLS, the extensions (pgvector, pg_trgm, btree_gin, btree_gist), a query with\n" +
-			"vector, the rights of the owner role, the connections, and long or blocked transactions. Before an install it checks an external\n" +
+			"Secret a model list request from this machine, which costs nothing, to catch a rejected key. On an installed release it also\n" +
+			"makes every check of nullify selfhosted health. Before an install it checks an external\n" +
 			"database. It also proves that the cloud accepts each ServiceAccount with a cloud identity, and tests\n" +
 			"that a Pod with the labels of a sandbox cannot reach the Kubernetes API, the nodes or the metadata service. --no-pods leaves them out.\n" +
 			"--in-cluster also probes the other dependencies from a Pod, and downloads a signed object store URL from a Pod of each kind.\n" +
@@ -320,7 +332,7 @@ func doctorCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			installed, err := k.releaseInstalled(ctx)
+			record, err := k.installRecord(ctx)
 			if err != nil {
 				r := &report{out: k.stdout, interrupted: interrupted}
 				if checkCluster(ctx, k, r) {
@@ -328,6 +340,7 @@ func doctorCommand(s *settings) *cobra.Command {
 				}
 				return r.result()
 			}
+			installed := record != recordNone
 			var values *chartValues
 			if installed && len(s.values) == 0 {
 				values, err = installedRelease(ctx, k)
@@ -341,10 +354,14 @@ func doctorCommand(s *settings) *cobra.Command {
 				}
 				if err == nil {
 					defer cleanup()
-					values, err = plannedRelease(ctx, k, s.releaseOptions(releaseOptions{}, chart), installed)
+					values, err = plannedRelease(ctx, k, s.releaseOptions(releaseOptions{}, chart), record == recordHelm)
 				}
 			}
 			r := &report{out: k.stdout, interrupted: interrupted}
+			if installed {
+				owner, _ := detectReleaseOwner(ctx, k)
+				r.revise = owner.reviseFix
+			}
 			if err != nil {
 				checkCluster(ctx, k, r)
 				r.fail("chart values", err.Error())
@@ -372,18 +389,11 @@ func doctorCommand(s *settings) *cobra.Command {
 						return err
 					}
 				}
-				health(ctx, k, values, r)
-				if values.Advanced.VulnDatabase.Enabled {
-					checkVulnDatabase(ctx, k, r)
+				if checkRelease(ctx, k, r) {
+					releaseChecks(ctx, k, values, releaseCheckOptions{pods: !noPods, inCluster: inCluster}, r)
 				}
 				if !noPods {
-					checkInstalledDatabase(ctx, k, values, r)
 					checkInstalledPods(ctx, k, values, len(s.values) == 0, r)
-				}
-				if inCluster && !noPods {
-					probeDependencies(ctx, k, values, r)
-					checkBlobStore(ctx, k, values, r)
-					checkObjectStorePaths(ctx, k, values, r)
 				}
 				if drain && interrupted() == nil {
 					// A row can name a Deployment that is deleted: no signal hides it.
@@ -398,10 +408,7 @@ func doctorCommand(s *settings) *cobra.Command {
 					why, next = "the release is not installed", "run doctor after the install"
 				}
 				sandboxesNotChecked(r, why, next)
-				if installed {
-					r.notChecked(sandboxStartsCheck, why, next)
-				}
-				if inCluster {
+				if inCluster && !installed {
 					r.notChecked("in-cluster dependencies", why, next+", with --in-cluster")
 				}
 			}
@@ -443,11 +450,13 @@ func healthCommand(s *settings) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "health",
 		Short: "Check that the installed release is healthy, as one table; exit 1 on any failure",
-		Long: "health checks the rollout of every Deployment and StatefulSet, crash loops, PostgreSQL (version, TLS,\n" +
-			"pgvector and the other extensions, privileges, connections), the migrations and every bucket with\n" +
-			"k8s-preflight in a toolbox Pod, the AI providers, Temporal and its namespace, the freshness of the\n" +
-			"vulnerability data, the AI gateway, certificate expiry, Jobs pending over 10 minutes, volume usage\n" +
-			"and the gitmirror volumes. In relay mode it also reads the webhook and the recorded deliveries of the\n" +
+		Long: "health checks that every workload of the chart exists, is not stopped and rolled out, crash loops, the\n" +
+			"migrations, the wrapping key, the CronJobs, the backups, the last upgrade and the running work, and that the API\n" +
+			"and the public address answer. From one toolbox Pod it checks PostgreSQL (version, TLS, pgvector and the other\n" +
+			"extensions, privileges, connections, the sign-ins of the roles), every bucket, the AI providers and Temporal.\n" +
+			"It checks the freshness of the vulnerability data, the AI gateway, certificate expiry, Jobs pending over 10\n" +
+			"minutes, the use of every volume and the git mirror. doctor makes the same checks and those of the cluster and\n" +
+			"the values. In relay mode it also reads the webhook and the recorded deliveries of the\n" +
 			"GitHub App from GitHub. --watch runs the checks again at that interval until interrupted; with\n" +
 			"--output json it prints one envelope per run.",
 		Args: cobra.NoArgs,
@@ -536,7 +545,6 @@ func installCommand(s *settings) *cobra.Command {
 			var claims *LicenseClaims
 			if lic != nil {
 				claims = &lic.claims
-				a.licensePentests = slices.Contains(lic.claims.Products, productPentest)
 				if s.installProfileFor(lic.claims).CanCallDistribution() {
 					options.managedPullValues = func(values *chartValues, files map[string]any) (map[string]any, error) {
 						return s.managedPullValues(lic.claims, values, files)
@@ -689,7 +697,7 @@ func testCommand(s *settings) *cobra.Command {
 }
 
 // restoreRepeatFlags are the flags that a repeat of a restore needs again.
-var restoreRepeatFlags = []string{"chart", "version", "secrets-key", "rehearsal", "force", "replace-installation", "license", "release-key-file", "dist-url"}
+var restoreRepeatFlags = []string{"chart", "version", "secrets-key", "rehearsal", "force", "replace-installation", syncOffFlag, "license", "release-key-file", "dist-url"}
 
 func restoreCommand(s *settings) *cobra.Command {
 	o := restoreOptions{}
@@ -702,11 +710,15 @@ func restoreCommand(s *settings) *cobra.Command {
 			"when it is absent, then restores the database dumps. Restore the object store buckets first.\n" +
 			"Without --secrets-key it looks for the private key that setup saved on this machine and names the file it uses.\n" +
 			"restore --stamp restores an in-cluster backup with the chart's restore Job.\n" +
+			"restore --point-in-time takes the databases of an installed release with CloudNativePG back to a time of their\n" +
+			"archive (or latest, the end of the archive). It deletes the PostgreSQL cluster and makes it again from the archive.\n" +
 			"Use --from with --secrets-only to apply only the key Secrets before a provider snapshot recovery.\n" +
-			"Both suspend the CronJobs, stop the Deployments, Jobs and an in-cluster Temporal that keeps its data in\n" +
-			"PostgreSQL, restore, upgrade the release so the migrations bring the schema forward, and put the\n" +
-			"CronJobs and replicas back. A restore that failed continues when you run it again: it keeps databases that\n" +
-			"it already restored, unless you add --restore-again.\n" +
+			"Each of them suspends the CronJobs, stops the Deployments, Jobs and an in-cluster Temporal that keeps its data in\n" +
+			"PostgreSQL, restores, upgrades the release so the migrations bring the schema forward, and puts the\n" +
+			"CronJobs and replicas back. A new release starts its workloads only after its databases are restored. With\n" +
+			"--rehearsal, the restored copy only reads: nothing in it scans, comments, sends messages or reports use.\n" +
+			"A restore that failed continues when you run it again: it keeps databases that it already restored, and waits\n" +
+			"for a restore Job that still runs, unless you add --restore-again.\n" +
 			"Without --apply, restore only reads the backup and prints what it would restore. A restore of the databases\n" +
 			"and --secrets-only --force replace data: they need --confirm-release with the value that the preview\n" +
 			"prints, or that value typed on a terminal; --yes does not confirm them. --secrets-only --only-missing adds\n" +
@@ -716,21 +728,36 @@ func restoreCommand(s *settings) *cobra.Command {
 			"refuses while that installation is connected. Data that is not of this release needs --replace-installation.\n" +
 			"For a test on another cluster, use --rehearsal with -f and the address of another database server.",
 		Example: "  nullify selfhosted restore --from ./backup-1.3.2\n" +
-			"  nullify selfhosted restore --from ./backup-1.3.2 --secrets-key ./key.pem --confirm-release nullify/nullify@3f2a9c1b --apply",
+			"  nullify selfhosted restore --from ./backup-1.3.2 --secrets-key ./key.pem --confirm-release nullify/nullify@3f2a9c1b --apply\n" +
+			"  nullify selfhosted restore --point-in-time 2026-11-30T10:00:00Z",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			k, err := s.destructiveKube(cmd)
 			if err != nil {
 				return err
 			}
-			if (o.from == "") == (o.stamp == "") {
-				return fmt.Errorf("%w: give one of --from and --stamp", ErrInvalidOption)
+			sources := 0
+			for _, source := range []string{o.from, o.stamp, o.pointInTime} {
+				if source != "" {
+					sources++
+				}
+			}
+			if sources != 1 {
+				return fmt.Errorf("%w: give one of --from, --stamp and --point-in-time", ErrInvalidOption)
+			}
+			if o.pointInTime != "" {
+				if o.force || o.secretsKey != "" || o.replaceInstallation != "" {
+					return fmt.Errorf("%w: --point-in-time keeps the Secrets and the installation, so it goes with no --force, --secrets-key or --replace-installation", ErrInvalidOption)
+				}
+				if o.pointInTime, err = parsePoint(o.pointInTime, s.now()); err != nil {
+					return err
+				}
 			}
 			if o.rehearsal && (o.from == "" || o.secretsOnly || o.replaceInstallation != "") {
 				return fmt.Errorf("%w: --rehearsal restores the data of --from into other databases, so it goes with no --stamp, --secrets-only or --replace-installation", ErrInvalidOption)
 			}
-			if len(s.values) > 0 && !o.rehearsal {
-				return fmt.Errorf("%w: restore uses the values of the backup, or those of the installed release. Values files (-f) go only with --rehearsal", ErrInvalidOption)
+			if _, err := os.Stat(filepath.Join(o.from, "values.yaml")); len(s.values) > 0 && !o.rehearsal && (o.from == "" || err == nil) {
+				return errChangedValues(k)
 			}
 			if o.onlyMissing && (!o.secretsOnly || o.force) {
 				return fmt.Errorf("%w: --only-missing goes with --secrets-only and without --force", ErrInvalidOption)
@@ -753,6 +780,9 @@ func restoreCommand(s *settings) *cobra.Command {
 				defer cleanup()
 				o.chart = chart
 			}
+			if !apply && o.pointInTime != "" {
+				return previewPointInTime(cmd, k, o)
+			}
 			if !apply {
 				return previewRestore(cmd, k, o)
 			}
@@ -765,6 +795,9 @@ func restoreCommand(s *settings) *cobra.Command {
 					return err
 				}
 			}
+			if o.pointInTime != "" {
+				return restorePointInTime(cmd.Context(), k, cmd.InOrStdin(), o)
+			}
 			return restore(cmd.Context(), k, cmd.InOrStdin(), o)
 		},
 	}
@@ -775,8 +808,10 @@ func restoreCommand(s *settings) *cobra.Command {
 	f.BoolVar(&o.secretsOnly, "secrets-only", false, "with --from, restore only the key Secrets without installing, upgrading or stopping workloads")
 	f.BoolVar(&o.onlyMissing, "only-missing", false, "with --secrets-only, add only the Secrets and keys that the cluster lacks, and keep every value that it has")
 	f.StringVar(&o.stamp, "stamp", "", "restore the in-cluster backup of this CronJob run (a folder of <backup.bucket>/snapshots/) with the chart's restore Job")
+	f.StringVar(&o.pointInTime, "point-in-time", "", "take the databases of an installed release with CloudNativePG back to this RFC 3339 time of their archive, or to its end with "+latestPoint)
 	f.BoolVar(&o.restoreAgain, "restore-again", false, "restore the databases although an earlier run of this restore did: the data written since then is lost")
 	f.BoolVar(&o.force, "force", false, "replace Secrets whose data differs from the backup")
+	f.BoolVar(&o.syncOff, syncOffFlag, false, syncOffUsage)
 	f.BoolVar(&o.rehearsal, "rehearsal", false, "with --from, restore a copy for a test: -f adds values files over the saved values, and the restore refuses a database server or a bucket of the backup's installation")
 	f.StringVar(&o.replaceInstallation, "replace-installation", "", "replace the data that another installation has in the target databases: the install id or the server that the refusal names")
 	confirmReleaseFlag(f, &confirmRelease)
@@ -785,21 +820,28 @@ func restoreCommand(s *settings) *cobra.Command {
 
 // restorePreview is the data of restore without --apply.
 type restorePreview struct {
-	Apply       bool            `json:"apply"`
-	Context     string          `json:"context"`
-	Release     string          `json:"release"`
-	Namespace   string          `json:"namespace"`
-	From        string          `json:"from,omitempty"`
-	Stamp       string          `json:"stamp,omitempty"`
-	SecretsOnly bool            `json:"secretsOnly,omitempty"`
-	Backup      *backupManifest `json:"backup,omitempty"`
+	Apply     bool   `json:"apply"`
+	Context   string `json:"context"`
+	Release   string `json:"release"`
+	Namespace string `json:"namespace"`
+	From      string `json:"from,omitempty"`
+	Stamp     string `json:"stamp,omitempty"`
+	// PointInTime is the target of --point-in-time. EarliestPoint and
+	// NewestBaseBackup tell what the archive holds.
+	PointInTime      string          `json:"pointInTime,omitempty"`
+	EarliestPoint    *time.Time      `json:"earliestPoint,omitempty"`
+	NewestBaseBackup *time.Time      `json:"newestBaseBackup,omitempty"`
+	SecretsOnly      bool            `json:"secretsOnly,omitempty"`
+	Backup           *backupManifest `json:"backup,omitempty"`
 	// KeepsDatabases is true when an earlier run of this restore already
 	// restored the databases.
 	KeepsDatabases bool `json:"keepsDatabases,omitempty"`
 	// Target names the cluster and the database servers.
 	Target string `json:"target,omitempty"`
-	// Note tells that the backup does not hold a separate runtime database.
-	Note string `json:"note,omitempty"`
+	// ChangedValues are the paths of the values that the installed release has
+	// and the backup has not, or the other way round. The restore keeps those of
+	// the release.
+	ChangedValues []string `json:"changedValues,omitempty"`
 	// MissingDatabases do not exist: the restore makes them.
 	MissingDatabases []string `json:"missingDatabases,omitempty"`
 	// MissingObjects are the Secrets and ConfigMaps to make before the restore.
@@ -848,6 +890,13 @@ func previewRestore(cmd *cobra.Command, k *kube, o restoreOptions) error {
 			return err
 		}
 		preview.SecretsKeyChecked, preview.SecretsKey = key != "", key
+		if !o.secretsOnly {
+			removeValues, err := o.readSavedValues(secrets)
+			defer removeValues()
+			if err != nil {
+				return err
+			}
+		}
 		what := "the key Secrets and the databases " + strings.Join(manifest.Databases, ", ")
 		if o.secretsOnly {
 			what = "the key Secrets"
@@ -878,13 +927,20 @@ func previewRestore(cmd *cobra.Command, k *kube, o restoreOptions) error {
 		text = fmt.Sprintf("dry run: would keep the databases of release %s in namespace %s, because an earlier run of this restore restored them at %s, and finish the other steps\n",
 			k.release, k.namespace, prior.step(stepRestore).At.Format(time.RFC3339))
 	}
+	earlier, err := readRestoreJob(cmd.Context(), k, o.earlierJob(prior))
+	if err != nil {
+		return err
+	}
+	if earlier != nil && !keepData {
+		text += fmt.Sprintf("note: Job %s of an earlier run of this restore runs or completed: the restore waits for it and does not load the backup again\n", earlier.Metadata.Name)
+	}
 	if !o.secretsOnly {
 		if err := previewRestoreTarget(cmd.Context(), k, o, secrets, &preview); err != nil {
 			return err
 		}
 		text += preview.Target + "\n"
-		if preview.Note != "" {
-			text += "note: " + preview.Note + "\n"
+		if len(preview.ChangedValues) > 0 {
+			text += "note: the release keeps its values, which differ from those of the backup in " + strings.Join(preview.ChangedValues, ", ") + "\n"
 		}
 		if preview.Warning != "" {
 			text += preview.Warning + "\n"
@@ -921,17 +977,28 @@ func previewMissingSecrets(ctx context.Context, k *kube, manifest backupManifest
 // rehearsal. For an installed release a short-lived Pod asks the servers which
 // databases exist.
 func previewRestoreTarget(ctx context.Context, k *kube, o restoreOptions, secrets []savedSecret, preview *restorePreview) error {
-	installed, err := k.releaseInstalled(ctx)
+	record, err := restoreRecord(ctx, k)
 	if err != nil {
 		return err
 	}
+	installed := record != recordNone
 	if installed && len(o.values) > 0 {
-		return errRehearsalInstalled(k)
+		return o.errInstalledValues(k)
 	}
-	if !installed && o.stamp != "" {
-		return fmt.Errorf("%w: %s in namespace %s", ErrReleaseMissing, k.release, k.namespace)
+	if record != recordHelm && o.stamp != "" {
+		return stampNeedsHelm(ctx, k, o.stamp)
 	}
-	if backup := preview.Backup; backup != nil {
+	if record == recordHelm && o.savedValues != "" {
+		if preview.ChangedValues, err = changedSinceBackup(ctx, k, o.savedValues); err != nil {
+			return err
+		}
+	}
+	if !installed {
+		if err := o.checkSavedValues(k); err != nil {
+			return err
+		}
+	}
+	if backup := preview.Backup; backup != nil && record != recordFacts {
 		if o.chart, err = restoreChart(ctx, k, o.chart, backup.ChartVersion, installed); err != nil {
 			return err
 		}
@@ -954,10 +1021,7 @@ func previewRestoreTarget(ctx context.Context, k *kube, o restoreOptions, secret
 	}
 	unread := err
 	if !installed && !o.rehearsal {
-		preview.Warning = sharedBackupWarning(k, values)
-	}
-	if server := values.runtimeServer(); server != "" {
-		preview.Note = runtimeRestoreNote(server, installed)
+		preview.Warning = sharedBackupWarning(k, values, archiveServer(k.release, time.Now()))
 	}
 	preview.Target = databaseTarget(k, values)
 	if unread != nil {
@@ -985,6 +1049,25 @@ func previewRestoreTarget(ctx context.Context, k *kube, o restoreOptions, secret
 		preview.Target += ". These databases do not exist, and the restore makes them: " + strings.Join(preview.MissingDatabases, ", ")
 	}
 	return nil
+}
+
+// changedSinceBackup returns the paths of the values that differ between the
+// values file of a backup and the installed release. It returns no value, because a
+// value can be a secret.
+func changedSinceBackup(ctx context.Context, k *kube, file string) ([]string, error) {
+	saved, err := readValuesFiles([]string{file})
+	if err != nil {
+		return nil, err
+	}
+	raw, err := userValues(ctx, k)
+	if err != nil {
+		return nil, err
+	}
+	var current map[string]any
+	if err := yaml.Unmarshal(raw, &current); err != nil {
+		return nil, fmt.Errorf("decode the values of release %s: %w", k.release, err)
+	}
+	return diffValues("", saved, current), nil
 }
 
 func uninstallCommand(s *settings) *cobra.Command {

@@ -30,6 +30,13 @@ type aiKeyRequest struct {
 	url    string
 	header http.Header
 	keys   []string
+	// denied is the text of the provider for a good key without the right to list
+	// the models. Empty when each key may list them.
+	denied string
+}
+
+func (q *aiKeyRequest) mayNotList(body []byte) bool {
+	return q.denied != "" && strings.Contains(string(body), q.denied)
 }
 
 // checkAIKeys sends each AI provider an authenticated model list request
@@ -38,7 +45,7 @@ type aiKeyRequest struct {
 func checkAIKeys(ctx context.Context, k *kube, values *chartValues, r *report) {
 	if values.InstallProfile().UsesNullifyGateway() {
 		if values.AI.Enabled {
-			r.skip("ai provider key", "the Nullify gateway has no free authenticated endpoint; nullify selfhosted health checks its token vendor")
+			r.skip("ai provider key", "the Nullify AI gateway needs no key; nullify selfhosted health checks the licence and the models")
 		}
 		return
 	}
@@ -103,10 +110,12 @@ func checkAIKey(ctx context.Context, k *kube, client *http.Client, values *chart
 		r.notChecked(check, where+": "+listsWithoutKey, "run nullify selfhosted health, which asks the provider from the cluster")
 	case status == http.StatusOK:
 		r.pass(check, where+": HTTP 200, the key is accepted")
+	case request.mayNotList(body):
+		r.notChecked(check, where+": the key is accepted, and its policy does not allow this list", "nullify selfhosted health asks the models from the cluster")
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		r.add(checkResult{check: check, status: statusFail,
 			detail: fmt.Sprintf("%s: the key is rejected with HTTP %d%s", where, status, providerMessage(body, request.keys)),
-			fix:    aiKeyFix(k, option, ref)})
+			fix:    aiKeyFix(k, provider.Type, option, ref)})
 	default:
 		r.add(checkResult{check: check, status: statusFail,
 			detail: fmt.Sprintf("%s: HTTP %d%s", where, status, providerMessage(body, request.keys)),
@@ -132,6 +141,9 @@ func aiKeyRequestOf(provider aiProvider, endpoint, key string) (*aiKeyRequest, s
 	case "azure-openai":
 		header.Set("api-key", key)
 		return &aiKeyRequest{url: endpoint + "/models", header: header, keys: []string{key}}, ""
+	case "bedrock":
+		header.Set("Authorization", "Bearer "+key)
+		return &aiKeyRequest{url: strings.Replace(endpoint, "://bedrock-runtime.", "://bedrock.", 1) + "/foundation-models", header: header, keys: []string{key}, denied: "is not authorized to perform"}, ""
 	case "azure-foundry":
 		return nil, "Azure AI Foundry has no free endpoint that checks a key without a model; nullify selfhosted health checks it"
 	case "anthropic-compatible":
@@ -140,23 +152,28 @@ func aiKeyRequestOf(provider aiProvider, endpoint, key string) (*aiKeyRequest, s
 	return nil, "type " + provider.Type + " has no key check"
 }
 
+// moduleModelInputs are the inputs of the Terraform modules that let the workload
+// identity call the models.
+var moduleModelInputs = map[string]string{"bedrock": "enable_bedrock of infra/eks", "vertex": "enable_vertex of infra/gke"}
+
 func aiKeySkipReason(provider aiProvider) string {
 	switch {
 	case provider.Auth.WorkloadIdentity:
-		return "signs in with workload identity, which only the cluster has; nullify selfhosted health checks it"
+		reason := "signs in with workload identity, which only the cluster has; nullify selfhosted health checks it"
+		if input := moduleModelInputs[provider.Type]; input != "" {
+			reason += ". With the Nullify Terraform module, " + input + " gives the access"
+		}
+		return reason
 	case provider.Auth.CredentialsSecret.Name != "":
 		return "signs in with the credentials of Secret " + provider.Auth.CredentialsSecret.Name + "; nullify selfhosted health checks it"
 	}
 	return "signs in without an API key Secret; nullify selfhosted health checks it"
 }
 
-func aiKeyFix(k *kube, option string, ref secretRef) string {
+func aiKeyFix(k *kube, providerType, option string, ref secretRef) string {
 	fix := fmt.Sprintf("put a valid key in key %s of Secret %s (%s)", ref.Key, ref.Name, option)
-	if ref.Name == aiSecret {
-		if flag := keyFlag(ref.Key); flag != ref.Key {
-			fix += "; nullify selfhosted config set " + flag + " env:<variable> --apply writes it and restarts the Deployments"
-			return fix
-		}
+	if flag := aiKeyFlag(providerType); flag != "" {
+		return fix + "; nullify selfhosted config set --" + flag + " env:<variable> --apply writes it and restarts the Deployments"
 	}
 	return fix + ", then " + k.kubectlHint("rollout restart deployment --selector "+releaseSelector(k.release))
 }

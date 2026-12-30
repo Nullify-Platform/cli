@@ -23,7 +23,6 @@ var Prefixes = []Prefix{
 	// Private, and these are registered with OperatorAuth or StaffAuth but
 	// not tagged. Remove an entry once the route is tagged Private at source.
 	{"/admin/operator/", "staff only: OperatorAuth or StaffAuth"},
-	{"/dast/runs/{kind}/{runId}/changes", "staff only: OperatorAuth or StaffAuth"},
 }
 
 // Operations are single operations, as "METHOD /path", kept out of the CLI
@@ -45,9 +44,10 @@ var Operations = map[string]string{
 	"POST /context/waf-allowlist-pr/runs/{runId}/recover":             "staff only: OperatorAuth",
 	"POST /dast/credentials/migration/census":                         "staff only: the handler admits only staff",
 	"POST /dast/credentials/{credentialId}/migration/{operation}":     "staff only: the handler admits only staff",
-	"POST /dast/credentials/{credentialId}/login-reset":               "staff only: the handler admits only staff",
 	"POST /dast/credentials/{credentialId}/recorded-login":            "staff only: the handler admits only staff",
 	"GET /dast/credentials/{credentialId}/recorded-logins/{uploadId}": "staff only: the handler admits only staff",
+	"GET /dast/runs/{kind}/{runId}/changes/restore-requests":          "staff only: OperatorAuth",
+	"POST /dast/runs/{kind}/{runId}/changes/restore-requests/decline": "staff only: OperatorAuth",
 	"POST /scpm/containers/analyze":                                   "staff only: OperatorAuth",
 	"POST /scpm/dependencies/analyze":                                 "staff only: OperatorAuth",
 	"POST /secrets/findings/allowlist":                                "deprecated alias of POST /secrets/credentials/findings/allowlist",

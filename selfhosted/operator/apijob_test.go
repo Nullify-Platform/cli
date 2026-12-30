@@ -120,18 +120,18 @@ func TestClusterLicenseAuthority(t *testing.T) {
 
 func TestClusterUsageExporter(t *testing.T) {
 	const kctl = "kubectl --namespace nullify "
-	charge := int64(2_500_000)
+	const inputs = `"--license-file","/var/run/nullify/input/nullify-license/license.json","--signing-key-file","/var/run/nullify/input/nullify-generated/usage-signing-key.pem"`
+	want := UsageSummary{LicenseID: "lic-1", From: testNow.AddDate(0, -1, 0), To: testNow, AILines: 3, ScanLines: 2, Microcredits: 2_500_000}
 	for _, tt := range []struct {
-		name       string
-		summary    UsageSummary
-		wantDetail string
+		name     string
+		from, to string
+		wantArgs string
 	}{
-		{name: "licence with local credits", summary: UsageSummary{LicenseID: "lic-1", AILines: 3, ScanLines: 2, PlatformMicrocredits: &charge}, wantDetail: "3 AI usage lines, 2 scan lines, 2.500000 platform credits"},
-		{name: "licence without local credits", summary: UsageSummary{LicenseID: "lic-1", AILines: 3, ScanLines: 2, TotalUSDMicros: 1_500_000}, wantDetail: "3 AI usage lines, 2 scan lines"},
+		{name: "the release chooses the period", wantArgs: inputs + "]"},
+		{name: "explicit period", from: "2026-11-01", to: "2026-12-01", wantArgs: inputs + `,"--from","2026-11-01","--to","2026-12-01"]`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			result, err := json.Marshal(UsageExportResult{Report: json.RawMessage(`{"format":"nullify-usage/v2","payload":"x"}`),
-				Summary: tt.summary})
+			result, err := json.Marshal(UsageExportResult{Report: json.RawMessage(`{"format":"nullify-usage/v2","payload":"x"}`), Summary: want})
 			require.NoError(t, err)
 			fakeTools(t, []response{
 				{match: "helm*list*", out: "[]"},
@@ -141,20 +141,19 @@ func TestClusterUsageExporter(t *testing.T) {
 				{match: kctl + "get job * -o json", out: `{"status":{"conditions":[{"type":"Complete","status":"True"}]}}`},
 				{match: kctl + "logs job/*", out: "nullify-result: " + string(result) + "\n"},
 			})
-			var stdout bytes.Buffer
-			k := &kube{namespace: "nullify", release: "nullify", stdout: &stdout, stderr: &bytes.Buffer{}}
+			k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
 			output := filepath.Join(t.TempDir(), "usage.json")
 
-			err = usageExport(t.Context(), k, usageExportOptions{from: "2026-11-01", to: "2026-12-01", output: output, signingKeyName: usageSigningKeyName}, time.Now())
+			summary, err := usageExport(t.Context(), k, usageExportOptions{from: tt.from, to: tt.to, output: output, signingKeyName: usageSigningKeyName})
 
 			require.NoError(t, err)
+			require.Equal(t, want, summary)
 			written, err := os.ReadFile(output)
 			require.NoError(t, err)
 			require.JSONEq(t, `{"format":"nullify-usage/v2","payload":"x"}`, string(written))
-			require.Equal(t, "wrote "+output+" for licence lic-1, 2026-11-01 to 2026-12-01, "+tt.wantDetail+"\n", stdout.String())
 			manifest, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_DIR"), "stdin.last"))
 			require.NoError(t, err)
-			require.Contains(t, string(manifest), `"--license-file","/var/run/nullify/input/nullify-license/license.json","--signing-key-file","/var/run/nullify/input/nullify-generated/usage-signing-key.pem","--from","2026-11-01T00:00:00Z","--to","2026-12-01T00:00:00Z"`)
+			require.Contains(t, string(manifest), tt.wantArgs)
 		})
 	}
 }

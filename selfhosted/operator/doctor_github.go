@@ -56,7 +56,8 @@ type githubHookDelivery struct {
 
 // checkGitHubApp verifies the GitHub App Kubernetes Secret, Dex client-secret
 // alignment, GitHub App JWT authentication, permissions, events, webhook
-// configuration, installation state, and recent webhook deliveries.
+// configuration, installation state, and recent webhook deliveries, also of the
+// own App of an organization.
 func checkGitHubApp(ctx context.Context, k *kube, values *chartValues, r *report) {
 	checkGitHubAppWithOptions(ctx, k, values, githubVerifyOptions{}, r)
 }
@@ -66,7 +67,61 @@ func checkGitHubAppWithOptions(ctx context.Context, k *kube, values *chartValues
 		return
 	}
 
-	secretName := githubAppSecretName(k, values)
+	shared := githubAppSource{secret: githubAppSecretName(k, values)}
+	var own []githubAppSource
+	for _, tenant := range values.tenants() {
+		switch {
+		case tenant.provider != "GitHub":
+		case tenant.ownApp:
+			own = append(own, githubAppSource{secret: shared.secret + "-" + strings.ToLower(tenant.id), tenants: []installTenant{tenant}, own: true})
+		default:
+			shared.tenants = append(shared.tenants, tenant)
+		}
+	}
+
+	_, _, signsIn := dexGitHubConnectorSecret(values, false)
+	if len(own) == 0 || len(shared.tenants) > 0 || signsIn {
+		checkOneGitHubApp(ctx, k, values, shared, opts, r)
+	}
+	for _, app := range own {
+		found := &report{out: io.Discard}
+		checkOneGitHubApp(ctx, k, values, app, opts, found)
+		for _, result := range found.results {
+			result.check = checkFor(result.check, app.tenants[0])
+			r.add(result)
+		}
+	}
+}
+
+// githubAppSource is a GitHub App of the release: the one that the values can
+// describe, or the own App of one organization, which only its Secret describes.
+type githubAppSource struct {
+	secret  string
+	tenants []installTenant
+	own     bool
+}
+
+// checkFor is the name of check for one organization of an install with several.
+func checkFor(check string, tenant installTenant) string {
+	return check + " (" + tenant.name + ")"
+}
+
+// isCheckOf reports whether name is check, or check for one organization.
+func isCheckOf(name, check string) bool {
+	return name == check || strings.HasPrefix(name, check+" (")
+}
+
+func checkOneGitHubApp(ctx context.Context, k *kube, values *chartValues, source githubAppSource, opts githubVerifyOptions, r *report) {
+	secretName := source.secret
+	missingFix := "run nullify selfhosted github create --apply, or create Secret " + secretName + " with keys private-key, webhook-secret and client-secret"
+	incompleteFix := "run nullify selfhosted github create --apply --replace, or populate private-key, webhook-secret, client-secret and app-id in Secret " + secretName
+	settings := values.GitHub
+	if source.own {
+		missingFix = "an administrator of " + source.tenants[0].name + " creates its GitHub App in the web app (Settings, Connectors), which writes the Secret"
+		incompleteFix = missingFix
+		settings.AppID, settings.AppSlug, settings.ClientID = "", "", ""
+	}
+
 	_, data, found, err := readSecret(ctx, k, secretName)
 	if err != nil {
 		r.add(checkResult{
@@ -82,7 +137,7 @@ func checkGitHubAppWithOptions(ctx context.Context, k *kube, values *chartValues
 			check:  githubSecretCheck,
 			status: statusFail,
 			detail: fmt.Sprintf("Secret %s does not exist", secretName),
-			fix:    "run nullify selfhosted github create --apply, or create Secret " + secretName + " with keys private-key, webhook-secret and client-secret",
+			fix:    missingFix,
 		})
 		return
 	}
@@ -99,9 +154,9 @@ func checkGitHubAppWithOptions(ctx context.Context, k *kube, values *chartValues
 		secretProblems = append(secretProblems, "private-key: "+keyErr.Error())
 	}
 
-	appID := firstNonEmpty(strings.TrimSpace(string(values.GitHub.AppID)), strings.TrimSpace(string(data["app-id"])))
+	appID := firstNonEmpty(strings.TrimSpace(string(settings.AppID)), strings.TrimSpace(string(data["app-id"])))
 	if appID == "" {
-		secretProblems = append(secretProblems, "App ID is empty in both github.appId and Secret key app-id")
+		secretProblems = append(secretProblems, "no App id in the Secret key app-id or in github.appId")
 	}
 
 	if len(secretProblems) > 0 {
@@ -109,7 +164,7 @@ func checkGitHubAppWithOptions(ctx context.Context, k *kube, values *chartValues
 			check:  githubSecretCheck,
 			status: statusFail,
 			detail: fmt.Sprintf("Secret %s: %s", secretName, strings.Join(secretProblems, "; ")),
-			fix:    "run nullify selfhosted github create --apply --replace, or populate private-key, webhook-secret, client-secret and app-id in Secret " + secretName,
+			fix:    incompleteFix,
 		})
 		return
 	}
@@ -118,6 +173,7 @@ func checkGitHubAppWithOptions(ctx context.Context, k *kube, values *chartValues
 	baseURL := strings.TrimSuffix(firstNonEmpty(values.GitHub.BaseURL, githubCom), "/")
 	isGitHubCom := strings.EqualFold(baseURL, githubCom)
 	dexSecretName, dexKeyName, usesDexGitHub := dexGitHubConnectorSecret(values, !isGitHubCom)
+	usesDexGitHub = usesDexGitHub && !source.own
 	if usesDexGitHub {
 		checkGitHubDexSecret(ctx, k, secretName, data["client-secret"], dexSecretName, dexKeyName, r)
 		if _, signsIn := dexConnectorsOf(values, values.GitHub.ClientID); signsIn && values.GitHub.ClientID != "" {
@@ -177,7 +233,7 @@ func checkGitHubAppWithOptions(ctx context.Context, k *kube, values *chartValues
 			check:  githubAppCheck,
 			status: statusFail,
 			detail: fmt.Sprintf("GitHub refuses private-key in Secret %s for App %s", secretName, appID),
-			fix:    "verify github.appId and update private-key in Secret " + secretName + " with a valid private key from the GitHub App settings",
+			fix:    "check the App id and update private-key in Secret " + secretName + " with a valid private key from the GitHub App settings",
 		})
 		return
 	case status != http.StatusOK:
@@ -185,28 +241,18 @@ func checkGitHubAppWithOptions(ctx context.Context, k *kube, values *chartValues
 		return
 	}
 
-	appSlug := firstNonEmpty(strings.TrimSpace(values.GitHub.AppSlug), strings.TrimSpace(string(data["app-slug"])))
-	clientID := firstNonEmpty(strings.TrimSpace(values.GitHub.ClientID), strings.TrimSpace(string(data["client-id"])))
-	ownerID := firstNonEmpty(strings.TrimSpace(string(values.GitHub.OwnerID)), strings.TrimSpace(string(data["owner-id"])))
-	reqPerms := requiredGitHubPermissions(usesDexGitHub)
-
-	var problems, fixes []string
-	if appSlug != "" && app.Slug != "" && !strings.EqualFold(appSlug, app.Slug) {
-		problems = append(problems, fmt.Sprintf("configured appSlug is %s, GitHub App is %s", appSlug, app.Slug))
-		fixes = append(fixes, "set github.appSlug to "+app.Slug)
+	want := githubAppWant{
+		slug: settings.AppSlug, slugSetting: "github.appSlug",
+		clientID: settings.ClientID, clientIDSetting: "github.clientId",
+		permissions: requiredGitHubPermissions(usesDexGitHub),
 	}
-	if clientID != "" && app.ClientID != "" && clientID != app.ClientID {
-		problems = append(problems, fmt.Sprintf("configured clientId is %s, GitHub App has %s", clientID, app.ClientID))
-		fixes = append(fixes, "set github.clientId to "+app.ClientID)
+	if want.slug == "" {
+		want.slug, want.slugSetting = strings.TrimSpace(string(data["app-slug"])), "app-slug of Secret "+secretName
 	}
-	if missing := missingPermissionsFor(app.Permissions, reqPerms); len(missing) > 0 {
-		problems = append(problems, "the App lacks permissions "+strings.Join(missing, ", "))
-		fixes = append(fixes, githubPermissionsFix(missing))
+	if want.clientID == "" {
+		want.clientID, want.clientIDSetting = strings.TrimSpace(string(data["client-id"])), "client-id of Secret "+secretName
 	}
-	if missing := missingEvents(app.Events); len(missing) > 0 {
-		problems = append(problems, "the App does not subscribe to events "+strings.Join(missing, ", "))
-		fixes = append(fixes, "subscribe to the missing events in the GitHub App settings (Permissions and events)")
-	}
+	problems, fixes := githubAppFaults(app, want)
 	if len(problems) > 0 {
 		r.add(checkResult{check: githubAppCheck, status: statusFail, detail: strings.Join(problems, "; "), fix: strings.Join(fixes, "; ")})
 	} else {
@@ -220,8 +266,42 @@ func checkGitHubAppWithOptions(ctx context.Context, k *kube, values *chartValues
 	if app.Slug != "" {
 		installURL = githubAppInstallURL(baseURL, app.Slug, app.HTMLURL)
 	}
-	checkGitHubInstallations(ctx, client, api, token, appID, installURL, ownerID, string(values.GitHub.InstallationID), githubAppPermissions, appHasInstPerms, opts.skipInstallRequired, r)
+	tenants := slices.Clone(source.tenants)
+	if len(tenants) == 1 && tenants[0].ownerID == "" {
+		tenants[0].ownerID = strings.TrimSpace(string(data["owner-id"]))
+	}
+	checkGitHubInstallations(ctx, client, api, token, installURL, tenants, appHasInstPerms, opts.skipInstallRequired, r)
 	checkGitHubWebhookDeliveries(ctx, client, api, token, secretName, webhooksMode, r)
+}
+
+// githubAppWant is what the release needs of its GitHub App. The settings name
+// the flag or the value that holds the slug and the client id.
+type githubAppWant struct {
+	slug, slugSetting         string
+	clientID, clientIDSetting string
+	permissions               map[string]string
+}
+
+// githubAppFaults compares the App, as GitHub gives it, with what the release
+// needs.
+func githubAppFaults(app githubApp, want githubAppWant) (problems, fixes []string) {
+	if want.slug != "" && app.Slug != "" && !strings.EqualFold(want.slug, app.Slug) {
+		problems = append(problems, fmt.Sprintf("%s is %s, the App is %s", want.slugSetting, want.slug, app.Slug))
+		fixes = append(fixes, "set "+want.slugSetting+" to "+app.Slug)
+	}
+	if want.clientID != "" && app.ClientID != "" && want.clientID != app.ClientID {
+		problems = append(problems, fmt.Sprintf("%s is %s, the App has %s", want.clientIDSetting, want.clientID, app.ClientID))
+		fixes = append(fixes, "set "+want.clientIDSetting+" to "+app.ClientID)
+	}
+	if missing := missingPermissionsFor(app.Permissions, want.permissions); len(missing) > 0 {
+		problems = append(problems, "the App lacks permissions "+strings.Join(missing, ", "))
+		fixes = append(fixes, githubPermissionsFix(missing))
+	}
+	if missing := missingEvents(app.Events); len(missing) > 0 {
+		problems = append(problems, "the App does not subscribe to events "+strings.Join(missing, ", "))
+		fixes = append(fixes, "subscribe to the missing events in the GitHub App settings (Permissions and events)")
+	}
+	return problems, fixes
 }
 
 // warnGitHubWebhook warns when the GitHub App does not send its webhooks to the
@@ -237,7 +317,7 @@ func warnGitHubWebhook(ctx context.Context, k *kube, plan *helmPlan, out io.Writ
 	found := &report{out: io.Discard}
 	checkGitHubApp(ctx, k, values, found)
 	for _, result := range found.results {
-		if result.status == statusPass || !slices.Contains([]string{githubSecretCheck, githubAppCheck, githubWebhookCheck}, result.check) {
+		if result.status == statusPass || !slices.ContainsFunc([]string{githubSecretCheck, githubAppCheck, githubWebhookCheck}, func(check string) bool { return isCheckOf(result.check, check) }) {
 			continue
 		}
 		_, _ = fmt.Fprintf(out, "Warning: %s: %s. With direct webhooks the release gets events only from a GitHub App that sends them to %s. Fix: %s.\n",
@@ -364,30 +444,9 @@ func checkGitHubWebhookConfig(ctx context.Context, client *http.Client, api, tok
 	r.pass(githubWebhookCheck, detail)
 }
 
-func checkGitHubInstallations(ctx context.Context, client *http.Client, api, token, appID, installURL, ownerID, installationID string, reqPerms map[string]string, appHasPerms, skipInstallRequired bool, r *report) {
-	if installationID != "" {
-		var inst githubInstallation
-		status, err := githubGet(ctx, client, api+"/app/installations/"+installationID, token, &inst)
-		switch {
-		case err != nil:
-			r.warn(githubInstallationCheck, fmt.Sprintf("read installation %s: %v", installationID, err))
-			return
-		case status == http.StatusNotFound:
-			r.add(checkResult{
-				check:  githubInstallationCheck,
-				status: statusFail,
-				detail: fmt.Sprintf("installation %s is not an installation of App %s", installationID, appID),
-				fix:    "install the App at " + installURL + " and update github.installationId",
-			})
-			return
-		case status != http.StatusOK:
-			r.warn(githubInstallationCheck, fmt.Sprintf("GET %s/app/installations/%s answered HTTP %d", api, installationID, status))
-			return
-		}
-		checkOneGitHubInstallation(inst, ownerID, reqPerms, appHasPerms, r)
-		return
-	}
-
+// checkGitHubInstallations checks the installation of the App on the owner of
+// each tenant. With mayInstallLater, a missing one is only a warning.
+func checkGitHubInstallations(ctx context.Context, client *http.Client, api, token, installURL string, tenants []installTenant, appHasPerms, mayInstallLater bool, r *report) {
 	var installations []githubInstallation
 	status, err := githubGet(ctx, client, api+"/app/installations?per_page=100", token, &installations)
 	switch {
@@ -399,69 +458,69 @@ func checkGitHubInstallations(ctx context.Context, client *http.Client, api, tok
 		return
 	}
 
+	missing := checkResult{check: githubInstallationCheck, status: statusFail, fix: "install the GitHub App at " + installURL}
+	if mayInstallLater {
+		missing.status = statusWarn
+	}
 	if len(installations) == 0 {
-		if skipInstallRequired {
-			r.add(checkResult{
-				check:  githubInstallationCheck,
-				status: statusWarn,
-				detail: "the GitHub App is not installed yet (--wait-install=false)",
-				fix:    "install the GitHub App at " + installURL,
-			})
-			return
-		}
-		r.add(checkResult{
-			check:  githubInstallationCheck,
-			status: statusFail,
-			detail: "the GitHub App is not installed on any organization or account",
-			fix:    "install the GitHub App at " + installURL,
-		})
+		missing.detail = "the GitHub App is not installed yet on any organization or account"
+		r.add(missing)
 		return
 	}
-
-	if ownerID != "" {
-		for _, inst := range installations {
-			if strconv.FormatInt(inst.Account.ID, 10) == ownerID {
-				checkOneGitHubInstallation(inst, ownerID, reqPerms, appHasPerms, r)
-				return
+	if len(tenants) == 0 {
+		r.skip(githubInstallationCheck, "no organization of the install is on GitHub")
+		return
+	}
+	for _, tenant := range tenants {
+		check := githubInstallationCheck
+		if len(tenants) > 1 {
+			check = checkFor(check, tenant)
+		}
+		if tenant.ownerID == "" {
+			r.notChecked(check, "no owner id to compare", "set github.ownerId to the id of the GitHub organization or user")
+			continue
+		}
+		i := slices.IndexFunc(installations, func(inst githubInstallation) bool { return strconv.FormatInt(inst.Account.ID, 10) == tenant.ownerID })
+		if i < 0 {
+			var owners []string
+			for _, inst := range installations {
+				owners = append(owners, fmt.Sprintf("%s (id %d)", inst.Account.Login, inst.Account.ID))
 			}
+			missing.check = check
+			missing.detail = fmt.Sprintf("the GitHub App is not installed on owner id %s. It is installed on %s", tenant.ownerID, strings.Join(owners, ", "))
+			missing.fix = "install the GitHub App on that organization at " + installURL + ", or correct the owner id"
+			r.add(missing)
+			continue
 		}
-		r.add(checkResult{
-			check:  githubInstallationCheck,
-			status: statusFail,
-			detail: fmt.Sprintf("the GitHub App is not installed on owner id %s", ownerID),
-			fix:    "install the GitHub App on that organization at " + installURL,
-		})
-		return
+		r.add(githubInstallationResult(check, installations[i], tenant.ownerType, appHasPerms))
 	}
-
-	checkOneGitHubInstallation(installations[0], "", reqPerms, appHasPerms, r)
 }
 
-func checkOneGitHubInstallation(inst githubInstallation, ownerID string, reqPerms map[string]string, appHasPerms bool, r *report) {
+func githubInstallationResult(check string, inst githubInstallation, ownerType string, appHasPerms bool) checkResult {
 	var problems, fixes []string
-	if ownerID != "" && strconv.FormatInt(inst.Account.ID, 10) != ownerID {
-		problems = append(problems, fmt.Sprintf("installation %d is on %s (id %d), not owner id %s", inst.ID, inst.Account.Login, inst.Account.ID, ownerID))
-		fixes = append(fixes, fmt.Sprintf("set github.ownerId to %d or install the App on owner id %s", inst.Account.ID, ownerID))
+	if ownerType != "" && inst.Account.Type != "" && ownerType != inst.Account.Type {
+		problems = append(problems, fmt.Sprintf("%s (id %d) is of type %s, not %s", inst.Account.Login, inst.Account.ID, inst.Account.Type, ownerType))
+		fixes = append(fixes, "set the owner type (--github-owner-type, github.ownerType) to "+inst.Account.Type)
 	}
 	if inst.SuspendedAt != nil && strings.TrimSpace(*inst.SuspendedAt) != "" {
 		problems = append(problems, fmt.Sprintf("installation %d on %s is suspended", inst.ID, inst.Account.Login))
 		fixes = append(fixes, "unsuspend the GitHub App installation in the organization settings on GitHub")
 	}
 	if appHasPerms {
-		if missing := missingPermissionsFor(inst.Permissions, reqPerms); len(missing) > 0 {
+		if missing := missingPermissionsFor(inst.Permissions, githubAppPermissions); len(missing) > 0 {
 			problems = append(problems, "the installation has not accepted permissions "+strings.Join(missing, ", "))
 			fixes = append(fixes, "accept the updated permissions in the GitHub App installation settings")
 		}
 	}
 	if len(problems) > 0 {
-		r.add(checkResult{check: githubInstallationCheck, status: statusFail, detail: strings.Join(problems, "; "), fix: strings.Join(fixes, "; ")})
-		return
+		return checkResult{check: check, status: statusFail, detail: strings.Join(problems, "; "), fix: strings.Join(fixes, "; ")}
 	}
+
+	detail := fmt.Sprintf("installation %d active on %s (id %d) with required repository/organization permissions", inst.ID, inst.Account.Login, inst.Account.ID)
 	if !appHasPerms {
-		r.pass(githubInstallationCheck, fmt.Sprintf("installation %d active on %s (id %d) (repository/organization permissions not checked until App permissions are granted)", inst.ID, inst.Account.Login, inst.Account.ID))
-		return
+		detail = fmt.Sprintf("installation %d active on %s (id %d) (repository/organization permissions not checked until App permissions are granted)", inst.ID, inst.Account.Login, inst.Account.ID)
 	}
-	r.pass(githubInstallationCheck, fmt.Sprintf("installation %d active on %s (id %d) with required repository/organization permissions", inst.ID, inst.Account.Login, inst.Account.ID))
+	return checkResult{check: check, status: statusPass, detail: detail}
 }
 
 func githubPermissionsFix(missing []string) string {
@@ -516,7 +575,7 @@ func checkGitHubWebhookDeliveries(ctx context.Context, client *http.Client, api,
 			check:  githubDeliveriesCheck,
 			status: statusFail,
 			detail: fmt.Sprintf("latest delivery (%s) returned HTTP %d: likely webhook-secret mismatch between the GitHub App and Secret %s key webhook-secret", event, code, secretName),
-			fix:    fmt.Sprintf("set the GitHub App webhook secret and key webhook-secret in Secret %s to the same value, then restart the API workloads", secretName),
+			fix:    fmt.Sprintf("set the GitHub App webhook secret and key webhook-secret in Secret %s to the same value", secretName),
 		})
 	case code == http.StatusNotFound:
 		r.add(checkResult{

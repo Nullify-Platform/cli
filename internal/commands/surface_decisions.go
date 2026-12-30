@@ -1,9 +1,18 @@
 package commands
 
-// Decisions is the record of command surface changes for this CLI. Every row
-// has passed review. The evidence for a removal names the monorepo change that
-// took the route away.
+// Decisions records the changes that the command surface check accepts.
 var Decisions = SurfaceDecisions{
+	Arguments: []ChangedArguments{
+		{
+			Command: "nullify integrate",
+			From:    "<claude-code|codex|cursor|vscode|windsurf|jetbrains>",
+			To:      "<claude-code|codex|cursor|copilot|gemini|antigravity|opencode|kiro|devin|junie|vscode|visual-studio|jetbrains|xcode|all>",
+		},
+		{Command: "nullify selfhosted backup list", From: "<dir>", To: "[<dir>]"},
+		{Command: "nullify selfhosted backup verify", From: "<dir>", To: "[<dir>]"},
+		{Command: "nullify selfhosted bundle import", From: "<nullify-<version>-offline.tar>", To: "<nullify-<version>-offline-<arch>.tar>"},
+		{Command: "nullify selfhosted sso create", From: "<entra|okta|google|keycloak|oidc>", To: "<entra|okta|google|keycloak|oidc|saml|ldap>"},
+	},
 	Moved: []MovedCommand{
 		{From: "nullify api asset-graph list-reachability", To: "nullify api context list-reachability"},
 		{From: "nullify api asset-graph list-search", To: "nullify api context list-search"},
@@ -105,6 +114,23 @@ var Decisions = SurfaceDecisions{
 		{Command: "nullify api cspm list-scans", Flag: "scan-type", Evidence: "GET /cspm/scans no longer filters by scan type; the flag has no effect"},
 	},
 	RemovedFlags: []RemovedFlag{
+		{Command: "nullify agent start", Flag: "budget-usd", Evidence: "agent start uses --budget-credits and sends budgetMicrocredits"},
+		{Command: "nullify selfhosted config init", Flag: "ai-base-url", Evidence: "use --ai-providers and the options for the selected provider"},
+		{Command: "nullify selfhosted config init", Flag: "ai-model", Evidence: "use --ai-providers and the options for the selected provider"},
+		{Command: "nullify selfhosted config init", Flag: "github-installation-id", Evidence: "the GitHub App connection supplies the installation ID"},
+		{Command: "nullify selfhosted config set", Flag: "ai-base-url", Evidence: "use --ai-providers and the options for the selected provider"},
+		{Command: "nullify selfhosted config set", Flag: "ai-gateway-api-key", Evidence: "use --ai-providers and the options for the selected provider"},
+		{Command: "nullify selfhosted config set", Flag: "ai-model", Evidence: "use --ai-providers and the options for the selected provider"},
+		{Command: "nullify selfhosted install", Flag: "ai-base-url", Evidence: "use --ai-providers and the options for the selected provider"},
+		{Command: "nullify selfhosted install", Flag: "ai-gateway-api-key", Evidence: "use --ai-providers and the options for the selected provider"},
+		{Command: "nullify selfhosted install", Flag: "ai-model", Evidence: "use --ai-providers and the options for the selected provider"},
+		{Command: "nullify selfhosted install", Flag: "github-installation-id", Evidence: "the GitHub App connection supplies the installation ID"},
+		{Command: "nullify selfhosted license install", Flag: "revocations", Evidence: "license install reads the signed licence bundle without a separate revocations file"},
+		{Command: "nullify selfhosted setup", Flag: "ai-base-url", Evidence: "use --ai-providers and the options for the selected provider"},
+		{Command: "nullify selfhosted setup", Flag: "ai-gateway-api-key", Evidence: "use --ai-providers and the options for the selected provider"},
+		{Command: "nullify selfhosted setup", Flag: "ai-model", Evidence: "use --ai-providers and the options for the selected provider"},
+		{Command: "nullify selfhosted setup", Flag: "github-installation-id", Evidence: "the GitHub App connection supplies the installation ID"},
+
 		{Command: "nullify pentest", Flag: "local", Evidence: "the command no longer runs a scanner in Docker on this machine; request a hosted pentest with nullify pentest --app-name"},
 		{Command: "nullify pentest", Flag: "spec-path", Evidence: "the command no longer runs a scanner in Docker on this machine; request a hosted pentest with nullify pentest --app-name"},
 		{Command: "nullify pentest", Flag: "header", Evidence: "the command no longer runs a scanner in Docker on this machine; request a hosted pentest with nullify pentest --app-name"},
@@ -115,10 +141,6 @@ var Decisions = SurfaceDecisions{
 		{Command: "nullify pentest", Flag: "github-repo", Evidence: "the command requests an assessment of an application configured in Nullify, which holds the API schema, credentials and repository"},
 		{Command: "nullify selfhosted integrations create teams", Flag: "use-az", Evidence: "--use-teams-cli replaces it: the Teams CLI also makes the bot and the Teams app, which az does not"},
 		{Command: "nullify selfhosted support-bundle", Flag: "summary-only", Evidence: "the summary is the default; --full writes the full bundle"},
-		{Command: "nullify k8s update", Flag: "apply", Evidence: "k8s is an alias of selfhosted; update with no subcommand was the earlier name of nullify selfhosted upgrade; use upgrade with the same flags (update check and update notes stay)"},
-		{Command: "nullify k8s update", Flag: "backup-dir", Evidence: "k8s is an alias of selfhosted; update with no subcommand was the earlier name of nullify selfhosted upgrade; use upgrade with the same flags (update check and update notes stay)"},
-		{Command: "nullify k8s update", Flag: "backup-recipient", Evidence: "k8s is an alias of selfhosted; update with no subcommand was the earlier name of nullify selfhosted upgrade; use upgrade with the same flags (update check and update notes stay)"},
-		{Command: "nullify k8s update", Flag: "backup-skip-databases", Evidence: "k8s is an alias of selfhosted; update with no subcommand was the earlier name of nullify selfhosted upgrade; use upgrade with the same flags (update check and update notes stay)"},
 		{Command: "nullify selfhosted update", Flag: "allow-downgrade", Evidence: "update with no subcommand was the earlier name of nullify selfhosted upgrade; use upgrade with the same flags (update check and update notes stay)"},
 		{Command: "nullify selfhosted update", Flag: "apply", Evidence: "update with no subcommand was the earlier name of nullify selfhosted upgrade; use upgrade with the same flags (update check and update notes stay)"},
 		{Command: "nullify selfhosted update", Flag: "backup-dir", Evidence: "update with no subcommand was the earlier name of nullify selfhosted upgrade; use upgrade with the same flags (update check and update notes stay)"},

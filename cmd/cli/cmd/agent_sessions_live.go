@@ -31,28 +31,39 @@ const attachSizePoll = 500 * time.Millisecond
 
 func newAgentStartCmd() *cobra.Command {
 	var in agentsession.StartInput
-	var budgetUSD float64
+	var budgetCredits float64
 	var ttl, timeout time.Duration
 	var wait, asJSON bool
 	cmd := &cobra.Command{
 		Use:   "start",
-		Short: "Start an agent session in the Nullify sandbox",
-		Long: "Start an agent in the Nullify sandbox on a repository of your organization. Without --repo it takes the repository of this folder and the branch that is checked out here, which must be pushed. " +
+		Short: "Start an agent session in the Nullify sandbox or on a linked host",
+		Long: "Start an agent in the Nullify sandbox or on a linked server host (with --host-id). " +
+			"For sandbox sessions, without --repo it takes the repository of this folder and the branch that is checked out here, which must be pushed. " +
 			"With --repo it takes the default branch, unless you pass --branch. " +
 			"Without --prompt, the task comes from standard input, except for a template that needs no task.\n\n" +
 			"With --wait the command ends when the session ends: exit code 0 when it completed, 1 when it did not. " +
 			"The session goes on when you stop waiting.\n\n" +
 			"When the answer to the start is lost, the command says that the session may be running and does not try again. Check 'nullify agent list' before you start it again.\n\n" + agentSessionExitCodes,
-		Example: "  nullify agent start --repo acme/api --prompt \"fix the flaky login test\" --budget-usd 5\n" +
-			"  nullify agent start --template dep-upgrade --wait --json\n" +
+		Example: "  nullify agent start --repo acme/api --prompt \"fix the flaky login test\" --budget-credits 5\n" +
+			"  nullify agent start --host-id host-01JFQ --cwd /srv/work/api --agent claude-code --token-source customer --prompt \"run the test suite\"\n" +
+			"  nullify agent start --repo acme/api --size large --chrome-profile qa --template dep-upgrade --wait --json\n" +
 			"  nullify agent start --repo acme/api < task.md",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if in.Mode != "" && !slices.Contains(agentwire.Modes, in.Mode) {
 				return usageError("invalid --mode %q: choose %s", in.Mode, strings.Join(agentwire.Modes, " or "))
 			}
-			if budgetUSD < 0 || budgetUSD > math.MaxInt32 {
-				return usageError("invalid --budget-usd %v", budgetUSD)
+			if in.TokenSource != "" && !slices.Contains(agentwire.TokenSources, in.TokenSource) {
+				return usageError("invalid --token-source %q: choose %s", in.TokenSource, strings.Join(agentwire.TokenSources, " or "))
+			}
+			if in.Size != "" && !slices.Contains(agentsession.SandboxSizes, in.Size) {
+				return usageError("invalid --size %q: choose %s", in.Size, strings.Join(agentsession.SandboxSizes, ", "))
+			}
+			if strings.TrimSpace(in.Cwd) != "" && strings.TrimSpace(in.HostID) == "" {
+				return usageError("--cwd requires --host-id")
+			}
+			if math.IsNaN(budgetCredits) || budgetCredits < 0 || budgetCredits > math.MaxInt32 {
+				return usageError("invalid --budget-credits %v", budgetCredits)
 			}
 			if ttl < 0 || ttl.Seconds() > math.MaxInt32 {
 				return usageError("invalid --ttl %s", ttl)
@@ -60,10 +71,10 @@ func newAgentStartCmd() *cobra.Command {
 			if timeout < 0 || timeout > 0 && !wait {
 				return usageError("--timeout must be positive and needs --wait")
 			}
-			in.BudgetCents = int64(math.Round(budgetUSD * 100))
+			in.BudgetMicrocredits = int64(math.Round(budgetCredits*100)) * output.MicrocreditsPerCredit / 100
 			in.TTLSeconds = int32(ttl.Seconds())
-			if cmd.Flags().Changed("budget-usd") && in.BudgetCents == 0 {
-				return usageError("--budget-usd must be at least 0.01")
+			if cmd.Flags().Changed("budget-credits") && in.BudgetMicrocredits == 0 {
+				return usageError("--budget-credits must be at least 0.01")
 			}
 			if cmd.Flags().Changed("ttl") && in.TTLSeconds == 0 {
 				return usageError("--ttl must be at least 1s")
@@ -79,7 +90,7 @@ func newAgentStartCmd() *cobra.Command {
 				}
 				in.Prompt = string(prompt)
 			}
-			if in.Repository == "" {
+			if in.Repository == "" && strings.TrimSpace(in.HostID) == "" {
 				dir, err := os.Getwd()
 				if err != nil {
 					return err
@@ -124,7 +135,9 @@ func newAgentStartCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&in.Repository, "repo", "", "repository, as owner/name (default: the git origin of this folder)")
+	cmd.Flags().StringVar(&in.HostID, "host-id", "", "linked server host ID to run the session on instead of a cloud sandbox")
+	cmd.Flags().StringVar(&in.Cwd, "cwd", "", "working directory on the linked host (requires --host-id)")
+	cmd.Flags().StringVar(&in.Repository, "repo", "", "repository, as owner/name (default: the git origin of this folder for sandbox sessions)")
 	cmd.Flags().StringVar(&in.Branch, "branch", "", "branch to start from (default: the branch of this folder, or the default branch with --repo)")
 	cmd.Flags().StringVar(&in.Prompt, "prompt", "", "the task (default: standard input)")
 	cmd.Flags().StringVar(&in.Template, "template", "", "task template: "+strings.Join(agentsession.TemplateNames(), ", "))
@@ -132,7 +145,10 @@ func newAgentStartCmd() *cobra.Command {
 	cmd.Flags().StringVar(&in.Model, "model", "", "model of the agent (default: the choice of your organization)")
 	cmd.Flags().StringVar(&in.Mode, "mode", "", "kind of work: coding or security (default coding, or that of the template)")
 	cmd.Flags().StringVar(&in.Title, "title", "", "title to show for the session")
-	cmd.Flags().Float64Var(&budgetUSD, "budget-usd", 0, "most to spend on AI, in US dollars (default: the limit of your organization)")
+	cmd.Flags().StringVar(&in.TokenSource, "token-source", "", "where AI tokens come from: nullify or customer")
+	cmd.Flags().StringVar(&in.Size, "size", "", "sandbox size: small, medium, large or xlarge")
+	cmd.Flags().StringVar(&in.ChromeProfile, "chrome-profile", "", "persistent Chrome profile name for browser tools")
+	cmd.Flags().Float64Var(&budgetCredits, "budget-credits", 0, "most to spend on AI, in credits (default: the limit of your organization)")
 	cmd.Flags().DurationVar(&ttl, "ttl", 0, "longest time the session may run, such as 90m (default: the limit of your organization)")
 	cmd.Flags().BoolVar(&wait, "wait", false, "wait until the session ends")
 	cmd.Flags().DurationVar(&timeout, "timeout", 0, "with --wait, stop waiting after this time and exit with 3; the session goes on")
@@ -140,8 +156,15 @@ func newAgentStartCmd() *cobra.Command {
 	return cmd
 }
 
-// startedOn names the repository and the branch of a session that started.
+// startedOn names the repository, branch, or linked host of a session that started.
 func startedOn(in agentsession.StartInput) string {
+	if in.Repository == "" && in.HostID != "" {
+		target := "host " + chat.SafeLine(in.HostID)
+		if in.Cwd != "" {
+			return target + " (" + chat.SafeLine(in.Cwd) + ")"
+		}
+		return target
+	}
 	if in.Branch == "" {
 		return chat.SafeLine(in.Repository)
 	}

@@ -74,10 +74,7 @@ func StartProxy(ctx context.Context, cfg ProxyConfig) (*Proxy, error) {
 
 	transport := cfg.Transport
 	if transport == nil {
-		t := http.DefaultTransport.(*http.Transport).Clone()
-		t.ForceAttemptHTTP2 = true
-		t.ResponseHeaderTimeout = 60 * time.Second
-		transport = t
+		transport = newGatewayTransport()
 	}
 
 	usageSource := strings.TrimSpace(cfg.UsageSource)
@@ -273,12 +270,8 @@ func (p *Proxy) serveModels(w http.ResponseWriter, r *http.Request) {
 		OwnedBy     string `json:"owned_by"`
 		DisplayName string `json:"display_name"`
 	}
-	data := make([]modelEntry, 0, len(tok.AllowedModels))
-	for _, id := range tok.AllowedModels {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			continue
-		}
+	data := make([]modelEntry, 0, len(tok.ServedModels))
+	for _, id := range tok.ServedModels {
 		data = append(data, modelEntry{
 			ID:          id,
 			Object:      "model",

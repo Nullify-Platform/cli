@@ -132,18 +132,18 @@ func BenchmarkMultiAgentFleetRender(b *testing.B) {
 	for i := range 16 {
 		st := statuses[i%len(statuses)]
 		a := FleetAgent{
-			ID:          fmt.Sprintf("agent-%02d", i),
-			Name:        fmt.Sprintf("worker-%02d", i),
-			Target:      targets[i%len(targets)],
-			Host:        "office2",
-			Backend:     "claude-code",
-			Model:       "sonnet",
-			Status:      st,
-			StartedAt:   viewNow.Add(-time.Duration(i+1) * time.Minute),
-			UpdatedAt:   viewNow.Add(-time.Duration(i) * time.Second),
-			LiveLine:    fmt.Sprintf("Running stage %d checks", i),
-			ProgressPct: (i * 7) % 100,
-			SpentCents:  int64(25 * (i + 1)),
+			ID:                fmt.Sprintf("agent-%02d", i),
+			Name:              fmt.Sprintf("worker-%02d", i),
+			Target:            targets[i%len(targets)],
+			Host:              "office2",
+			Backend:           "claude-code",
+			Model:             "sonnet",
+			Status:            st,
+			StartedAt:         viewNow.Add(-time.Duration(i+1) * time.Minute),
+			UpdatedAt:         viewNow.Add(-time.Duration(i) * time.Second),
+			LiveLine:          fmt.Sprintf("Running stage %d checks", i),
+			ProgressPct:       (i * 7) % 100,
+			SpentMicrocredits: int64(250_000 * (i + 1)),
 		}
 		if st == FleetStatusNeedsApproval {
 			a.PendingApproval = &FleetApproval{ID: fmt.Sprintf("ap-%d", i), Summary: "Apply security patch"}

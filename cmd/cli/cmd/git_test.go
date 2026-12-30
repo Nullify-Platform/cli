@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nullify-platform/cli/internal/agenthook"
 	"github.com/nullify-platform/cli/internal/gitfirewall"
 	"github.com/nullify-platform/cli/internal/managed"
 	"github.com/spf13/cobra"
@@ -361,11 +362,11 @@ func TestGitPreToolHookRequiresVerifiedAccess(t *testing.T) {
 	for _, name := range []string{"NULLIFY_TOKEN", "NULLIFY_HOST", "NULLIFY_ORG", "NULLIFY_GITHUB_OWNER_ID", "GITHUB_ACTIONS"} {
 		t.Setenv(name, "")
 	}
-	for _, kind := range []string{hookClaudeCode, hookCodex, hookCursor} {
+	for _, kind := range []string{"claude-code", "codex", "cursor"} {
 		for _, input := range []string{
 			"bad json", "{}",
 			`{"tool_name":"Bash","tool_input":{"command":"git push"},"command":"git push"}`,
-			`{"tool_name":"Bash","tool_input":{"command":"git commit"},"command":"git.exe commit"}`,
+			`{"tool_name":"Bash","tool_input":{"command":"git push"},"command":"git.exe push"}`,
 		} {
 			var out, stderr bytes.Buffer
 			cmd := &cobra.Command{}
@@ -373,9 +374,9 @@ func TestGitPreToolHookRequiresVerifiedAccess(t *testing.T) {
 			cmd.SetOut(&out)
 			cmd.SetErr(&stderr)
 			err := runGitPreToolHook(t.Context(), cmd, []string{"--hook", kind})
-			if kind == hookClaudeCode {
+			if kind == "claude-code" {
 				require.Error(t, err)
-				require.Equal(t, hookBlockExit, ExitCodeForError(err))
+				require.Equal(t, agenthook.BlockExit, ExitCodeForError(err))
 				require.Contains(t, stderr.String(), "Developer firewall")
 			} else {
 				require.NoError(t, err)

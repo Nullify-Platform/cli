@@ -661,6 +661,13 @@ func emitCobraCommand(sb *strings.Builder, ep Endpoint, r *modelRegistry) {
 	}
 	sort.Slice(queryParams, func(i, j int) bool { return queryParams[i].Name < queryParams[j].Name })
 
+	var requiredFlags []string
+	for _, p := range queryParams {
+		if p.Required {
+			requiredFlags = append(requiredFlags, fmt.Sprintf("%q", toKebabCase(p.Name)))
+		}
+	}
+
 	sb.WriteString("\t{\n")
 	useStr := cobraUse
 	for _, name := range pathNames {
@@ -670,8 +677,13 @@ func emitCobraCommand(sb *strings.Builder, ep Endpoint, r *modelRegistry) {
 	if ep.HasBody && ep.BodySchema != "" {
 		fmt.Fprintf(sb, "\t\t\tLong: %q,\n", bodyHelpText(ep, r))
 	}
-	if len(pathNames) > 0 {
+	switch {
+	case len(pathNames) > 0 && len(requiredFlags) > 0:
+		fmt.Fprintf(sb, "\t\t\tArgs:  cobra.MatchAll(cobra.ExactArgs(%d), requireQueryFlags(%s)),\n", len(pathNames), strings.Join(requiredFlags, ", "))
+	case len(pathNames) > 0:
 		fmt.Fprintf(sb, "\t\t\tArgs:  cobra.ExactArgs(%d),\n", len(pathNames))
+	case len(requiredFlags) > 0:
+		fmt.Fprintf(sb, "\t\t\tArgs:  requireQueryFlags(%s),\n", strings.Join(requiredFlags, ", "))
 	}
 	sb.WriteString("\t\t\tRunE: func(cmd *cobra.Command, args []string) error {\n")
 	sb.WriteString("\t\t\t\tclient, err := getClient(cmd.Context())\n")
@@ -719,8 +731,14 @@ func emitCobraCommand(sb *strings.Builder, ep Endpoint, r *modelRegistry) {
 	// Flag declarations.
 	for _, p := range queryParams {
 		desc := p.Description
+		if p.Required {
+			desc = strings.TrimSpace(desc + " (required)")
+		}
 		flagName := toKebabCase(p.Name)
 		fmt.Fprintf(sb, "\t\tcmd.Flags().String(%q, \"\", %q)\n", flagName, desc)
+		if p.Required {
+			fmt.Fprintf(sb, "\t\t_ = cmd.MarkFlagRequired(%q)\n", flagName)
+		}
 	}
 	if ep.HasBody && ep.BodySchema != "" {
 		sb.WriteString("\t\tcmd.Flags().String(\"data\", \"\", \"Request body as a raw JSON string\")\n")
@@ -952,7 +970,7 @@ func mergeExtraSpec(spec *OpenAPISpec, extra OpenAPISpec) (skipped []string, err
 		schema := extra.Components.Schemas[name]
 		existing, ok := spec.Components.Schemas[name]
 		switch {
-		case !ok || extends(schema, existing):
+		case !ok || extends(schema, existing) || replacesCreditLimits(name, schema, existing):
 			spec.Components.Schemas[name] = schema
 		case !extends(existing, schema):
 			return nil, fmt.Errorf("%w: schema %s has another definition in the bundle", ErrSpecConflict, name)
@@ -978,7 +996,9 @@ func mergeExtraSpec(spec *OpenAPISpec, extra OpenAPISpec) (skipped []string, err
 // properties or more enum values.
 func extends(wide, narrow Schema) bool {
 	for name, property := range narrow.Properties {
-		if !reflect.DeepEqual(wide.Properties[name], property) {
+		candidate, ok := wide.Properties[name]
+		candidate.Description = property.Description
+		if !ok || !reflect.DeepEqual(candidate, property) {
 			return false
 		}
 	}
@@ -993,4 +1013,40 @@ func extends(wide, narrow Schema) bool {
 
 	wide.Properties, wide.Enum = narrow.Properties, narrow.Enum
 	return reflect.DeepEqual(wide, narrow)
+}
+
+func replacesCreditLimits(name string, next, prior Schema) bool {
+	switch name {
+	case "EndpointsAILimitDefaults", "EndpointsPutAdminAILimitDefaultsInput", "EndpointsPutAdminUserAILimitOverrideInput",
+		"EndpointsUserAILimitSummary", "EndpointsUserAILimitsSelfStatusOutput", "EndpointsUserAISpendBySource", "ServiceUserAILimitEntry":
+	default:
+		return false
+	}
+
+	properties := make(map[string]SchemaRef, len(prior.Properties))
+	changed := false
+	for key, field := range prior.Properties {
+		if stem, ok := strings.CutSuffix(key, "Cents"); ok {
+			key = stem + "Microcredits"
+			if field.Type != "integer" || next.Properties[key].Type != "integer" {
+				return false
+			}
+			field.Format = next.Properties[key].Format
+			changed = true
+		}
+		properties[key] = field
+	}
+	prior.Properties = properties
+	prior.Required = slices.Clone(prior.Required)
+	for i, key := range prior.Required {
+		if stem, ok := strings.CutSuffix(key, "Cents"); ok {
+			prior.Required[i] = stem + "Microcredits"
+		}
+	}
+	if name == "EndpointsUserAILimitsSelfStatusOutput" && !slices.Contains(prior.Required, "personalUsage") &&
+		next.Properties["personalUsage"].Ref == "#/components/schemas/EndpointsPersonalAIUsage" {
+		prior.Required = append(prior.Required, "personalUsage")
+	}
+	prior.Description = next.Description
+	return changed && extends(next, prior)
 }

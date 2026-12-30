@@ -369,12 +369,11 @@ func defaultDesktopAuthReader() (AuthStatusResponse, MCPStatusResponse) {
 		mcpResp.Host = cfg.Host
 		mcpResp.Backend = cfg.Backend
 	}
-	creds, err := auth.LoadCredentials()
-	if err != nil || authResp.Host == "" {
+	if authResp.Host == "" {
 		return authResp, mcpResp
 	}
-	hostCreds, ok := creds[auth.CredentialKey(authResp.Host)]
-	if ok && hostCreds.AccessToken != "" && (hostCreds.ExpiresAt == 0 || hostCreds.ExpiresAt > time.Now().Unix() || hostCreds.RefreshToken != "") {
+	hostCreds, _, ok, err := auth.LookupCredentials(authResp.Host)
+	if err == nil && ok && hostCreds.AccessToken != "" && (hostCreds.ExpiresAt == 0 || hostCreds.ExpiresAt > time.Now().Unix() || hostCreds.RefreshToken != "") {
 		authResp.Authenticated = true
 		authResp.ExpiresAt = hostCreds.ExpiresAt
 		authResp.Installation = hostCreds.Installation

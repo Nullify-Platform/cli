@@ -24,6 +24,13 @@ func TestCount(t *testing.T) {
 			sent:     `{"query":{"isPushWorkflow":true,"isResolved":false,"page":1,"pageSize":1,"severity":["HIGH"],"type":["Code"]}}`,
 		},
 		{
+			name:     "the metric states are sent",
+			opts:     SearchOptions{Status: "open", MetricStates: OpenMetricStates},
+			response: `{"findings":[{}],"total":7,"hasMoreData":true}`,
+			want:     7,
+			sent:     `{"query":{"isPushWorkflow":true,"isResolved":false,"metricState":["open","fix_pending_verification"],"page":1,"pageSize":1}}`,
+		},
+		{
 			name:     "no findings is zero",
 			opts:     SearchOptions{APITypes: []string{"Cloud"}},
 			response: `{"findings":[],"total":0,"hasMoreData":false}`,

@@ -247,6 +247,7 @@ func TestDoctorFixOfAPendingRelease(t *testing.T) {
 				{match: "kubectl*get cronjob*", out: `{"items":[]}`},
 				{match: "kubectl*get namespace kube-system*", out: "3f2a9c1b-0000"},
 				{match: "kubectl*replace -f -*"},
+				{match: "helm*list*", out: installed},
 			})
 
 			fixes, err := (&settings{}).doctorFixes(t.Context(), testKube(), nil, &report{}, true)

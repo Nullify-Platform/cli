@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/nullify-platform/cli/internal/api"
+	"github.com/nullify-platform/cli/internal/findings"
 	"github.com/nullify-platform/cli/internal/seccmd"
 
 	mcplib "github.com/mark3labs/mcp-go/mcp"
@@ -17,7 +18,7 @@ func registerResources(s *server.MCPServer, c *api.Client, d Defaults) {
 		mcplib.Resource{
 			URI:         "nullify://posture",
 			Name:        "Security Posture",
-			Description: "Current security posture summary across all finding types",
+			Description: "Current security posture summary across all finding types. " + findings.PushScopeDescription,
 			MIMEType:    "application/json",
 		},
 		func(ctx context.Context, request mcplib.ReadResourceRequest) ([]mcplib.ResourceContents, error) {
@@ -29,9 +30,7 @@ func registerResources(s *server.MCPServer, c *api.Client, d Defaults) {
 			if err != nil {
 				return nil, err
 			}
-			return []mcplib.ResourceContents{
-				mcplib.TextResourceContents{URI: "nullify://posture", MIMEType: "application/json", Text: string(data)},
-			}, nil
+			return textResource("nullify://posture", data), nil
 		},
 	)
 
@@ -51,9 +50,7 @@ func registerResources(s *server.MCPServer, c *api.Client, d Defaults) {
 			if err != nil {
 				return nil, err
 			}
-			return []mcplib.ResourceContents{
-				mcplib.TextResourceContents{URI: "nullify://repos", MIMEType: "application/json", Text: string(data)},
-			}, nil
+			return textResource("nullify://repos", data), nil
 		},
 	)
 
@@ -83,9 +80,7 @@ func registerResources(s *server.MCPServer, c *api.Client, d Defaults) {
 			if err != nil {
 				return nil, err
 			}
-			return []mcplib.ResourceContents{
-				mcplib.TextResourceContents{URI: "nullify://recent-findings", MIMEType: "application/json", Text: string(b)},
-			}, nil
+			return textResource("nullify://recent-findings", b), nil
 		},
 	)
 
@@ -106,9 +101,7 @@ func registerResources(s *server.MCPServer, c *api.Client, d Defaults) {
 			if err != nil {
 				return nil, err
 			}
-			return []mcplib.ResourceContents{
-				mcplib.TextResourceContents{URI: "nullify://repo-context", MIMEType: "application/json", Text: string(v.Data)},
-			}, nil
+			return textResource("nullify://repo-context", v.Data), nil
 		},
 	)
 
@@ -116,7 +109,7 @@ func registerResources(s *server.MCPServer, c *api.Client, d Defaults) {
 		mcplib.Resource{
 			URI:         "nullify://standing-rules",
 			Name:        "Standing Rules and Ways of Working",
-			Description: "Company and team ground rules and standing procedural cognitive memories",
+			Description: "The written ways of working of the organization and of the teams that own the default repository, and the rules Nullify remembers",
 			MIMEType:    "application/json",
 		},
 		func(ctx context.Context, _ mcplib.ReadResourceRequest) ([]mcplib.ResourceContents, error) {
@@ -169,9 +162,7 @@ func registerResources(s *server.MCPServer, c *api.Client, d Defaults) {
 			if err != nil {
 				return nil, err
 			}
-			return []mcplib.ResourceContents{
-				mcplib.TextResourceContents{URI: "nullify://ownership/current", MIMEType: "application/json", Text: string(data)},
-			}, nil
+			return textResource("nullify://ownership/current", data), nil
 		},
 	)
 }
@@ -181,9 +172,13 @@ func jsonResource(uri string, v any) ([]mcplib.ResourceContents, error) {
 	if err != nil {
 		return nil, err
 	}
+	return textResource(uri, b), nil
+}
+
+func textResource(uri string, data []byte) []mcplib.ResourceContents {
 	return []mcplib.ResourceContents{
-		mcplib.TextResourceContents{URI: uri, MIMEType: "application/json", Text: string(b)},
-	}, nil
+		mcplib.TextResourceContents{URI: uri, MIMEType: "application/json", Text: safeResultText(string(data))},
+	}
 }
 
 // recentFindingsCount is how many findings of each type the recent-findings

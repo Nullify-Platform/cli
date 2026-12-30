@@ -241,3 +241,22 @@ func TestLinkHostSharesItsWorkspaceOnlyInASandbox(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoteMachineShellIsPrivateToTheStarter(t *testing.T) {
+	fakeClaude(t)
+	srv, host, _ := newLinkTestServer(t)
+	t.Setenv(processHostTestEnv, "1")
+	srv.self = []string{os.Args[0], "-test.run=^TestProcessHostProcess$", "--"}
+	_, err := srv.CreateSession(CreateSessionRequest{ID: "work-1", Agent: "claude-code", WorkDir: t.TempDir(), shellOwner: "owner"})
+	require.NoError(t, err)
+	for _, viewer := range []string{"", "driver"} {
+		_, err = host.OpenShell(t.Context(), "work-1", viewer, "1", func([]byte) {}, func() {})
+		require.ErrorIs(t, err, ErrNoWorkspace)
+	}
+	_, err = host.OpenFiles(t.Context(), "work-1", func(string, []byte) {}, func() {})
+	require.ErrorIs(t, err, ErrNoWorkspace)
+	for _, target := range []string{"1", "2"} {
+		_, err = host.OpenShell(t.Context(), "work-1", "owner", target, func([]byte) {}, func() {})
+		require.NoError(t, err)
+	}
+}

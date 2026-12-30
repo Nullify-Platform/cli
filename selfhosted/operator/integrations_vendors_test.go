@@ -481,6 +481,31 @@ func TestForgeEnsureApp(t *testing.T) {
 	}
 }
 
+// TestJiraAppFilesComeFromTheSignedChart makes the files of the Forge app
+// without --chart, on a cluster whose helm record has a chart too.
+func TestJiraAppFilesComeFromTheSignedChart(t *testing.T) {
+	testHome(t)
+	f := newReleaseFixture(t)
+	f.cacheIndex(t)
+	f.cacheRelease(t, "1.2.0")
+	fakeTools(t, []response{
+		{match: "helm*get metadata*", out: `{"chart":"nullify","version":"1.2.0","revision":3,"status":"deployed"}`},
+		{match: "kubectl*get secret sh.helm.release.v1.nullify.v3*", out: storedRelease(t, storedMetadata, map[string]string{"scripts/jira-app.sh": "exit 1"})},
+	})
+	cmd, _ := quietCommand()
+	cmd.SetContext(t.Context())
+	dir := filepath.Join(t.TempDir(), "app")
+	plan, err := jiraPlan(testIntegrationEnv("dex"), &integrationOptions{app: "jira", appDir: dir})
+	require.NoError(t, err)
+
+	err = plan.write(t.Context(), cmd, &settings{opts: f.options()}, testKube())
+
+	require.ErrorIs(t, err, nil)
+	require.Equal(t, "app: {}", string(mustRead(t, filepath.Join(dir, "manifest.yml"))))
+	require.Equal(t, "{}", string(mustRead(t, filepath.Join(dir, "package.json"))))
+	require.Equal(t, "hooks.example.com\n", string(mustRead(t, filepath.Join(dir, "host"))))
+}
+
 func TestGoogleClientAnswers(t *testing.T) {
 	const redirects = `"redirect_uris":["https://nullify.example.com/api/auth/oidc/callback","https://nullify.example.com/api/auth/cli/callback"]`
 	tests := []struct {

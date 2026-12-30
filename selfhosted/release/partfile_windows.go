@@ -23,8 +23,8 @@ const openNoFollow = 0
 // ownFile accepts every file: the access control list of the directory decides on Windows.
 func ownFile(string, os.FileInfo) bool { return true }
 
-// freeBytes returns the space that this user can write in the volume of dir.
-func freeBytes(dir string) (uint64, error) {
+// FreeBytes returns the space that this user can write in the volume of dir.
+func FreeBytes(dir string) (uint64, error) {
 	name, err := windows.UTF16PtrFromString(dir)
 	if err != nil {
 		return 0, err
@@ -32,4 +32,9 @@ func freeBytes(dir string) (uint64, error) {
 	var free uint64
 	err = windows.GetDiskFreeSpaceEx(name, &free, nil, nil)
 	return free, err
+}
+
+// IsDiskFull reports whether err is a write to a full disk.
+func IsDiskFull(err error) bool {
+	return errors.Is(err, windows.ERROR_DISK_FULL) || errors.Is(err, windows.ERROR_HANDLE_DISK_FULL)
 }

@@ -40,7 +40,7 @@ var initCmd = &cobra.Command{
 		if err := wizard.Run(ctx, steps); err != nil {
 			return fmt.Errorf("setup wizard failed: %w", err)
 		}
-		return nil
+		return rememberCABundle(target)
 	},
 }
 

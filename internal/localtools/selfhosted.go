@@ -117,12 +117,21 @@ func (t *selfhostedTool) prepare(ctx context.Context, x *executorImpl, _ permiss
 	}
 	return preparedCall{
 		preview: Preview{Kind: PreviewShell, Title: "Change the self-hosted installation", Subject: displaySafe(plan.Apply, false),
-			Description: t.action.Description, Body: displaySafe(plan.Summary, false) + "\n\n" + previewBody(plan.Preview), Label: label},
+			Description: t.action.Description, Body: planBody(plan), Label: label},
 		run: func(ctx context.Context, _ func(string)) Result {
 			out, err := runner.Apply(ctx, selfhostedtools.ApplyRequest{PlanID: plan.ID, Action: plan.Action, Args: plan.Args, Confirm: true, Release: plan.ConfirmRelease})
 			return selfhostedResult(out, err, "Ran "+t.action.Name)
 		},
 	}, nil
+}
+
+// planBody returns the summary, the warning and the dry run of plan for the approval panel.
+func planBody(plan selfhostedtools.Plan) string {
+	body := displaySafe(plan.Summary, false) + "\n\n"
+	if plan.Warning != "" {
+		body += displaySafe(plan.Warning, true) + "\n\n"
+	}
+	return body + previewBody(plan.Preview)
 }
 
 // previewBody returns the dry run as indented JSON or text, cut to selfhostedPreviewLines lines.

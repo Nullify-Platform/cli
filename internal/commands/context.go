@@ -1031,6 +1031,7 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-node",
 			Short: "Get Asset Graph Node",
+			Args:  requireQueryFlags("node-id"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -1064,7 +1065,8 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /context/asset-graph/node")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
-		cmd.Flags().String("node-id", "", "")
+		cmd.Flags().String("node-id", "", "(required)")
+		_ = cmd.MarkFlagRequired("node-id")
 		serviceCmd.AddCommand(cmd)
 	}
 
@@ -1072,6 +1074,7 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-nodes",
 			Short: "List Asset Graph Nodes",
+			Args:  requireQueryFlags("kinds"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -1128,7 +1131,8 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		setRoute(cmd, "GET /context/asset-graph/nodes")
 		cmd.Flags().String("child-counts", "", "")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
-		cmd.Flags().String("kinds", "", "")
+		cmd.Flags().String("kinds", "", "(required)")
+		_ = cmd.MarkFlagRequired("kinds")
 		cmd.Flags().String("limit", "", "")
 		cmd.Flags().String("offset", "", "")
 		serviceCmd.AddCommand(cmd)
@@ -1138,6 +1142,7 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-reachability",
 			Short: "Get Asset Graph Reachability",
+			Args:  requireQueryFlags("node-id"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -1183,7 +1188,8 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /context/asset-graph/reachability")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
-		cmd.Flags().String("node-id", "", "")
+		cmd.Flags().String("node-id", "", "(required)")
+		_ = cmd.MarkFlagRequired("node-id")
 		cmd.Flags().String("port", "", "")
 		cmd.Flags().String("protocol", "", "")
 		serviceCmd.AddCommand(cmd)
@@ -1235,6 +1241,7 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-retrieve",
 			Short: "Retrieve Asset Graph Nodes",
+			Args:  requireQueryFlags("q"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -1277,7 +1284,8 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		setRoute(cmd, "GET /context/asset-graph/retrieve")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		cmd.Flags().String("max-results", "", "")
-		cmd.Flags().String("q", "", "")
+		cmd.Flags().String("q", "", "(required)")
+		_ = cmd.MarkFlagRequired("q")
 		serviceCmd.AddCommand(cmd)
 	}
 
@@ -1285,6 +1293,7 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-search",
 			Short: "Search Asset Graph",
+			Args:  requireQueryFlags("q"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -1348,7 +1357,8 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		cmd.Flags().String("max-results", "", "")
 		cmd.Flags().String("object-types", "", "")
-		cmd.Flags().String("q", "", "")
+		cmd.Flags().String("q", "", "(required)")
+		_ = cmd.MarkFlagRequired("q")
 		cmd.Flags().String("region", "", "With exact, return only nodes in this region or with no region.")
 		serviceCmd.AddCommand(cmd)
 	}
@@ -1357,6 +1367,7 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-subgraph",
 			Short: "Get Asset Graph Subgraph",
+			Args:  requireQueryFlags("root-node-id"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -1420,7 +1431,8 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		cmd.Flags().String("max-nodes", "", "")
 		cmd.Flags().String("object-types", "", "")
-		cmd.Flags().String("root-node-id", "", "")
+		cmd.Flags().String("root-node-id", "", "(required)")
+		_ = cmd.MarkFlagRequired("root-node-id")
 		serviceCmd.AddCommand(cmd)
 	}
 
@@ -2295,6 +2307,7 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-asset-inventory-cluster-fact-groups",
 			Short: "Group Cluster Asset Facts",
+			Args:  requireQueryFlags("group-by"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -2365,7 +2378,8 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd.Flags().String("account-id", "", "")
 		cmd.Flags().String("active", "", "Filter by active state. A fact filter or groupBy reads only active assets, and active=false together with one is invalid.")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
-		cmd.Flags().String("group-by", "", "The fact to group by. Kubernetes version keys can be major.minor or major.minor.patch, as the provider reports them.")
+		cmd.Flags().String("group-by", "", "The fact to group by. Kubernetes version keys can be major.minor or major.minor.patch, as the provider reports them. (required)")
+		_ = cmd.MarkFlagRequired("group-by")
 		cmd.Flags().String("internet-reachable", "", "")
 		cmd.Flags().String("kubernetes-version", "", "Filter by Kubernetes version as major.minor only, for example 1.29. It matches 1.29 and each 1.29 patch version, such as 1.29.4.")
 		cmd.Flags().String("provider", "", "")
@@ -2530,6 +2544,7 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-asset-inventory-compute-fact-groups",
 			Short: "Group Compute Asset Facts",
+			Args:  requireQueryFlags("group-by"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -2619,7 +2634,8 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd.Flags().String("distro-id", "", "Filter by Linux distribution id, as in os-release ID, for example amzn or ubuntu")
 		cmd.Flags().String("distro-version", "", "Filter by Linux distribution version, as in os-release VERSION_ID, for example 2023 or 22.04. A launch-image version (osSource ami) of an ubuntu host, and any version from an SSM agent that is not online (osSource ssm_stale), can be out of date: when it is different, the asset is counted in unknown.")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
-		cmd.Flags().String("group-by", "", "The fact to group by")
+		cmd.Flags().String("group-by", "", "The fact to group by (required)")
+		_ = cmd.MarkFlagRequired("group-by")
 		cmd.Flags().String("internet-reachable", "", "")
 		cmd.Flags().String("os-family", "", "Filter by operating system family")
 		cmd.Flags().String("os-source", "", "Filter by the source of the OS facts")
@@ -2896,6 +2912,7 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-asset-inventory-container-fact-groups",
 			Short: "Group Container Asset Facts",
+			Args:  requireQueryFlags("group-by"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -2971,7 +2988,8 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd.Flags().String("active", "", "Filter by active state. A fact filter or groupBy reads only active assets, and active=false together with one is invalid.")
 		cmd.Flags().String("architecture", "", "Filter by CPU architecture")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
-		cmd.Flags().String("group-by", "", "The fact to group by")
+		cmd.Flags().String("group-by", "", "The fact to group by (required)")
+		_ = cmd.MarkFlagRequired("group-by")
 		cmd.Flags().String("internet-reachable", "", "")
 		cmd.Flags().String("os-family", "", "Filter by operating system family")
 		cmd.Flags().String("provider", "", "")
@@ -4716,6 +4734,7 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-asset-inventory-serverless-fact-groups",
 			Short: "Group Serverless Asset Facts",
+			Args:  requireQueryFlags("group-by"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -4795,7 +4814,8 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd.Flags().String("active", "", "Filter by active state. A fact filter or groupBy reads only active assets, and active=false together with one is invalid.")
 		cmd.Flags().String("architecture", "", "Filter by CPU architecture")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
-		cmd.Flags().String("group-by", "", "The fact to group by")
+		cmd.Flags().String("group-by", "", "The fact to group by (required)")
+		_ = cmd.MarkFlagRequired("group-by")
 		cmd.Flags().String("internet-reachable", "", "")
 		cmd.Flags().String("provider", "", "")
 		cmd.Flags().String("public-facing", "", "")

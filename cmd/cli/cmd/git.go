@@ -15,9 +15,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nullify-platform/cli/internal/agenthook"
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/gitfirewall"
 	"github.com/nullify-platform/cli/internal/pkgpolicy"
+	"github.com/nullify-platform/cli/internal/review"
 	"github.com/spf13/cobra"
 )
 
@@ -126,7 +128,7 @@ func runGitCommand(cmd *cobra.Command, args []string) error {
 	}
 	if internal == "check-hook" {
 		if len(dirs) > 0 {
-			return usageError("use nullify git check-hook --hook <claude-code|codex|cursor>")
+			return usageError("use nullify git check-hook --hook with %s", agenthook.Names())
 		}
 		return runGitPreToolHook(ctx, cmd, args[1:])
 	}
@@ -203,12 +205,21 @@ func checkGitPush(ctx context.Context, cmd *cobra.Command, destination string) e
 	if len(updates) == 0 {
 		return nil
 	}
+	folder := gitfirewall.LocalPath(destination)
+	if folder {
+		ctx = gitfirewall.WithFolderPush(ctx)
+	}
 	if hook && !managedPush() {
 		handled, err := tryPersonalGitPushPolicy(ctx, cmd, gitfirewall.Repository(destination), updates)
 		if handled {
 			return err
 		}
 		return reviewGitUpdates(ctx, cmd, updates)
+	}
+	if !managedPush() && approval == (gitfirewall.Approval{}) && folder {
+		if _, _, err := gitPolicyWithin(ctx, personalPolicyTimeout); err != nil {
+			return localSecretsError(cmd, gitfirewall.CheckLocalSecrets(ctx, ".", updates), "push")
+		}
 	}
 	return enforceGitUpdates(ctx, cmd, gitfirewall.Repository(destination), updates, approval, false)
 }
@@ -334,14 +345,72 @@ func enforceGitUpdatesWithPolicy(ctx context.Context, cmd *cobra.Command, authCt
 	return nil
 }
 
+// pushPolicyTimeout bounds the policy lookup of a push that cannot continue without it.
+const pushPolicyTimeout = 30 * time.Second
+
+// personalPolicyTimeout bounds the policy lookup of a commit, and of a push to a folder on this computer, when IT does
+// not manage the computer. It is short because a push to a server checks the same commits again.
+const personalPolicyTimeout = 5 * time.Second
+
+const maxCommitMsgBytes = 1 << 20
+
+// localSecretsError reports the result of a secrets check that used no policy. Only a secret is an error.
+func localSecretsError(cmd *cobra.Command, result gitfirewall.Decision, what string) error {
+	found := false
+	for _, f := range result.Findings {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Developer firewall [%s] %s\n", f.Rule, chat.SafeLine(f.Message))
+		found = found || f.Rule == "secrets"
+	}
+	if found {
+		return withExitCode(ExitFindings, fmt.Errorf("the Developer firewall found a secret in this %s", what))
+	}
+	return nil
+}
+
+// checkCommitOffline is the commit check when there is no Git policy to read: it scans the staged changes for secrets on
+// this computer, and says what it did not check and why. Only a secret stops the commit.
+func checkCommitOffline(cmd *cobra.Command, commitMsgFile, reason string) error {
+	reason = chat.SafeLine(strings.TrimSuffix(reason, "."))
+	if commitMsgFile != "" {
+		message, err := readBoundedFile(commitMsgFile, maxCommitMsgBytes)
+		if err != nil {
+			fmt.Fprintln(cmd.ErrOrStderr(), "Nullify did not check the commit message: the file cannot be read.")
+			return nil
+		}
+		return localSecretsError(cmd, gitfirewall.CheckLocalMessage(cmd.Context(), message), "commit message")
+	}
+	err := scanStagedSecrets(cmd)
+	if err != nil && ExitCodeForError(err) != ExitFindings {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Nullify did not check this commit: %s.\n", chat.SafeLine(err.Error()))
+		return nil
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "Nullify checked this commit for secrets only: %s.\n", reason)
+	return err
+}
+
+// gitPolicyWithin signs in and reads the Git policy, and stops at the timeout.
+func gitPolicyWithin(ctx context.Context, timeout time.Duration) (*commandAuthContext, gitfirewall.Policy, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	authCtx, err := resolveCommandAuth(ctx)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return nil, gitfirewall.Policy{}, networkError("Nullify did not answer in time")
+	}
+	if err != nil {
+		return nil, gitfirewall.Policy{}, authError("cannot authenticate the Developer firewall (%w). Check your connection and workspace, or run 'nullify auth login'", err)
+	}
+	p, err := gitfirewall.FetchPolicyCached(ctx, authCtx.APIClient())
+	if err != nil {
+		return nil, gitfirewall.Policy{}, networkError("%w", err)
+	}
+	return authCtx, p, nil
+}
+
 func checkGitCommit(ctx context.Context, cmd *cobra.Command, args []string) error {
 	commitMsgFile := ""
-	hook := false
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
-		case "--launcher":
-		case "--hook":
-			hook = true
+		case "--launcher", "--hook":
 		case "--commit-msg":
 			if i+1 >= len(args) {
 				return usageError("git check-commit --commit-msg requires a file path")
@@ -360,28 +429,25 @@ func checkGitCommit(ctx context.Context, cmd *cobra.Command, args []string) erro
 		return errors.New("the managed Developer firewall requires a workspace host and organisation. Ask IT to set host and org")
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	const checkTimeout = 2 * time.Minute
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
-	authCtx, err := resolveCommandAuth(ctx)
+	policyTimeout := personalPolicyTimeout
+	if managedCommit() {
+		policyTimeout = checkTimeout
+	}
+	authCtx, p, err := gitPolicyWithin(ctx, policyTimeout)
 	if err != nil {
-		if hook && !managedCommit() {
-			return nil
+		if managedCommit() {
+			return err
 		}
-		return authError("cannot authenticate the Developer firewall. Check your workspace and run 'nullify auth login'")
+		return checkCommitOffline(cmd, commitMsgFile, err.Error())
 	}
 	client := authCtx.APIClient()
-	p, err := gitfirewall.FetchPolicyCached(ctx, client)
-	if err != nil {
-		if hook && !managedCommit() && errors.Is(err, gitfirewall.ErrUnavailable) {
-			return nil
-		}
-		return networkError("%w", err)
-	}
 
 	repo := currentGitRepoCanonical(ctx)
 	var result gitfirewall.Decision
 	if commitMsgFile != "" {
-		const maxCommitMsgBytes = 1 << 20
 		data, readErr := readBoundedFile(commitMsgFile, maxCommitMsgBytes)
 		if readErr != nil {
 			return errors.New("cannot read Git commit message file")
@@ -463,6 +529,9 @@ func gitRepoCanonical(ctx context.Context, bin, dir string) string {
 }
 
 func reviewGitUpdates(ctx context.Context, cmd *cobra.Command, updates []gitfirewall.Update) error {
+	if err := localSecretsError(cmd, gitfirewall.CheckLocalSecrets(ctx, ".", updates), "push"); err != nil {
+		return err
+	}
 	self, err := canonicalGitLauncher()
 	if err != nil {
 		return err
@@ -471,13 +540,13 @@ func reviewGitUpdates(ctx context.Context, cmd *cobra.Command, updates []gitfire
 		if u.Delete() {
 			continue
 		}
-		args := []string{"review", "--head", u.New, "-o", "text"}
+		args := []string{"review", "--head", u.New, "-o", review.FormatText}
 		if !u.Create() {
 			args = append(args, "--base", u.Old)
 		}
-		review := exec.CommandContext(ctx, self, args...)
-		review.Stdout, review.Stderr = cmd.OutOrStdout(), cmd.ErrOrStderr()
-		if err := review.Run(); err != nil {
+		run := exec.CommandContext(ctx, self, args...)
+		run.Stdout, run.Stderr = cmd.OutOrStdout(), cmd.ErrOrStderr()
+		if err := run.Run(); err != nil {
 			var exit *exec.ExitError
 			if !errors.As(err, &exit) || exit.ExitCode() == 1 || ctx.Err() != nil {
 				return errors.New("security review blocked this push")
@@ -781,8 +850,12 @@ func writePushHooks(hooks, original, self string, approval gitfirewall.Approval)
 }
 
 func writePushHooksWithOverride(hooks, original, self string, approval gitfirewall.Approval, overrideReason string) error {
+	scope, err := gitScopeArgs()
+	if err != nil {
+		return err
+	}
 	command := shellPath(filepath.ToSlash(self))
-	for _, arg := range gitScopeArgs() {
+	for _, arg := range scope {
 		command += " " + shellPath(arg)
 	}
 	command += " git"
@@ -852,8 +925,12 @@ func prepareCommitHooks(ctx context.Context, bin, self, dir string, commitFlags 
 }
 
 func writeCommitHooks(hooks, original, self, overrideReason string) error {
+	scope, err := gitScopeArgs()
+	if err != nil {
+		return err
+	}
 	command := shellPath(filepath.ToSlash(self))
-	for _, arg := range gitScopeArgs() {
+	for _, arg := range scope {
 		command += " " + shellPath(arg)
 	}
 	command += " git"

@@ -139,6 +139,19 @@ func TestManaged(t *testing.T) {
 			never:     []string{"nullify:*", "nullify:nullify_fix_finding", "nullify:nullify_allowlist_finding", "nullify:nullify_start_cloud_scan", "nullify:get_metrics_overview"},
 		},
 		{
+			name:      "copilot policy checks tools and warns that a missing cli blocks them",
+			opts:      ManagedOptions{Target: "copilot", OS: OSLinux},
+			wantFiles: []string{"copilot policy.d/nullify.json"},
+			want:      []string{"/etc/github-copilot/policy.d/nullify.json", `"bash": "/opt/nullify/bin/nullify packages check --hook copilot"`, "Install the CLI before you deploy", "root must own the file"},
+			never:     []string{"powershell"},
+		},
+		{
+			name:      "gemini on windows with the hosted server",
+			opts:      ManagedOptions{Target: "gemini", OS: OSWindows, MCPURL: "https://api.nullify.ai/mcp"},
+			wantFiles: []string{"gemini settings.json"},
+			want:      []string{`C:\ProgramData\gemini-cli\settings.json`, `"httpUrl": "https://api.nullify.ai/mcp"`, `& 'C:\\Program Files\\Nullify\\bin\\nullify.exe' hooks stop --hook gemini`},
+		},
+		{
 			name:      "vscode on macos names the payload type",
 			opts:      ManagedOptions{Target: "vscode", OS: OSMacOS},
 			wantFiles: []string{"vscode policy AllowedExtensions (setting extensions.allowed)"},
@@ -148,7 +161,7 @@ func TestManaged(t *testing.T) {
 			name: "all prints every target", opts: ManagedOptions{Target: "all", OS: OSWindows, CLIPath: `D:\Tools\nullify.exe`},
 			wantFiles: []string{
 				"claude-code managed-settings.d/50-nullify.json", "claude-code managed-mcp.json", "codex requirements.toml", "codex managed_config.toml",
-				"cursor hooks.json", "cursor permissions.json", "vscode policy AllowedExtensions (setting extensions.allowed)",
+				"cursor hooks.json", "cursor permissions.json", "copilot policy.d/nullify.json", "gemini settings.json", "vscode policy AllowedExtensions (setting extensions.allowed)",
 			},
 			want: []string{`CLI path: D:\Tools\nullify.exe, from --cli-path`, `windows_managed_dir = 'D:\Tools'`, `& 'D:\\Tools\\nullify.exe' secrets scan-file --hook cursor`},
 		},

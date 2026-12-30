@@ -1,10 +1,13 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/nullify-platform/cli/internal/api"
@@ -131,6 +134,7 @@ func TestRepositoryRefFromFlag(t *testing.T) {
 		{name: "a provider id", flag: "200000001", want: repositoryRef{value: "200000001", source: "--repository-id"}},
 		{name: "an opaque ID", flag: "repo-123", want: repositoryRef{value: "repo-123", source: "--repository-id"}},
 		{name: "a nullify id", flag: "01HK153X00YBBXKH0A9551AJWF", want: repositoryRef{value: "01HK153X00YBBXKH0A9551AJWF", source: "--repository-id"}},
+		{name: "an Azure DevOps project with a space", flag: "My Project/app", want: repositoryRef{value: "My Project/app", source: "--repository-id"}},
 		{name: "owner and name", flag: "acme/app", want: repositoryRef{value: "acme/app", source: "--repository-id"}},
 		{name: "the git remote when the flag is not set", detected: "acme/app", want: repositoryRef{value: "acme/app", source: "git remote"}},
 		{name: "no flag and no git remote", wantErr: errNoRepository},
@@ -174,4 +178,57 @@ func TestRepositoryRows(t *testing.T) {
 		{Name: "acme/web", ProviderID: "22", NullifyID: "01B", Monitored: "no"},
 		{Name: "old", ProviderID: "33", NullifyID: "01C", Monitored: "no"},
 	}, got)
+}
+
+func TestReposCurrent(t *testing.T) {
+	const app = `{"owner":"Payments","repository":"App","repositoryId":"42","isEnrolled":true}`
+	unlimited := cleanTenant(http.StatusOK, `{"teamScopeEnabled":false}`)
+	tests := []struct {
+		name         string
+		remote       string
+		repositories func(*http.Request) (int, string)
+		want         string
+		wantErr      error
+	}{
+		{name: "a monitored repository has its stored name", remote: "https://dev.azure.com/acme/payments/_git/app", repositories: repositoryList(app),
+			want: `{"repository":"Payments/App","repositoryId":"42","monitored":true}`},
+		{name: "a repository of another owner", remote: "git@github.com:other/app.git", repositories: repositoryList(app),
+			want: `{"repository":"other/app","monitored":false}`},
+		{name: "no origin", remote: "", repositories: repositoryList(app), wantErr: errNoRemote},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			useCIEnv(t)
+			serveAPI(t, tt.repositories, unlimited)
+			dir := t.TempDir()
+			require.NoError(t, os.Mkdir(filepath.Join(dir, ".git"), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, ".git", "config"), []byte("[remote \"origin\"]\n\turl = "+tt.remote+"\n"), 0o600))
+
+			out, err := runCI(t, reposCurrentCmd, map[string]string{"path": dir})
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.JSONEq(t, cmp.Or(tt.want, `{}`), cmp.Or(out, `{}`))
+		})
+	}
+}
+
+func TestReposCurrentSaysWhyTheServerDidNotAnswer(t *testing.T) {
+	useCIEnv(t)
+	serveAPI(t, answer(http.StatusForbidden, `{"error":"forbidden"}`), cleanTenant(http.StatusOK, `{}`))
+
+	got := currentRepositoryOf(t.Context(), "acme/app")
+
+	require.Equal(t, "acme/app", got.Repository)
+	require.Nil(t, got.Monitored)
+	require.NotEmpty(t, got.Error)
+}
+
+func TestSameNameHint(t *testing.T) {
+	repo := func(owner, id string, enrolled bool) models.ModelsRepositoryPublic {
+		return models.ModelsRepositoryPublic{Owner: owner, Repository: "app", RepositoryID: id, IsEnrolled: enrolled}
+	}
+	repos := []models.ModelsRepositoryPublic{repo("one", "1", true), repo("two", "2", false), repo("three", "3", true)}
+
+	require.Contains(t, sameNameHint(repos, "other/app"), "one/app (1), three/app (3)")
+	require.Empty(t, sameNameHint(repos, "other/web"))
 }

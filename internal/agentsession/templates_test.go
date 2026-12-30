@@ -27,7 +27,7 @@ func TestTemplatesRegistryAndBuildPrompt(t *testing.T) {
 			lookup:        "bugfix",
 			userPrompt:    "",
 			wantMode:      agentwire.ModeCoding,
-			wantMinBudget: 100,
+			wantMinBudget: 1_000_000,
 			wantErr:       ErrStart,
 		},
 		{
@@ -35,7 +35,7 @@ func TestTemplatesRegistryAndBuildPrompt(t *testing.T) {
 			lookup:        "BUGFIX",
 			userPrompt:    "panic on nil token",
 			wantMode:      agentwire.ModeCoding,
-			wantMinBudget: 100,
+			wantMinBudget: 1_000_000,
 			wantContains:  "panic on nil token",
 		},
 		{
@@ -43,7 +43,7 @@ func TestTemplatesRegistryAndBuildPrompt(t *testing.T) {
 			lookup:        "feature",
 			userPrompt:    "",
 			wantMode:      agentwire.ModeCoding,
-			wantMinBudget: 100,
+			wantMinBudget: 1_000_000,
 			wantErr:       ErrStart,
 		},
 		{
@@ -51,7 +51,7 @@ func TestTemplatesRegistryAndBuildPrompt(t *testing.T) {
 			lookup:        "security-audit",
 			userPrompt:    "",
 			wantMode:      agentwire.ModeSecurity,
-			wantMinBudget: 100,
+			wantMinBudget: 1_000_000,
 			wantContains:  "security audit",
 		},
 		{
@@ -59,7 +59,7 @@ func TestTemplatesRegistryAndBuildPrompt(t *testing.T) {
 			lookup:        "pr-review",
 			userPrompt:    "",
 			wantMode:      agentwire.ModeSecurity,
-			wantMinBudget: 100,
+			wantMinBudget: 1_000_000,
 			wantContains:  "Review the changes",
 		},
 		{
@@ -67,7 +67,7 @@ func TestTemplatesRegistryAndBuildPrompt(t *testing.T) {
 			lookup:        "dep-upgrade",
 			userPrompt:    "",
 			wantMode:      agentwire.ModeCoding,
-			wantMinBudget: 100,
+			wantMinBudget: 1_000_000,
 			wantContains:  "vulnerable dependencies",
 		},
 	} {
@@ -75,7 +75,7 @@ func TestTemplatesRegistryAndBuildPrompt(t *testing.T) {
 			tmpl, ok := LookupTemplate(tt.lookup)
 			require.True(t, ok)
 			require.Equal(t, tt.wantMode, tmpl.Mode)
-			require.GreaterOrEqual(t, tmpl.DefaultBudgetCents, tt.wantMinBudget)
+			require.GreaterOrEqual(t, tmpl.DefaultBudgetMicrocredits, tt.wantMinBudget)
 			require.NotEmpty(t, tmpl.Description)
 			require.NotEmpty(t, tmpl.PromptPrefix)
 

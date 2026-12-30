@@ -12,8 +12,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nullify-platform/cli/internal/agenthook"
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/api/models"
+	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/findings"
 	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/nullify-platform/cli/internal/output"
@@ -24,7 +26,9 @@ import (
 
 const (
 	sessionStartTimeout = 1400 * time.Millisecond
-	maxContextPackBytes = 4096
+	// sessionStartInputLimit is how long the hook waits for the call, because an agent can leave stdin open.
+	sessionStartInputLimit = 500 * time.Millisecond
+	maxContextPackBytes    = 4096
 )
 
 var (
@@ -35,7 +39,7 @@ var (
 )
 
 // newContextHookCmd builds the `session-start` hook subcommand that prints a
-// fast, fail-open Nullify Context Pack for Claude Code and Codex sessions.
+// fast, fail-open Nullify Context Pack for the session of a coding agent.
 func newContextHookCmd() *cobra.Command {
 	var (
 		hookFormat string
@@ -49,6 +53,16 @@ func newContextHookCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			dir := repoDir
+			if agent := agenthook.Agent(hookFormat); dir == "" && agent.Known() && !stdinIsTTY() {
+				// Some agents run a user hook from their own settings folder and name the project in the call.
+				readCtx, cancel := context.WithTimeout(cmd.Context(), sessionStartInputLimit)
+				call, err := readHookCall(readCtx, cmd, agent)
+				cancel()
+				if err != nil {
+					fmt.Fprintf(cmd.ErrOrStderr(), "Nullify uses the current folder: %s\n", chat.SafeLine(err.Error()))
+				}
+				dir = call.Cwd
+			}
 			if dir == "" {
 				dir, _ = os.Getwd()
 			}
@@ -65,45 +79,22 @@ func newContextHookCmd() *cobra.Command {
 			if err != nil || strings.TrimSpace(pack) == "" {
 				return nil
 			}
-			return writeSessionStartOutput(cmd.OutOrStdout(), hookFormat, pack)
+			return writeHookReply(cmd, agenthook.Agent(hookFormat).Context(pack), nil)
 		},
 	}
 
-	cmd.Flags().StringVar(&hookFormat, "hook", "", "Hook envelope format (claude-code or codex)")
+	cmd.Flags().StringVar(&hookFormat, "hook", "", "Answer in the contract of this agent: "+agenthook.Names()+" (default plain text)")
 	cmd.Flags().StringVar(&repoDir, "dir", "", "Repository directory (defaults to current working directory)")
 	cmd.Flags().StringVar(&repoFlag, "repo", "", "Repository owner/name override")
 	return cmd
 }
 
-// attachContextHookCmd attaches the session-start context hook command to hooksCmd.
+// attachContextHookCmd attaches the session-start and stop hook commands to hooksCmd.
 func attachContextHookCmd(parent *cobra.Command) {
 	if parent == nil {
 		return
 	}
-	parent.AddCommand(newContextHookCmd())
-}
-
-func writeSessionStartOutput(w interface{ Write([]byte) (int, error) }, hookFormat, pack string) error {
-	switch strings.ToLower(strings.TrimSpace(hookFormat)) {
-	case "claude-code", "codex":
-		payload := struct {
-			HookSpecificOutput struct {
-				HookEventName     string `json:"hookEventName"`
-				AdditionalContext string `json:"additionalContext"`
-			} `json:"hookSpecificOutput"`
-		}{}
-		payload.HookSpecificOutput.HookEventName = "SessionStart"
-		payload.HookSpecificOutput.AdditionalContext = pack
-		b, err := json.Marshal(payload)
-		if err != nil {
-			return nil
-		}
-		_, err = fmt.Fprintln(w, string(b))
-		return err
-	default:
-		_, err := fmt.Fprintln(w, pack)
-		return err
-	}
+	parent.AddCommand(newContextHookCmd(), newStopHookCmd())
 }
 
 // runSessionStartHook builds a compact (<=4KB) markdown Nullify Context Pack
@@ -357,33 +348,7 @@ func detectRepoFullNameInDir(ctx context.Context, dir string) string {
 	if err != nil {
 		return ""
 	}
-	return parseGitRemoteOwnerRepo(strings.TrimSpace(string(out)))
-}
-
-func parseGitRemoteOwnerRepo(raw string) string {
-	raw = strings.TrimSpace(raw)
-	raw = strings.TrimSuffix(raw, ".git")
-	if raw == "" {
-		return ""
-	}
-	if strings.Contains(raw, "://") {
-		u, err := url.Parse(raw)
-		if err != nil {
-			return ""
-		}
-		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
-		if len(parts) >= 2 {
-			return parts[len(parts)-2] + "/" + parts[len(parts)-1]
-		}
-		return ""
-	}
-	if _, path, ok := strings.Cut(raw, ":"); ok {
-		parts := strings.Split(strings.Trim(path, "/"), "/")
-		if len(parts) >= 2 {
-			return parts[len(parts)-2] + "/" + parts[len(parts)-1]
-		}
-	}
-	return ""
+	return lib.ExtractRepoFullName(string(out))
 }
 
 func truncateBytes(s string, maxBytes int) string {

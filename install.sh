@@ -11,7 +11,8 @@ SIGNER_ISSUER="https://token.actions.githubusercontent.com"
 
 usage() {
   cat <<'EOF'
-Usage: install.sh [--host <instance>] [--version <tag>] [--require-signature]
+Usage: install.sh [--host <instance>] [--version <tag>] [--base-url <url>]
+                  [--require-signature]
 
 Installs the Nullify CLI. Without --version it installs the latest release.
 It always checks the archive against the release's SHA-256 checksums. When
@@ -23,13 +24,18 @@ Options:
                         install
   --version <tag>       Install this release instead of the latest, for
                         example v1.2.3
+  --base-url <url>      Download from an internal copy of the releases instead
+                        of GitHub: <url>/<tag>/<file>, with the file names of
+                        the GitHub release. It needs https and --version
   --require-signature   Stop unless cosign is installed and the checksums
                         signature verifies
   -h, --help            Show this help
 
 Environment:
-  GITHUB_TOKEN       If set, sent to the GitHub API when looking up the latest
-                     release, so shared CI IPs are not rate limited
+  GITHUB_TOKEN              If set, sent to the GitHub API when looking up the
+                            latest release, so shared CI IPs are not rate
+                            limited
+  NULLIFY_CLI_DOWNLOAD_URL  Default of --base-url
 EOF
 }
 
@@ -223,6 +229,7 @@ main() {
   NULLIFY_HOST=""
   requested_version=""
   require_signature="false"
+  base_url="${NULLIFY_CLI_DOWNLOAD_URL:-}"
   while [ $# -gt 0 ]; do
     case "$1" in
       --host)
@@ -253,6 +260,20 @@ main() {
         fi
         shift
         ;;
+      --base-url)
+        if [ $# -lt 2 ] || ! is_option_value "$2"; then
+          usage_error "--base-url needs a value, for example --base-url https://files.example.com/nullify-cli"
+        fi
+        base_url="$2"
+        shift 2
+        ;;
+      --base-url=*)
+        base_url="${1#*=}"
+        if [ -z "$base_url" ]; then
+          usage_error "--base-url needs a value, for example --base-url=https://files.example.com/nullify-cli"
+        fi
+        shift
+        ;;
       --require-signature)
         require_signature="true"
         shift
@@ -270,6 +291,19 @@ main() {
   if [ -n "$requested_version" ]; then
     version=$(normalize_version "$requested_version") ||
       usage_error "--version must be a release tag such as v1.2.3 or v1.2.3-rc.1, not: ${requested_version}"
+  fi
+
+  if [ -n "$base_url" ]; then
+    case "$base_url" in
+      https://?*) ;;
+      *) usage_error "the download address must start with https://, not: ${base_url}" ;;
+    esac
+    if [ -z "$requested_version" ]; then
+      usage_error "a download address needs --version, for example --version v1.2.3"
+    fi
+    base_url="${base_url%/}"
+  else
+    base_url="https://github.com/${REPO}/releases/download"
   fi
 
   os=$(detect_os)
@@ -293,8 +327,8 @@ main() {
   binary_file=$(binary_file_name "$os")
 
   archive_name="nullify_${os}_${arch}.${ext}"
-  download_url="https://github.com/${REPO}/releases/download/${version}/${archive_name}"
-  checksums_url="https://github.com/${REPO}/releases/download/${version}/checksums.txt"
+  download_url="${base_url}/${version}/${archive_name}"
+  checksums_url="${base_url}/${version}/checksums.txt"
   bundle_url="${checksums_url}.sigstore.json"
 
   # Create temp directory
@@ -305,7 +339,7 @@ main() {
   echo "Downloading ${download_url}..."
   if ! curl -sSfL -o "${tmp_dir}/${archive_name}" "$download_url"; then
     echo "Error: could not download ${archive_name} for ${version}." >&2
-    echo "Check that the release exists: https://github.com/${REPO}/releases/tag/${version}" >&2
+    echo "Check that the release has this file: ${download_url}" >&2
     exit 1
   fi
   curl -sSfL -o "${tmp_dir}/checksums.txt" "$checksums_url"

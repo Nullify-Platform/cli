@@ -537,6 +537,14 @@ type PkgverdictEcosystemPolicy struct {
 	EnforcementTier *string `json:"enforcementTier,omitempty"`
 }
 
+type PkgverdictManagedToolPolicy struct {
+	AutomaticInstall bool `json:"automaticInstall"`
+	DockerEnabled bool `json:"dockerEnabled"`
+	Mode string `json:"mode"`
+	RevokedDigests []string `json:"revokedDigests,omitzero"`
+	Tools []PkgverdictToolRule `json:"tools,omitzero"`
+}
+
 type PkgverdictPolicy struct {
 	AllowLicenseOverride *bool `json:"allowLicenseOverride,omitempty"`
 	AllowlistOnly *bool `json:"allowlistOnly,omitempty"`
@@ -544,6 +552,8 @@ type PkgverdictPolicy struct {
 	CooldownExempt []string `json:"cooldownExempt,omitzero"`
 	Ecosystems map[string]PkgverdictEcosystemPolicy `json:"ecosystems,omitzero"`
 	EnforcementTier string `json:"enforcementTier"`
+	LicenseChecks *bool `json:"licenseChecks,omitempty"`
+	ManagedTools *PkgverdictManagedToolPolicy `json:"managedTools,omitempty"`
 	NameRiskWindowDays int `json:"nameRiskWindowDays"`
 	OverrideNotifySecurity *bool `json:"overrideNotifySecurity,omitempty"`
 	PrivateNamespaces []string `json:"privateNamespaces,omitzero"`
@@ -561,4 +571,10 @@ type PkgverdictRequestPolicy struct {
 	Enabled *bool `json:"enabled,omitempty"`
 	MaxDays *int `json:"maxDays,omitempty"`
 	RequireReason *bool `json:"requireReason,omitempty"`
+}
+
+type PkgverdictToolRule struct {
+	DefaultVersion string `json:"defaultVersion"`
+	Name string `json:"name"`
+	Versions []string `json:"versions,omitzero"`
 }

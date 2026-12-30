@@ -2047,6 +2047,56 @@ func (c *Client) UpdateDastCredentialsCredentialIdLoginDefinition(ctx context.Co
 	return &out, nil
 }
 
+// CreateDastCredentialsCredentialIdLoginResetInput is the input for CreateDastCredentialsCredentialIdLoginReset — Reset Credential Login.
+type CreateDastCredentialsCredentialIdLoginResetInput struct {
+	CredentialID string `path:"credentialId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	ExpectedRevision int64 `json:"expectedRevision"`
+	Reason string `json:"reason"`
+	models.RequestScope
+}
+
+// CreateDastCredentialsCredentialIdLoginReset - Reset Credential Login
+// POST /dast/credentials/{credentialId}/login-reset
+func (c *Client) CreateDastCredentialsCredentialIdLoginReset(ctx context.Context, in CreateDastCredentialsCredentialIdLoginResetInput) (*models.EndpointsDASTCredentialLoginStatus, error) {
+	path := "/dast/credentials/{credentialId}/login-reset"
+	path = strings.Replace(path, "{credentialId}", url.PathEscape(in.CredentialID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		ExpectedRevision int64 `json:"expectedRevision"`
+		Reason string `json:"reason"`
+	}{
+		ExpectedRevision: in.ExpectedRevision,
+		Reason: in.Reason,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsDASTCredentialLoginStatus
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // ListDastCredentialsCredentialIdLoginRunsInput is the input for ListDastCredentialsCredentialIdLoginRuns — Credential Login Runs.
 type ListDastCredentialsCredentialIdLoginRunsInput struct {
 	CredentialID string `path:"credentialId" json:"-"`

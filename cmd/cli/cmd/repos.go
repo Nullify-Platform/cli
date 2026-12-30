@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/api/models"
+	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/nullify-platform/cli/internal/output"
 	"github.com/spf13/cobra"
 )
@@ -156,7 +158,67 @@ func appendRepositoryPage(
 	}
 }
 
+var reposCurrentCmd = &cobra.Command{
+	Use:   "current",
+	Short: "Show the repository of the git remote",
+	Long: "Read the origin remote of a git checkout, and show the repository as Nullify stores it, with its ID and whether it is monitored. " +
+		"If the server cannot be asked, 'monitored' is absent and 'error' says why.",
+	Example: "  nullify repos current\n  nullify repos current --path ../payments -o json",
+	Args:    cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		path, _ := cmd.Flags().GetString("path")
+		dir, err := filepath.Abs(path)
+		if err != nil {
+			return usageError("%w: %w", errNoRemote, err)
+		}
+		name := lib.DetectRepoFullNameIn(dir)
+		if name == "" {
+			return usageError("%w in %s", errNoRemote, dir)
+		}
+
+		data, err := json.Marshal(currentRepositoryOf(cmd.Context(), name))
+		if err != nil {
+			return err
+		}
+		return output.Print(cmd, data)
+	},
+}
+
+// currentRepository is the result of 'nullify repos current'.
+type currentRepository struct {
+	Repository   string `json:"repository"`
+	RepositoryID string `json:"repositoryId,omitempty"`
+	Monitored    *bool  `json:"monitored,omitempty"`
+	Error        string `json:"error,omitempty"`
+}
+
+// currentRepositoryOf looks up the owner/name of a git remote. A monitored repository has the spelling that Nullify
+// stores, because a findings filter compares it exactly.
+func currentRepositoryOf(ctx context.Context, name string) currentRepository {
+	current := currentRepository{Repository: name}
+	authCtx, err := resolveCommandAuth(ctx)
+	if err != nil {
+		current.Error = err.Error()
+		return current
+	}
+	repos, err := listAdminRepositories(ctx, authCtx.APIClient(), name[strings.LastIndex(name, "/")+1:])
+	if err != nil {
+		current.Error = err.Error()
+		return current
+	}
+
+	repo, monitored := monitoredRepository(repos, name)
+	current.Monitored = &monitored
+	if monitored {
+		current.RepositoryID = repo.RepositoryID
+		current.Repository = repo.Owner + "/" + repo.Repository
+	}
+	return current
+}
+
 func init() {
+	reposCurrentCmd.Flags().String("path", ".", "Folder inside the git checkout")
+	reposCmd.AddCommand(reposCurrentCmd)
 	rootCmd.AddCommand(reposCmd)
 }
 
@@ -164,6 +226,7 @@ func init() {
 var (
 	errRepositoryNotMonitored = errors.New("not a monitored repository")
 	errUnknownRepositoryID    = errors.New("no repository has this Nullify ID")
+	errNoRemote               = errors.New("cannot read a git remote named origin")
 	errNoRepository           = errors.New(
 		"cannot tell which repository to use: pass --repository-id, or run the command inside a git checkout of the repository",
 	)
@@ -222,7 +285,7 @@ func resolveRepositoryID(ctx context.Context, c *api.Client, ref repositoryRef) 
 		}
 		repo, ok := monitoredRepository(repos, ref.value)
 		if !ok {
-			return "", withExitCode(1, fmt.Errorf("%s (from %s) is %w in this organization, see 'nullify repos'", ref.value, ref.source, errRepositoryNotMonitored))
+			return "", withExitCode(1, fmt.Errorf("%s (from %s) is %w in this organization, see 'nullify repos'%s", ref.value, ref.source, errRepositoryNotMonitored, sameNameHint(repos, ref.value)))
 		}
 		return repo.RepositoryID, nil
 	}
@@ -250,6 +313,21 @@ func monitoredRepository(repos []models.ModelsRepositoryPublic, name string) (mo
 		return models.ModelsRepositoryPublic{}, false
 	}
 	return matches[0], true
+}
+
+// sameNameHint lists at most five monitored repositories that have the bare name of name and another owner.
+func sameNameHint(repos []models.ModelsRepositoryPublic, name string) string {
+	bare := name[strings.LastIndex(name, "/")+1:]
+	var same []string
+	for _, repo := range repos {
+		if repo.IsEnrolled && strings.EqualFold(repo.Repository, bare) && len(same) < 5 {
+			same = append(same, fmt.Sprintf("%s/%s (%s)", repo.Owner, repo.Repository, repo.RepositoryID))
+		}
+	}
+	if len(same) == 0 {
+		return ""
+	}
+	return ". Monitored repositories with the same name, which --repository-id can select: " + strings.Join(same, ", ")
 }
 
 // listAdminRepositories reads every page of GET /admin/repositories that matches search. An empty search lists every
@@ -298,10 +376,15 @@ func isNullifyID(value string) bool {
 	return strings.Trim(strings.ToUpper(value), "0123456789ABCDEFGHJKMNPQRSTVWXYZ") == ""
 }
 
-// isRepositoryName reports a repository name or a path such as owner/name or group/subgroup/name.
+// isRepositoryName reports a repository name or a path such as owner/name or group/subgroup/name. A path can have
+// the spaces of an Azure DevOps project and the ~ of a Bitbucket Data Center user.
 func isRepositoryName(value string) bool {
+	allowed := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
+	if strings.Contains(value, "/") {
+		allowed += " ~"
+	}
 	for part := range strings.SplitSeq(value, "/") {
-		if part == "" || strings.Trim(part, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != "" {
+		if part == "" || strings.Trim(part, allowed) != "" {
 			return false
 		}
 	}

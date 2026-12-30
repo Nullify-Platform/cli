@@ -2,6 +2,7 @@ package operator
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -161,7 +162,7 @@ func TestNewOperationsRefuseAnUnfinishedJournal(t *testing.T) {
 			{match: "kubectl*get configmap nullify-maintenance*", out: window},
 		})
 
-		err := maintenanceOn(t.Context(), testKube(), "45m", false, false)
+		err := maintenanceOn(t.Context(), testKube(), "45m", windowOptions{})
 
 		require.ErrorIs(t, err, ErrUnfinishedJournal)
 		require.ErrorContains(t, err, "maintenance off --apply")
@@ -888,7 +889,7 @@ func TestLostKeysStopNoPod(t *testing.T) {
 			return runUpgrade(ctx, k, strings.NewReader(""), upgradeOptions{release: releaseOptions{chart: chartSource{ref: chart}, timeout: "45m", skipPreflight: true},
 				apply: true, yes: true, noBackup: true, confirmRelease: testConfirmation, cliVersion: "0.44.0"}, nil)
 		}},
-		{name: "maintenance on", run: func(ctx context.Context, k *kube) error { return maintenanceOn(ctx, k, "45m", false, false) }},
+		{name: "maintenance on", run: func(ctx context.Context, k *kube) error { return maintenanceOn(ctx, k, "45m", windowOptions{}) }},
 		{name: "backup --quiesce", run: func(ctx context.Context, k *kube) error {
 			return quiescedBackup(ctx, k, backupOptions{output: filepath.Join(t.TempDir(), "backup"), recipient: filepath.Join(fixture, "cert.pem"), skipDatabases: true, timeout: "45m"})
 		}},
@@ -1012,7 +1013,7 @@ func TestMaintenanceOnStopsAFailedUpgrade(t *testing.T) {
 	var out strings.Builder
 	k.stdout = &out
 
-	require.NoError(t, maintenanceOn(t.Context(), k, "45m", false, false))
+	require.NoError(t, maintenanceOn(t.Context(), k, "45m", windowOptions{}))
 
 	require.Contains(t, strings.Join(loggedCalls(t, calls), "\n"), replicasAnnotation)
 	j, _ := lastJournal(t, calls)
@@ -1033,6 +1034,8 @@ func TestAutoRollbackKeepsEveryError(t *testing.T) {
 		responses      []response
 		backup         string
 		servedBefore   bool
+		targetKey      string
+		keepsSchema    bool
 		wantHandled    bool
 		wantErr        error
 		wantText       string
@@ -1051,6 +1054,8 @@ func TestAutoRollbackKeepsEveryError(t *testing.T) {
 			wantHandled: true, wantErr: ErrLeaseLost, wantText: "this run stopped and changes nothing more"},
 		{name: "a rollback that finishes",
 			wantHandled: true, wantErr: ErrRolledBack, wantText: "Release nullify runs 1.0.0 again", wantRolledBack: "helm"},
+		{name: "new migrations that the earlier release can use", targetKey: "m2", keepsSchema: true,
+			wantHandled: true, wantErr: ErrRolledBack, wantText: "Release nullify runs 1.0.0 again", wantRolledBack: "helm"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1062,7 +1067,7 @@ func TestAutoRollbackKeepsEveryError(t *testing.T) {
 				response{match: "kubectl*get cronjobs*", out: `{"items":[]}`},
 				response{match: "kubectl*get deployment/nullify-api*", out: `{"metadata":{"generation":1},"spec":{"replicas":2},"status":{"observedGeneration":1,"replicas":2,"updatedReplicas":2,"readyReplicas":2,"availableReplicas":2}}`},
 			))
-			j := &journal{Operation: operationUpgrade, State: journalRunning, Holder: holder, From: "1.0.0", FromRevision: 3, MigrationKey: "m1", TargetMigrationKey: "m1", BackupDir: tt.backup}
+			j := &journal{Operation: operationUpgrade, State: journalRunning, Holder: holder, From: "1.0.0", FromRevision: 3, MigrationKey: "m1", TargetMigrationKey: cmp.Or(tt.targetKey, "m1"), KeepsSchema: tt.keepsSchema, BackupDir: tt.backup}
 			u := &upgradeRun{k: testKube(), journal: j, servedBefore: tt.servedBefore, now: time.Now, o: upgradeOptions{release: releaseOptions{timeout: "1m"}}}
 
 			handled, err := u.autoRollback(t.Context(), holder, upgradeFailed)

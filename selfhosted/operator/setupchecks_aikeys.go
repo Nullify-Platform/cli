@@ -15,17 +15,14 @@ func (c *setupCheck) checkAIKeyInputs(ctx context.Context, r *report) {
 	if c.a == nil || c.values == nil || !c.values.AI.Enabled || c.values.Advanced.Install.TestInstall {
 		return
 	}
-	catalog := DefaultCatalog()
-	if c.k != nil {
-		catalog = c.k.catalog()
-	}
+	catalog := c.k.catalog()
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	for _, provider := range c.values.AI.Providers {
 		ref := provider.Auth.APIKeySecret
 		if ref.Name != aiSecret {
 			continue
 		}
-		flag := strings.TrimPrefix(keyFlag(ref.Key), "--")
+		flag := aiKeyFlag(provider.Type)
 		input := c.a.secretInputs[flag]
 		if input == nil || *input == "" {
 			continue
@@ -54,6 +51,8 @@ func (c *setupCheck) checkAIKeyInputs(ctx context.Context, r *report) {
 			r.notChecked(check, where+": "+listsWithoutKey, "run helm test after the install: it asks the provider from the cluster")
 		case status == http.StatusOK:
 			r.pass(check, where+": HTTP 200, the key of --"+flag+" is accepted")
+		case request.mayNotList(body):
+			r.notChecked(check, where+": the key of --"+flag+" is accepted, and its policy does not allow this list", "run helm test after the install: it asks the provider from the cluster")
 		case status == http.StatusUnauthorized || status == http.StatusForbidden:
 			r.add(checkResult{check: check, status: statusFail,
 				detail: fmt.Sprintf("%s: the key of --%s is rejected with HTTP %d%s", where, flag, status, providerMessage(body, request.keys)),

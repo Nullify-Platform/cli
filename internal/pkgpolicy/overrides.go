@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nullify-platform/cli/internal/api"
+	"github.com/nullify-platform/cli/internal/apierror"
 	"github.com/nullify-platform/cli/internal/client"
 	"github.com/nullify-platform/cli/internal/firewallcache"
 )
@@ -253,6 +255,19 @@ func doPkgFirewallJSON(
 		return nil, fmt.Errorf("%w: %w", baseErr, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode == http.StatusNotFound && endpointPath == "/pkgfirewall/policy" {
+		var apiErr *apierror.APIError
+		if errors.As(apierror.HandleError(resp), &apiErr) {
+			switch {
+			case apiErr.ContextReason() == disabledReason:
+				return nil, fmt.Errorf("%w: %w", baseErr, ErrNoPolicy)
+			case apiErr.IsRouteMissing():
+				return nil, fmt.Errorf("%w: %w", baseErr, ErrNoFirewall)
+			}
+		}
+		return nil, fmt.Errorf("%w: Nullify answered HTTP %d", baseErr, resp.StatusCode)
+	}
 
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {

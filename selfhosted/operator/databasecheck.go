@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -20,21 +21,6 @@ const databaseCheck = "database"
 // plannedCheck is the row that says why the preflight of the chart did not
 // run. Each of its checks has its own row.
 const plannedCheck = "chart preflight"
-
-// checkInstalledDatabase runs the PostgreSQL checks of k8s-preflight and the
-// sign-ins of the database roles in a toolbox Pod of the installed release.
-func checkInstalledDatabase(ctx context.Context, k *kube, values *chartValues, r *report) {
-	box, err := startToolboxMode(ctx, k, values, toolboxWorkload)
-	if err != nil {
-		r.add(checkResult{check: databaseCheck, status: statusFail, detail: "the checks did not run: " + err.Error(),
-			fix: "nullify selfhosted status; the toolbox Pod runs the schema-runner image of the api Deployment. Add --no-pods when no Pod may be created"})
-		return
-	}
-	defer box.stop(ctx)
-	runPostgresPreflight(ctx, box, "health", r)
-	checkRoleSignIns(ctx, k, box, values, r)
-	checkSandboxStarts(ctx, box, values, r)
-}
 
 // checkPlannedPreflight runs the checks of the preflight hook of the chart
 // before helm installs or upgrades it, so a check that fails stops the
@@ -211,6 +197,24 @@ func refusedByRBAC(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "forbidden: User ")
 }
 
+// refusedVerb finds the verb and the resource in the refusal of the API server.
+var refusedVerb = regexp.MustCompile(`cannot (\S+) resource "([^"]+)"`)
+
+// clusterReadResult is the result of a check that could not read objects
+// outside the namespaces of the release. A person who manages only these
+// namespaces has no right to do so, which is not a fault of the cluster.
+func clusterReadResult(check string, err error) checkResult {
+	if !refusedByRBAC(err) {
+		return checkResult{check: check, status: statusFail, detail: err.Error()}
+	}
+	detail := "your account may not read what this check needs"
+	if refused := refusedVerb.FindStringSubmatch(err.Error()); refused != nil {
+		detail = "your account may not " + refused[1] + " " + refused[2]
+	}
+	return checkResult{check: check, status: statusNotChecked, detail: detail,
+		fix: "nullify selfhosted access rights --for doctor prints the rights that the checks need"}
+}
+
 // changedIdentity says why a Pod cannot have the cloud identity of the planned
 // ServiceAccount: the installed one has the same name and another identity. It
 // is empty when they are equal or when none is installed.
@@ -267,13 +271,6 @@ func preflightCommand(command []string, upgrade bool) []string {
 		set("-checks", strings.Join(checks, ","))
 	}
 	return command
-}
-
-func runPostgresPreflight(ctx context.Context, box *toolbox, phase string, r *report) {
-	out, err := box.output(ctx, "/usr/local/bin/k8s-preflight", "-phase", phase, "-format", "json", "-checks", "postgres")
-	for _, result := range databaseResults(preflightResults(out, err)) {
-		r.add(result)
-	}
 }
 
 // databaseResults adds a row that says what an older schema-runner image did

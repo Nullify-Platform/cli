@@ -36,45 +36,52 @@ func setProbeWaits(t *testing.T, dialRetry time.Duration) {
 
 func TestCheckNewAIAddresses(t *testing.T) {
 	setProbeWaits(t, 0)
-	refused := response{exit: 1, stderr: remoteExit + " 1"}
+	answer := func(address, status, detail string) string {
+		return fmt.Sprintf(`{"check":"endpoint.%s","status":%q,"detail":%q,"fix":"open the firewall"}`+"\n", address, status, detail)
+	}
+	const (
+		gateway = "gateway.corp.example:8443"
+		clock   = `{"check":"clock.skew","status":"skip"}`
+	)
+	refused := response{exit: 1, stderr: remoteExit + " 1", out: answer(gateway, "fail", "gives no answer") + clock}
+	proxyRefuses := response{exit: 1, stderr: remoteExit + " 1", out: answer(gateway, "fail", "the outbound proxy refuses it") + clock}
 	for _, tt := range []struct {
 		name          string
 		current, next string
 		diff          ConfigDiff
 		pod           string
-		dial          response
-		wantDials     []string
+		ask           response
+		wantAsks      []string
 		wantText      string
 		wantErr       error
 		wantErrText   string
 	}{
-		{name: "the address answers", current: fireworksValues, next: gatewayValues, pod: readyProbePod,
-			wantDials: []string{"gateway.corp.example 8443"}, wantText: "a Pod of the release reaches gateway.corp.example:8443"},
-		{name: "the address does not answer", current: fireworksValues, next: gatewayValues, pod: readyProbePod, dial: refused,
-			wantDials: []string{"gateway.corp.example 8443", "gateway.corp.example 8443"}, wantErr: ErrChecksFailed, wantErrText: "cannot reach gateway.corp.example:8443, which ai.providers[1].baseURL names"},
-		{name: "the change also opens the network", current: fireworksValues, next: gatewayValues, diff: ConfigDiff{Changed: []string{"CiliumNetworkPolicy/nullify/nullify-ai"}}, pod: readyProbePod, dial: refused,
-			wantDials: []string{"gateway.corp.example 8443", "gateway.corp.example 8443"}, wantText: "Warning: a Pod of the release cannot reach gateway.corp.example:8443"},
-		{name: "the change also sets the proxy", current: fireworksValues, next: fmt.Sprintf(proxyValues, newAIGateway), pod: readyProbePod, dial: refused,
-			wantDials: []string{"proxy.corp.example 3128", "proxy.corp.example 3128"}, wantText: "Warning: a Pod of the release cannot open a connection to the proxy proxy.corp.example:3128"},
-		{name: "the cluster does not know the proxy", current: fmt.Sprintf(proxyValues, ""), next: fmt.Sprintf(proxyValues, newAIGateway), pod: readyProbePod,
-			dial:      response{exit: 1, stderr: "nc: bad address 'proxy.corp.example'\n" + remoteExit + " 1"},
-			wantDials: []string{"proxy.corp.example 3128", "proxy.corp.example 3128"}, wantErr: ErrChecksFailed, wantErrText: "does not resolve the proxy"},
-		{name: "a gateway in the cluster needs no proxy", current: fmt.Sprintf(proxyValues, ""), next: fmt.Sprintf(proxyValues, `{"type":"openai-compatible","baseURL":"http://gateway.ai.svc.cluster.local:8080/v1"}`), pod: readyProbePod,
-			wantDials: []string{"gateway.ai.svc.cluster.local 8080"}, wantText: "reaches gateway.ai.svc.cluster.local:8080"},
+		{name: "the address answers", current: fireworksValues, next: gatewayValues, pod: readyProbePod, ask: response{out: answer(gateway, "pass", "") + clock},
+			wantAsks: []string{gateway + "=https://" + gateway}, wantText: "a Pod of the release reaches gateway.corp.example:8443"},
+		{name: "the address does not answer", current: fireworksValues, next: gatewayValues, pod: readyProbePod, ask: refused,
+			wantAsks: []string{gateway + "=https://" + gateway, gateway + "=https://" + gateway}, wantErr: ErrChecksFailed, wantErrText: "cannot reach gateway.corp.example:8443, which ai.providers[1].baseURL names"},
+		{name: "the change also opens the network", current: fireworksValues, next: gatewayValues, diff: ConfigDiff{Changed: []string{"CiliumNetworkPolicy/nullify/nullify-ai"}}, pod: readyProbePod, ask: refused,
+			wantAsks: []string{gateway + "=https://" + gateway, gateway + "=https://" + gateway}, wantText: "Warning: a Pod of the release cannot reach gateway.corp.example:8443"},
+		{name: "the change also sets the proxy", current: fireworksValues, next: fmt.Sprintf(proxyValues, newAIGateway), pod: readyProbePod, ask: proxyRefuses,
+			wantAsks: []string{gateway + "=https://" + gateway, gateway + "=https://" + gateway}, wantText: "Warning: a Pod of the release cannot reach gateway.corp.example:8443"},
+		{name: "the proxy refuses the address", current: fmt.Sprintf(proxyValues, ""), next: fmt.Sprintf(proxyValues, newAIGateway), pod: readyProbePod, ask: proxyRefuses,
+			wantAsks: []string{gateway + "=https://" + gateway, gateway + "=https://" + gateway}, wantErr: ErrChecksFailed, wantErrText: "the outbound proxy refuses it"},
 		{name: "two regions", current: fireworksValues, next: `{"ai":{"enabled":true,"providers":[{"type":"bedrock","region":"eu-west-1"},{"type":"vertex","region":"eu"}]}}`, pod: readyProbePod,
-			wantDials: []string{"bedrock-runtime.eu-west-1.amazonaws.com 443", "aiplatform.eu.rep.googleapis.com 443"}, wantText: "reaches aiplatform.eu.rep.googleapis.com:443"},
-		{name: "exec does not work", current: fireworksValues, next: gatewayValues, pod: readyProbePod, dial: response{exit: 1, stderr: "forbidden"},
-			wantDials: []string{"gateway.corp.example 8443", "gateway.corp.example 8443"}, wantText: "Warning: the new AI address is not tested"},
+			ask:      response{out: answer("bedrock-runtime.eu-west-1.amazonaws.com:443", "pass", "") + answer("aiplatform.eu.rep.googleapis.com:443", "pass", "") + clock},
+			wantAsks: []string{"bedrock-runtime.eu-west-1.amazonaws.com:443=https://bedrock-runtime.eu-west-1.amazonaws.com:443,aiplatform.eu.rep.googleapis.com:443=https://aiplatform.eu.rep.googleapis.com:443"},
+			wantText: "reaches aiplatform.eu.rep.googleapis.com:443"},
+		{name: "exec does not work", current: fireworksValues, next: gatewayValues, pod: readyProbePod, ask: response{exit: 1, stderr: "forbidden"},
+			wantAsks: []string{gateway + "=https://" + gateway, gateway + "=https://" + gateway}, wantText: "Warning: the new AI address is not tested"},
 		{name: "the Pod cannot start", current: fireworksValues, next: gatewayValues, pod: `{"status":{"phase":"Failed"}}`, wantText: "Warning: the new AI address is not tested: the probe Pod stopped"},
 		{name: "an address that the release has", current: gatewayValues, next: gatewayValues},
 		{name: "AI is off", current: fireworksValues, next: `{"ai":{"enabled":false,"providers":[` + newAIGateway + `]}}`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			tt.dial.match = "kubectl*exec*nc -z*"
+			tt.ask.match = "kubectl*exec*k8s-preflight*"
 			calls := fakeTools(t, []response{
 				{match: "helm*get values*", out: tt.current},
 				{match: "kubectl*get pod nullify-egress-probe-*", out: tt.pod},
-				tt.dial,
+				tt.ask,
 			})
 			k := &kube{context: "c", namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
 			var out bytes.Buffer
@@ -85,12 +92,12 @@ func TestCheckNewAIAddresses(t *testing.T) {
 			require.Contains(t, fmt.Sprint(err), tt.wantErrText)
 			require.Contains(t, out.String(), tt.wantText)
 			require.NotContains(t, out.String()+fmt.Sprint(err), "pw-in-url")
-			var dials []string
-			for _, call := range callsWith(t, calls, "nc -z") {
-				_, address, _ := strings.Cut(call, "-w 10 ")
-				dials = append(dials, address)
+			var asks []string
+			for _, call := range callsWith(t, calls, "k8s-preflight") {
+				_, address, _ := strings.Cut(call, "-endpoints ")
+				asks = append(asks, address)
 			}
-			require.Equal(t, tt.wantDials, dials)
+			require.Equal(t, tt.wantAsks, asks)
 			require.Len(t, callsWith(t, calls, "delete pod nullify-egress-probe-"), min(len(callsWith(t, calls, "apply")), 1))
 		})
 	}
@@ -101,7 +108,7 @@ func TestAnInterruptedAIAddressTestRemovesItsPod(t *testing.T) {
 	calls := fakeTools(t, []response{
 		{match: "helm*get values*", out: fireworksValues},
 		{match: "kubectl*get pod nullify-egress-probe-*", out: readyProbePod},
-		{match: "kubectl*exec*nc -z*", exit: 1, stderr: remoteExit + " 1"},
+		{match: "kubectl*exec*k8s-preflight*", exit: 1, stderr: remoteExit + " 1", out: `{"check":"endpoint.gateway.corp.example:8443","status":"fail"}` + "\n" + `{"check":"clock.skew","status":"skip"}`},
 	})
 	k := &kube{context: "c", namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
 	ctx, cancel := context.WithTimeoutCause(t.Context(), 3*time.Second, ErrInterrupted)
@@ -131,11 +138,11 @@ func TestConfigSetChangesNothingWhenTheNewAIAddressDoesNotAnswer(t *testing.T) {
 		{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)},
 		{match: "kubectl*get secret nullify-ai*", out: `{"metadata":{"name":"nullify-ai"},"data":{}}`},
 		{match: "kubectl*get pod nullify-egress-probe-*", out: readyProbePod},
-		{match: "kubectl*exec*nc -z*", exit: 1, stderr: remoteExit + " 1"},
+		{match: "kubectl*exec*k8s-preflight*", exit: 1, stderr: remoteExit + " 1", out: `{"check":"endpoint.gateway.corp.example:8443","status":"fail"}` + "\n" + `{"check":"clock.skew","status":"skip"}`},
 	})
 
 	_, _, err = runSelfhosted(t, Options{}, "--kube-context", "prod", "config", "set", "--chart", "/chart", "--apply", "--yes",
-		"ai.providers=["+newAIGateway+"]", "--ai-gateway-api-key", "env:TEST_GATEWAY_KEY")
+		"ai.providers=["+newAIGateway+"]", "--openai-compatible-api-key", "env:TEST_GATEWAY_KEY")
 
 	require.ErrorIs(t, err, ErrChecksFailed)
 	require.ErrorContains(t, err, "Nothing changed")

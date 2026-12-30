@@ -12,7 +12,7 @@ func TestPlatformPresetsResolveLikeTheChart(t *testing.T) {
 	}{
 		{platform: "eks", ingress: "alb", storage: "gp3", sandbox: "gvisor"},
 		{platform: "gke", ingress: "gce-internal", storage: "standard-rwo", sandbox: "gvisor"},
-		{platform: "aks", ingress: "nginx-internal", storage: "managed-csi", sandbox: "kata-vm-isolation"},
+		{platform: "aks", storage: "managed-csi", sandbox: "kata-vm-isolation"},
 		{platform: "oke", ingress: "native-ic-ingress-class", storage: "oci-bv", sandbox: "gvisor"},
 		{platform: "iks", ingress: "private-iks-k8s-nginx", storage: "ibmc-vpc-block-10iops-tier", sandbox: "gvisor"},
 		{platform: "ack", ingress: "nginx", storage: "alicloud-disk-topology-alltype", sandbox: "runv"},
@@ -22,10 +22,10 @@ func TestPlatformPresetsResolveLikeTheChart(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.platform, func(t *testing.T) {
 			values := &chartValues{Platform: tt.platform}
-			sandbox, option := values.sandboxRuntimeClass()
+			sandbox, option := values.sandboxRuntimeClass(DefaultCatalog())
 
-			require.Equal(t, tt.ingress, values.ingressClass())
-			require.Equal(t, tt.storage, values.storageClass())
+			require.Equal(t, tt.ingress, values.ingressClass(DefaultCatalog()))
+			require.Equal(t, tt.storage, values.storageClass(DefaultCatalog()))
 			require.Equal(t, tt.sandbox, sandbox)
 			require.Equal(t, "advanced.jobs.sandbox.runtimeClassName (platform preset)", option)
 		})
@@ -37,16 +37,16 @@ func TestExplicitValuesReplaceThePreset(t *testing.T) {
 	values.Ingress.ClassName = "nginx"
 	values.Advanced.StorageClassName = "oci-bv-encrypted"
 	values.Advanced.Jobs.Sandbox.RuntimeClassName = "kata"
-	sandbox, option := values.sandboxRuntimeClass()
+	sandbox, option := values.sandboxRuntimeClass(DefaultCatalog())
 
-	require.Equal(t, "nginx", values.ingressClass())
-	require.Equal(t, "oci-bv-encrypted", values.storageClass())
+	require.Equal(t, "nginx", values.ingressClass(DefaultCatalog()))
+	require.Equal(t, "oci-bv-encrypted", values.storageClass(DefaultCatalog()))
 	require.Equal(t, "kata", sandbox)
 	require.Equal(t, "advanced.jobs.sandbox.runtimeClassName", option)
 
 	values.Advanced.Jobs.Sandbox.RuntimeClassName = ""
 	values.Advanced.Jobs.Sandbox.RuntimeClassKind = "none"
-	sandbox, _ = values.sandboxRuntimeClass()
+	sandbox, _ = values.sandboxRuntimeClass(DefaultCatalog())
 	require.Empty(t, sandbox)
 }
 
@@ -67,7 +67,7 @@ func TestRuntimeClassHandlerResult(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, runtimeClassHandlerResult("advanced.jobs.sandbox.runtimeClassName", tt.class, tt.kind, tt.handler).status)
+			require.Equal(t, tt.want, DefaultCatalog().runtimeClassHandlerResult("advanced.jobs.sandbox.runtimeClassName", tt.class, tt.kind, tt.handler).status)
 		})
 	}
 }
@@ -121,7 +121,7 @@ func TestLoadBalancerResults(t *testing.T) {
 		{name: "acme-api", annotations: map[string]string{"service.beta.kubernetes.io/alibaba-cloud-loadbalancer-address-type": "intranet"}},
 		{name: "acme-webhooks", annotations: map[string]string{"service.beta.kubernetes.io/alibaba-cloud-loadbalancer-address-type": "internet"}},
 	}
-	got := loadBalancerResults("ack", services)
+	got := DefaultCatalog().loadBalancerResults("ack", services)
 	require.Equal(t, []checkResult{
 		{check: "load balancer acme-api", status: statusPass, detail: "internal"},
 		{check: "load balancer acme-webhooks", status: statusWarn,
@@ -129,6 +129,6 @@ func TestLoadBalancerResults(t *testing.T) {
 			fix:    "make it internal with the annotations of the platform, unless it serves only the source-control webhooks"},
 	}, got)
 
-	got = loadBalancerResults("openshift", services[:1])
+	got = DefaultCatalog().loadBalancerResults("openshift", services[:1])
 	require.Equal(t, statusSkip, got[0].status)
 }

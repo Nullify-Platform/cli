@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -150,6 +152,22 @@ func (j *chartJob) createObjects(ctx context.Context, k *kube) (func(), error) {
 	return remove, nil
 }
 
+// jobEndGrace is the time after the deadline of a Job in which Kubernetes records
+// its end.
+const jobEndGrace = 15 * time.Minute
+
+// jobWaitLimit is how long the CLI waits for a Job with this activeDeadlineSeconds.
+func jobWaitLimit(deadlineSeconds int64) time.Duration {
+	return time.Duration(deadlineSeconds)*time.Second + jobEndGrace
+}
+
+// limit is how long the CLI waits for the Job.
+func (j *chartJob) limit() time.Duration {
+	var rendered job
+	_ = json.Unmarshal(j.manifest, &rendered)
+	return jobWaitLimit(rendered.Spec.ActiveDeadlineSeconds)
+}
+
 // wait waits until the Job ends and prints its logs. A Pod that cannot go on can
 // have steps that ran: their logs are printed before the Job is deleted. A Pod
 // that the cluster refuses does not exist, so it has no logs.
@@ -171,8 +189,83 @@ func (j *chartJob) wait(ctx context.Context, k *kube, out io.Writer, limit time.
 func (j *chartJob) deleteObjects(ctx context.Context, k *kube) {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	selector := beforeHelmLabel + "=" + j.run
-	if _, err := k.kubectlIn(cleanup, "delete", "serviceaccount,configmap", "--selector", selector, "--ignore-not-found", "--wait=false"); err != nil {
-		_, _ = fmt.Fprintf(k.stderr, "WARNING: the objects of Job %s stay: %v. Delete them with %s\n", j.name, err, k.kubectlHint("delete serviceaccount,configmap --selector "+selector))
+	selector, kinds := beforeHelmLabel+"="+j.run, "serviceaccount,configmap"
+	if slices.ContainsFunc(j.objects, func(object map[string]any) bool { return object["kind"] == "NetworkPolicy" }) {
+		kinds += ",networkpolicy"
 	}
+	if _, err := k.kubectlIn(cleanup, "delete", kinds, "--selector", selector, "--ignore-not-found", "--wait=false"); err != nil {
+		_, _ = fmt.Fprintf(k.stderr, "WARNING: the objects of Job %s stay: %v. Delete them with %s\n", j.name, err, k.kubectlHint("delete "+kinds+" --selector "+selector))
+	}
+}
+
+// backupStamp matches the stamp of a run of the backup CronJob, a folder of <backup bucket>/snapshots/.
+var backupStamp = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z$`)
+
+// What the restore Job of the chart prints with advanced.backup.restore.checkOnly.
+const (
+	latestStamp  = "latest"
+	backupMarker = "NULLIFY-BACKUP"
+	stampsMarker = "NULLIFY-STAMPS"
+)
+
+// stampNeedsHelm tells how to restore a backup of the cluster when helm does not
+// know the release: it renders the restore Job.
+func stampNeedsHelm(ctx context.Context, k *kube, stamp string) error {
+	record, err := k.installRecord(ctx)
+	if err != nil {
+		return err
+	}
+	if record != recordFacts {
+		return fmt.Errorf("%w: %s in namespace %s", ErrReleaseMissing, k.release, k.namespace)
+	}
+	return fmt.Errorf("%w: helm does not know release %s, so it cannot render the restore Job. Download the folder snapshots/%s/ of the backup bucket with the tools of the object store, without its folder blob, and use nullify selfhosted restore --from <folder>. Nothing changed",
+		ErrInvalidOption, k.release, stamp)
+}
+
+// checkStamp reads the backup of a CronJob run in a Job of the cluster, which
+// checks its files, its dumps and its buckets against the release and loads
+// nothing.
+func checkStamp(ctx context.Context, k *kube, chart chartSource, stamp, timeout string) (backupManifest, error) {
+	var manifest backupManifest
+	line, err := readClusterBackup(ctx, k, chart, stamp, timeout, backupMarker)
+	if err != nil {
+		return manifest, fmt.Errorf("check backup %s: %w. Nothing was restored", stamp, err)
+	}
+	if err := json.Unmarshal([]byte(line), &manifest); err != nil {
+		return manifest, fmt.Errorf("%w: release.json of backup %s: %w", ErrInvalidBackup, stamp, err)
+	}
+	return manifest, nil
+}
+
+// listStamps returns the stamps of the complete backups in the backup bucket,
+// newest first.
+func listStamps(ctx context.Context, k *kube, chart chartSource, timeout string) ([]string, error) {
+	line, err := readClusterBackup(ctx, k, chart, latestStamp, timeout, stampsMarker)
+	if err != nil {
+		return nil, fmt.Errorf("list the backups of the cluster: %w", err)
+	}
+	return strings.Fields(line), nil
+}
+
+// readClusterBackup runs the restore Job of the chart as a check, and returns
+// what it prints after marker.
+func readClusterBackup(ctx context.Context, k *kube, chart chartSource, stamp, timeout, marker string) (string, error) {
+	job, err := planStamp(ctx, k, chart, stamp, true)
+	if err != nil {
+		return "", err
+	}
+	var out strings.Builder
+	if err := runRestoreJob(ctx, k, job, timeout, &out, func() error { return nil }); err != nil {
+		_, _ = io.WriteString(k.stderr, out.String())
+		return "", err
+	}
+	if _, err := k.kubectlIn(ctx, "delete", "job", job.name, "--ignore-not-found", "--wait=false"); err != nil {
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: Job %s stays for seven days: %v\n", job.name, err)
+	}
+	for line := range strings.Lines(out.String()) {
+		if _, found, ok := strings.Cut(line, marker); ok {
+			return strings.TrimSpace(found), nil
+		}
+	}
+	return "", fmt.Errorf("%w: Job %s printed no %s", ErrCommand, job.name, marker)
 }

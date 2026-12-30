@@ -23,6 +23,11 @@ const lookupTimeout = 5 * time.Second
 type scmEndpoint struct {
 	option  string
 	baseURL string
+	// privateCIDRs are the ranges that the option admits for this server, beside
+	// the egress ranges of the release. server is true for a host of the customer
+	// whose port the values do not give.
+	privateCIDRs []string
+	server       bool
 }
 
 // scmEndpoints lists the enabled source control servers that the install
@@ -44,7 +49,37 @@ func scmEndpoints(values *chartValues) []scmEndpoint {
 	if values.GitHub.Enabled && values.GitHub.BaseURL != "" {
 		endpoints = append(endpoints, scmEndpoint{option: "github.baseURL", baseURL: values.GitHub.BaseURL})
 	}
+	for _, servers := range []struct {
+		option string
+		privateServers
+	}{
+		{"advanced.scm.bitbucketDataCenter", values.Advanced.SCM.BitbucketDataCenter},
+		{"advanced.scm.azureDevOpsServer", values.Advanced.SCM.AzureDevOpsServer},
+	} {
+		for i, host := range servers.Hosts {
+			endpoints = append(endpoints, scmEndpoint{option: fmt.Sprintf("%s.hosts[%d]", servers.option, i), baseURL: "https://" + host, privateCIDRs: servers.PrivateCIDRs, server: true})
+		}
+	}
 	return endpoints
+}
+
+// checkServerHosts fails a server of the customer that the values do not name: the
+// sandboxes cannot clone from it, and an administrator cannot connect it.
+func checkServerHosts(values *chartValues, r *report) {
+	servers := values.Advanced.SCM
+	for _, missing := range []struct {
+		option string
+		used   bool
+		hosts  []string
+	}{
+		{"advanced.scm.bitbucketDataCenter.hosts", bitbucketDataCenter(values), servers.BitbucketDataCenter.Hosts},
+		{"advanced.scm.azureDevOpsServer.hosts", azureDevOpsServer(values), servers.AzureDevOpsServer.Hosts},
+	} {
+		if missing.used && len(missing.hosts) == 0 {
+			r.add(checkResult{check: missing.option, status: statusFail, detail: "empty: nobody can connect the server, and no sandbox can clone from it",
+				fix: "set it to the DNS names of the server, and its privateCIDRs to the ranges of these names"})
+		}
+	}
 }
 
 // onPrivateNetwork reports whether the host is an address of a private range
@@ -114,9 +149,32 @@ func checkSourceControl(ctx context.Context, values *chartValues, r *report) {
 		return
 	}
 	checkOnboarding(values, r)
+	checkServerHosts(values, r)
 	for _, endpoint := range scmEndpoints(values) {
 		checkSourceEndpoint(ctx, values, endpoint, r)
 	}
+	checkPublicGitHubToken(values, r)
+}
+
+const publicGitHubTokenCheck = "advanced.scpm.publicGitHubToken"
+
+// checkPublicGitHubToken warns when supply chain scans read api.github.com
+// without a token. An install on github.com reads it with its own App.
+func checkPublicGitHubToken(values *chartValues, r *report) {
+	a := values.Advanced
+	host := strings.TrimSuffix(firstNonEmpty(values.GitHub.BaseURL, githubCom), "/")
+	usesGitHubCom := values.GitHub.Enabled && strings.EqualFold(host, githubCom)
+	lookupsOff := a.AirGapped || values.InstallProfile().IsAirgapped() || a.PublicLookups != nil && !*a.PublicLookups
+	if !values.Features.SCPM || usesGitHubCom || lookupsOff {
+		return
+	}
+	if secret := a.SCPM.PublicGitHubToken.ExistingSecret; secret != "" {
+		r.pass(publicGitHubTokenCheck, "supply chain scans read public GitHub data with the token of Secret "+secret)
+		return
+	}
+	r.add(checkResult{check: publicGitHubTokenCheck, status: statusWarn,
+		detail: "not set: GitHub allows 60 requests an hour from one address without a token, so some checks of actions and package maintainers can be missing from a scan",
+		fix:    "save a token of any github.com account, with no scopes, in a Secret (key token), and set advanced.scpm.publicGitHubToken.existingSecret to its name"})
 }
 
 // checkOnboarding checks that the install has a source control system and a
@@ -130,7 +188,7 @@ func checkOnboarding(values *chartValues, r *report) {
 	}
 	if len(enabled) == 0 {
 		r.add(checkResult{check: "source control", status: statusFail, detail: "no source control system is enabled: nobody can onboard a tenant",
-			fix: "set github.enabled, advanced.scm.gitlab.enabled, advanced.scm.azureDevOps.enabled, advanced.scm.bitbucket.enabled (Bitbucket Cloud) or a Bitbucket tenant (Bitbucket Data Center) " +
+			fix: "set github.enabled, advanced.scm.gitlab.enabled, advanced.scm.azureDevOps.enabled, advanced.scm.bitbucket.enabled (Bitbucket Cloud), or a Bitbucket or Azure tenant (Bitbucket Data Center, Azure DevOps Server) " +
 				"(see the source control page of https://docs.nullify.ai/self-hosted)"})
 		return
 	}
@@ -157,11 +215,57 @@ func checkOnboarding(values *chartValues, r *report) {
 		r.add(checkResult{check: ownerOption, status: statusFail, detail: "empty: the install has no tenant", fix: "set it to the id of your top-level group, workspace or organization"})
 		return
 	}
-	detail := "tenant " + values.tenantID()
-	if provider == "Bitbucket" && dataCenter {
+	detail := "tenant " + values.tenants()[0].id
+	switch {
+	case provider == "Bitbucket" && dataCenter:
 		detail += " on Bitbucket Data Center: connect the server in the web app (Settings, Connectors)"
+	case provider == "Azure" && azureDevOpsServer(values):
+		detail += " on Azure DevOps Server: connect the collection in the web app (Settings, Connectors)"
 	}
 	r.pass("source control", detail)
+}
+
+// installTenant is an organization of the install. The id is the one that the
+// chart gives it: <provider>-<owner id>.
+type installTenant struct {
+	id        string
+	name      string
+	provider  string
+	ownerID   string
+	ownerType string
+	// ownApp is true for an organization with a GitHub App of its own.
+	ownApp bool
+}
+
+// tenants are the organizations of the install: those of advanced.tenants, else
+// the one of the values.
+func (v *chartValues) tenants() []installTenant {
+	entries := v.Advanced.Tenants
+	single := len(entries) == 0
+	if single {
+		t := v.Advanced.Tenant
+		entries = []tenantEntry{{
+			Provider: firstNonEmpty(t.Provider, "GitHub"), GitHubOwnerID: v.GitHub.OwnerID, GitLabGroupID: t.GitLab.GroupID,
+			BitbucketWorkspaceID: t.Bitbucket.WorkspaceID, AzureOrganizationID: scalar(t.AzureDevOps.OrganizationID),
+		}}
+	}
+
+	tenants := make([]installTenant, 0, len(entries))
+	for _, entry := range entries {
+		_, ownerID := entry.idOption()
+		switch entry.Provider {
+		case "Bitbucket":
+			ownerID = strings.Trim(ownerID, "{}")
+		case "Azure":
+			ownerID = strings.ToLower(ownerID)
+		}
+		id := entry.Provider + "-" + ownerID
+		tenants = append(tenants, installTenant{id: id, name: firstNonEmpty(entry.DisplayName, id), provider: entry.Provider, ownerID: ownerID, ownApp: entry.OwnGitHubApp})
+	}
+	if single && tenants[0].provider == "GitHub" {
+		tenants[0].ownerType = v.GitHub.OwnerType
+	}
+	return tenants
 }
 
 // enabledSources returns the tenant providers whose source control system the values enable.
@@ -175,7 +279,7 @@ func enabledSources(values *chartValues) []string {
 		{"GitHub", values.GitHub.Enabled},
 		{"GitLab", scm.GitLab.Enabled},
 		{"Bitbucket", scm.Bitbucket.Enabled || bitbucketDataCenter(values)},
-		{"Azure", scm.AzureDevOps.Enabled},
+		{"Azure", scm.AzureDevOps.Enabled || azureDevOpsServer(values)},
 	} {
 		if source.on {
 			enabled = append(enabled, source.provider)
@@ -188,14 +292,20 @@ func enabledSources(values *chartValues) []string {
 // tenant is on Bitbucket Data Center, which needs no advanced.scm.bitbucket
 // values. An admin connects the server in the web app after the install.
 func bitbucketDataCenter(values *chartValues) bool {
-	a := values.Advanced
-	if a.SCM.Bitbucket.Enabled {
-		return false
+	return !values.Advanced.SCM.Bitbucket.Enabled && hasTenantOf(values, "Bitbucket")
+}
+
+// azureDevOpsServer reports an Azure tenant without Azure DevOps Services: the
+// tenant is a collection of Azure DevOps Server.
+func azureDevOpsServer(values *chartValues) bool {
+	return !values.Advanced.SCM.AzureDevOps.Enabled && hasTenantOf(values, "Azure")
+}
+
+func hasTenantOf(values *chartValues, provider string) bool {
+	if tenants := values.Advanced.Tenants; len(tenants) > 0 {
+		return slices.ContainsFunc(tenants, func(tenant tenantEntry) bool { return tenant.Provider == provider })
 	}
-	if len(a.Tenants) > 0 {
-		return slices.ContainsFunc(a.Tenants, func(tenant tenantEntry) bool { return tenant.Provider == "Bitbucket" })
-	}
-	return a.Tenant.Provider == "Bitbucket"
+	return values.Advanced.Tenant.Provider == provider
 }
 
 // checkTenants checks each entry of advanced.tenants: an enabled provider, a
@@ -275,7 +385,7 @@ func checkEgress(values *chartValues, endpoint scmEndpoint, host string, addrs [
 		r.skip(endpoint.option+" egress", "advanced.networkPolicy.enabled is false: the release adds no egress policy, so the CIDR lists do not apply")
 		return
 	}
-	workloads := uncoveredAddresses(addrs, values.Advanced.NetworkPolicy.AllowedEgressCIDRs)
+	workloads := uncoveredAddresses(addrs, slices.Concat(values.Advanced.NetworkPolicy.AllowedEgressCIDRs, endpoint.privateCIDRs))
 	sandboxes := uncoveredAddresses(addrs, values.Advanced.Jobs.SandboxAllowedEgressCIDRs)
 	if len(workloads) == 0 && len(sandboxes) == 0 {
 		return
@@ -288,7 +398,11 @@ func checkEgress(values *chartValues, endpoint scmEndpoint, host string, addrs [
 	var fixes []string
 	if len(workloads) > 0 {
 		gaps = append(gaps, "advanced.networkPolicy.allowedEgressCIDRs lacks "+addressList(workloads))
-		fixes = append(fixes, "add "+addressList(workloads)+"/32 to advanced.networkPolicy.allowedEgressCIDRs")
+		option := "advanced.networkPolicy.allowedEgressCIDRs"
+		if endpoint.server {
+			option = endpoint.option[:strings.LastIndex(endpoint.option, ".")] + ".privateCIDRs"
+		}
+		fixes = append(fixes, "add "+addressList(workloads)+"/32 to "+option)
 	}
 	if len(sandboxes) > 0 {
 		gaps = append(gaps, "advanced.jobs.sandboxAllowedEgressCIDRs lacks "+addressList(sandboxes))
@@ -371,13 +485,13 @@ func checkInstalledLicense(ctx context.Context, k *kube, values *chartValues, r 
 		return LicenseSummary{}, false
 	}
 	if k.opts.License == nil {
-		if installed, err := k.releaseInstalled(ctx); err != nil || !installed {
+		if record, err := k.installRecord(ctx); err != nil || record == recordNone {
 			r.skip("license", "the release checks the licence in the cluster after install; run nullify selfhosted doctor again then")
 			return LicenseSummary{SCMProviders: claims.SCMProviders()}, false
 		}
 	}
 	summary, err = k.licenseAuthority().Verify(ctx, LicenseRequest{
-		License: signed, Revocations: data[revocationsSecretKey], Secret: secret, InstallID: installID, Deployment: deploymentOf(values), Admit: true,
+		License: signed, Secret: secret, InstallID: installID, Deployment: deploymentOf(values), Admit: true,
 	})
 	summary.SCMProviders = claims.SCMProviders()
 	if errors.Is(err, ErrLicenseRefused) && claimsErr == nil && summary.ExpiresAt.IsZero() && !claims.ExpiresAt.IsZero() {

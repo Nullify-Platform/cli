@@ -87,38 +87,79 @@ class DaemonFactoryFixture(Fixture):
         super().__init__()
         self.open_socket.set()
         self.fail_posture = False
-        self.sandboxes = {
+        self.sessions = {
             "sbx-code-01": {
-                "sessionId": "sbx-code-01",
+                "id": "sbx-code-01",
+                "tenantId": "ten-demo-01",
                 "mode": "coding",
                 "agentBackend": "claude-code",
                 "model": "claude-sonnet-4-5",
-                "status": "waiting_approval",
+                "status": "running",
+                "hostKind": "sandbox",
+                "hostLabel": "Nullify sandbox",
                 "repoName": "demo/checkout-api",
                 "branch": "nullify/fix-sqli-auth",
-                "runtimeKind": "microvm",
-                "budgetLimitCents": 1000,
-                "spentCents": 240,
-                "summary": "Patched SQL injection in auth middleware; awaiting git push approval.",
-                "pendingApproval": {
-                    "id": "apr-push-42",
-                    "summary": "git push origin nullify/fix-sqli-auth",
+                "needsMe": True,
+                "capabilities": ["pty"],
+                "viewerCan": ["view", "watch", "message", "input", "answer", "cancel"],
+                "owner": {"kind": "user", "id": "usr-dev-01", "name": "Dev"},
+                "origin": {"kind": "cli"},
+                "display": {
+                    "title": "demo/checkout-api",
+                    "status": "Waiting for you",
+                    "reason": "Patched SQL injection in auth middleware; awaiting git push approval.",
                 },
+                "openRequests": [
+                    {
+                        "id": "apr-push-42",
+                        "title": "git push origin nullify/fix-sqli-auth",
+                        "detailedQuestion": "Push the branch?",
+                        "answerType": "single_choice",
+                        "toolCall": json.dumps(
+                            {
+                                "tool_name": "Bash",
+                                "input": {"command": "git push origin nullify/fix-sqli-auth"},
+                            }
+                        ),
+                        "answerSpec": {
+                            "options": [
+                                {"id": "once", "label": "Allow once", "kind": "allow_once"},
+                                {"id": "reject", "label": "Reject", "kind": "reject_once"},
+                            ]
+                        },
+                    }
+                ],
+                "budgetLimitCents": 1000,
+                "ttlSeconds": 3600,
+                "tokenSource": "nullify",
                 "createdAt": "2026-12-19T00:45:00Z",
                 "updatedAt": "2026-12-19T00:58:00Z",
             },
             "sbx-sec-02": {
-                "sessionId": "sbx-sec-02",
+                "id": "sbx-sec-02",
+                "tenantId": "ten-demo-01",
                 "mode": "security",
                 "agentBackend": "codex",
                 "model": "gpt-5",
                 "status": "running",
+                "hostKind": "sandbox",
+                "hostLabel": "Nullify sandbox",
                 "repoName": "demo/payments-worker",
                 "branch": "main",
-                "runtimeKind": "kubejob",
+                "needsMe": False,
+                "capabilities": ["pty"],
+                "viewerCan": ["view", "watch", "message", "input", "answer", "cancel"],
+                "owner": {"kind": "user", "id": "usr-dev-01", "name": "Dev"},
+                "origin": {"kind": "cli"},
+                "display": {
+                    "title": "demo/payments-worker",
+                    "status": "Running",
+                    "reason": "Validating SSRF remediation across webhook handlers (4/6 checks)",
+                },
+                "openRequests": [],
                 "budgetLimitCents": 1500,
-                "spentCents": 115,
-                "summary": "Validating SSRF remediation across webhook handlers (4/6 checks)",
+                "ttlSeconds": 3600,
+                "tokenSource": "nullify",
                 "createdAt": "2026-12-19T00:50:00Z",
                 "updatedAt": "2026-12-19T00:57:00Z",
             },
@@ -142,21 +183,20 @@ class DaemonFactoryFixture(Fixture):
                     "allowedModels": ["claude-sonnet-4-5", "gpt-5"],
                 }
             )
-        if path.endswith("/manager/sandboxes") and req.method == "GET":
-            return web.json_response(
-                {
-                    "sandboxes": list(self.sandboxes.values()),
-                    "total": len(self.sandboxes),
-                }
-            )
-        if "/manager/sandboxes/" in path:
-            tail = path.split("/manager/sandboxes/", 1)[1]
-            parts = [p for p in tail.split("/") if p]
-            if len(parts) == 1 and req.method == "GET":
-                sb = self.sandboxes.get(parts[0])
-                if not sb:
-                    raise web.HTTPNotFound()
-                return web.json_response(sb)
+        if path.endswith("/manager/agent-sessions") and req.method == "GET":
+            return web.json_response({"sessions": list(self.sessions.values())})
+        if "/manager/agent-sessions/" in path and req.method == "GET":
+            session_id, _, rest = path.split("/manager/agent-sessions/", 1)[1].partition("/")
+            session = self.sessions.get(session_id)
+            if not session:
+                return web.json_response(
+                    {"code": "not_found", "message": "The session does not exist."},
+                    status=404,
+                )
+            if rest == "events":
+                return web.json_response({"events": []})
+            if not rest:
+                return web.json_response(session)
         return await super().handle(req)
 
 

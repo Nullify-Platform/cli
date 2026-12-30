@@ -15,6 +15,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/nullify-platform/cli/internal/ailimits"
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/api/models"
 	"github.com/nullify-platform/cli/internal/output"
@@ -965,11 +966,9 @@ func (s *Service) Recipe(ctx context.Context, line string) (Result, error) {
 }
 
 type aiLimitsMe struct {
+	ailimits.Amounts
+
 	UserID            string   `json:"userId"`
-	DailySpentCents   int64    `json:"dailySpentCents"`
-	DailyLimitCents   int64    `json:"dailyLimitCents"`
-	MonthlySpentCents int64    `json:"monthlySpentCents"`
-	MonthlyLimitCents int64    `json:"monthlyLimitCents"`
 	SoftWarningPct    int      `json:"softWarningPct"`
 	EnforcementMode   string   `json:"enforcementMode"`
 	SoftWarningActive bool     `json:"softWarningActive"`
@@ -981,13 +980,14 @@ type aiLimitsMe struct {
 	DailyResetAt      string   `json:"dailyResetAt"`
 	MonthlyResetAt    string   `json:"monthlyResetAt"`
 	BySource          []struct {
-		Source       string `json:"source"`
-		DailyCents   int64  `json:"dailyCents"`
-		MonthlyCents int64  `json:"monthlyCents"`
+		ailimits.SourceAmounts
+
+		Source string `json:"source"`
 	} `json:"bySource"`
+	PersonalUsage ailimits.PersonalUsage `json:"personalUsage"`
 }
 
-// Budget shows personal AI billing usage and limits from GET /admin/ai-limits/me.
+// Budget shows the personal AI usage and limits from GET /admin/ai-limits/me.
 func (s *Service) Budget(ctx context.Context, line string) (Result, error) {
 	if strings.TrimSpace(line) != "" {
 		return Result{}, fmt.Errorf("%w: %s", ErrUsage, budgetUsage)
@@ -1007,10 +1007,14 @@ func (s *Service) Budget(ctx context.Context, line string) (Result, error) {
 		return Result{}, fmt.Errorf("%w: %w", ErrUnreadableResponse, err)
 	}
 
+	if lim.PersonalUsage.NotMeasured() {
+		return Result{Text: output.PersonalUsageNotMeasured}, nil
+	}
+
 	var b strings.Builder
 	b.WriteString("Personal AI Budget\n")
-	fmt.Fprintf(&b, "  Daily:   %s  %s / %s\n", progressBar(lim.DailySpentCents, lim.DailyLimitCents, 20), formatCents(lim.DailySpentCents), formatCap(lim.DailyLimitCents))
-	fmt.Fprintf(&b, "  Monthly: %s  %s / %s\n", progressBar(lim.MonthlySpentCents, lim.MonthlyLimitCents, 20), formatCents(lim.MonthlySpentCents), formatCap(lim.MonthlyLimitCents))
+	fmt.Fprintf(&b, "  Daily:   %s\n", budgetPeriod(lim.Daily()))
+	fmt.Fprintf(&b, "  Monthly: %s\n", budgetPeriod(lim.Monthly()))
 
 	status := "OK"
 	switch {
@@ -1037,7 +1041,8 @@ func (s *Service) Budget(ctx context.Context, line string) (Result, error) {
 	if len(lim.BySource) > 0 {
 		b.WriteString("  By source:\n")
 		for _, src := range lim.BySource {
-			fmt.Fprintf(&b, "    %-15s daily %s · monthly %s\n", safeCell(src.Source, 24), formatCents(src.DailyCents), formatCents(src.MonthlyCents))
+			daily, monthly := src.Format(lim.Unit())
+			fmt.Fprintf(&b, "    %-15s daily %s · monthly %s\n", safeCell(src.Source, 24), daily, monthly)
 		}
 	}
 	return Result{Text: strings.TrimRight(b.String(), "\n")}, nil
@@ -1496,15 +1501,16 @@ func safeListOrNone(items []string) string {
 	return listOrNone(out)
 }
 
-func formatCents(cents int64) string {
-	return fmt.Sprintf("$%.2f", float64(cents)/100.0)
-}
-
-func formatCap(cents int64) string {
-	if cents <= 0 {
-		return "unlimited"
+func budgetPeriod(p ailimits.Period) string {
+	if p.Unit == ailimits.Unavailable {
+		return p.SpentText()
 	}
-	return formatCents(cents)
+
+	var limit int64
+	if p.Limit != nil {
+		limit = *p.Limit
+	}
+	return fmt.Sprintf("%s  %s / %s", progressBar(p.Spent, limit, 20), p.SpentText(), p.LimitText())
 }
 
 func progressBar(spent, limit int64, width int) string {

@@ -21,9 +21,9 @@ const (
 // bucketJob returns the name and the manifest of the bucket Job in the manifest of the installed release.
 // That Job makes the buckets and the users of the in-cluster object store and fills the Secret of the users.
 func bucketJob(ctx context.Context, k *kube) (string, []byte, error) {
-	manifest, err := k.helm(ctx, "get", "manifest", k.release)
+	manifest, err := helmManifest(ctx, k)
 	if err != nil {
-		return "", nil, fmt.Errorf("read the manifest of release %s: %w", k.release, unreachable(err))
+		return "", nil, err
 	}
 	objects, err := manifestObjects(manifest, k.namespace)
 	if err != nil {

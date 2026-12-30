@@ -20,7 +20,7 @@ func TestPullSecretRefreshWithARenewalFile(t *testing.T) {
 	installedFile := writeLicenseFile(t, LicenseClaims{ID: "lic-1", Region: "eu"})
 	installed, err := os.ReadFile(installedFile)
 	require.NoError(t, err)
-	renewal, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Serial: 2, Region: "eu"}, "")
+	renewal, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Region: "eu"}, "")
 	secret := mustJSON(t, map[string]any{"data": map[string]string{licenseSecretKey: base64.StdEncoding.EncodeToString(installed)}})
 	calls := fakeTools(t, []response{
 		{match: "helm*list*", out: "[]"},
@@ -49,9 +49,9 @@ func TestUpgradeCheckRenewalCredential(t *testing.T) {
 		"data": map[string]string{licenseSecretKey: base64.StdEncoding.EncodeToString(installedRaw)},
 	}))
 
-	renewalFile, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", Region: "eu"}, "")
-	otherInstallRenewal, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-3", Serial: 2, InstallID: "install-b", Region: "eu"}, "")
-	wrongFile, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", Region: "eu"}, "wrong-credential")
+	renewalFile, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2", InstallID: "install-a", Region: "eu"}, "")
+	otherInstallRenewal, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-3", InstallID: "install-b", Region: "eu"}, "")
+	wrongFile, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2", InstallID: "install-a", Region: "eu"}, "wrong-credential")
 
 	tests := []struct {
 		name           string
@@ -114,9 +114,9 @@ func TestRegistryStatusClusterLicenseAndRenewal(t *testing.T) {
 	airgappedRaw, err := os.ReadFile(airgappedFile)
 	require.NoError(t, err)
 
-	renewalFile, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", Region: "eu"}, "")
-	otherInstallRenewal, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-3", Serial: 2, InstallID: "install-b", Region: "eu"}, "")
-	wrongFile, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", Region: "eu"}, "wrong-credential")
+	renewalFile, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2", InstallID: "install-a", Region: "eu"}, "")
+	otherInstallRenewal, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-3", InstallID: "install-b", Region: "eu"}, "")
+	wrongFile, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2", InstallID: "install-a", Region: "eu"}, "wrong-credential")
 
 	secretOf := func(raw []byte) string {
 		return string(mustJSON(t, map[string]any{

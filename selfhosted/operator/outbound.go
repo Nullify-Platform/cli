@@ -38,19 +38,11 @@ const outboundDownloads = "the release files, and the snapshot of the first vuln
 // AWS region and the DNS suffix of its partition.
 var ecrRegistry = regexp.MustCompile(`^\d+\.dkr\.ecr(?:-fips)?\.([a-z0-9-]+)\.(amazonaws\.com(?:\.cn)?)$`)
 
-// outboundUse says what the release does with each kind of cluster target.
-var outboundUse = map[string]string{
-	"billing":        "licence sync, usage reports and billing",
-	"ai gateway":     "AI models through the Nullify AI gateway",
-	"distribution":   "registry logins and the release list",
-	"source control": "the API of the source control system",
-}
-
 // outboundAddresses lists the hosts that the customer's firewall must allow
 // for the planned release: the Nullify services of the licence region, the
 // image registry, the AI providers and the source control system. It uses the
 // addresses that the CLI and the egress checks call.
-// downloads is the host of the release files, or empty.
+// downloads is the host of a download link of the release, or empty.
 func (c *setupCheck) outboundAddresses(downloads string) []SetupOutbound {
 	var list []SetupOutbound
 	add := func(address, from, use string) {
@@ -71,14 +63,15 @@ func (c *setupCheck) outboundAddresses(downloads string) []SetupOutbound {
 
 	if c.s.installProfileFor(c.lic.claims).CanCallDistribution() {
 		if dist, err := c.s.distributionFor(c.lic.claims, c.values); err == nil {
-			add(dist.url, fromMachine, outboundUse["distribution"])
+			add(dist.url, fromMachine, useDistribution)
 		}
+		add(outboundDownloadHost, fromMachine, outboundDownloads)
 	}
 	if downloads != "" {
 		add("https://"+downloads, fromBoth, outboundDownloads)
 	}
-	for _, target := range c.clusterEgressTargets() {
-		add(target.url, fromCluster, outboundUse[target.name])
+	for _, target := range c.egressTargets() {
+		add(target.url, fromCluster, target.use)
 	}
 	if c.values.GitHub.Enabled && strings.TrimSuffix(c.values.GitHub.BaseURL, "/") == githubCom {
 		add(githubCom, fromCluster, "repository clones")
@@ -96,16 +89,8 @@ func (c *setupCheck) outboundAddresses(downloads string) []SetupOutbound {
 			add(fmt.Sprintf("https://prod-%s-starport-layer-bucket.s3.%s.%s", match[1], match[1], match[2]), from, "the image layers, which Amazon ECR serves from Amazon S3")
 		}
 	}
-	if c.values.AI.Enabled {
-		for _, provider := range c.values.AI.Providers {
-			add(providerEndpoint(provider, c.k.catalog()), fromCluster, "AI provider "+provider.Type)
-		}
-	}
 	if c.values.Identity.Mode == "oidc" {
 		add(c.values.Identity.IssuerURL, fromCluster, "sign-in at the identity provider")
-	}
-	if c.values.Observability.Mode == "otlp" {
-		add(c.values.Observability.OTLP.Endpoint, fromCluster, "traces, metrics and logs")
 	}
 	return list
 }
@@ -129,9 +114,9 @@ func (s *settings) downloadHost(ctx context.Context, lic parsedLicense, version 
 	return hostOf(links[0].URL)
 }
 
-// objectStoreSteps tells the operator what the release needs on Amazon S3
-// when it signs in with an IAM role: the release makes neither the buckets
-// nor the role.
+// objectStoreSteps tells the operator what the release needs in the object store of
+// the cloud when it signs in with a cloud identity: the release makes neither the
+// buckets nor the access of the identity.
 func objectStoreSteps(a *answers, values *chartValues) []string {
 	if !a.storeWorkloadIdentity() {
 		return nil
@@ -142,8 +127,20 @@ func objectStoreSteps(a *answers, values *chartValues) []string {
 	}
 	slices.Sort(buckets)
 
-	steps := []string{fmt.Sprintf("Make these S3 buckets in %s, if your Terraform does not: %s", cmp.Or(a.storeRegion, "your region"), strings.Join(slices.Compact(buckets), ", "))}
-	if role := values.Advanced.WorkloadIdentity.AWS.RoleArn; role != "" {
+	names, identity := strings.Join(slices.Compact(buckets), ", "), values.Advanced.WorkloadIdentity
+	switch a.storeProvider {
+	case "gcs":
+		return []string{fmt.Sprintf("Make these Cloud Storage buckets in %s, if your Terraform does not: %s", cmp.Or(a.storeRegion, "your region"), names),
+			"Give the Google service account " + identity.GCP.ServiceAccount + " roles/storage.objectAdmin on them, roles/iam.serviceAccountTokenCreator on itself for the download links, " +
+				"and roles/iam.workloadIdentityUser for the ServiceAccounts of the release."}
+	case "azureBlob":
+		return []string{fmt.Sprintf("Make these containers in the storage account %s, if your Terraform does not: %s", a.azureStorageAccount, names),
+			"Give the managed identity " + identity.Azure.ClientID + " the roles Storage Blob Data Contributor and Storage Blob Delegator on the account, " +
+				"and a federated credential for each ServiceAccount of the release."}
+	}
+
+	steps := []string{fmt.Sprintf("Make these S3 buckets in %s, if your Terraform does not: %s", cmp.Or(a.storeRegion, "your region"), names)}
+	if role := identity.AWS.RoleArn; role != "" {
 		return append(steps, "Let the role "+role+" read and write them. Its trust policy names the ServiceAccounts of the release (IRSA).")
 	}
 	return append(steps, "Give the ServiceAccounts of the release access to them: pass --aws-role-arn for IRSA, or make an EKS Pod Identity association for each ServiceAccount.")

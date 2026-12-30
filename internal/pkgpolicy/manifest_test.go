@@ -179,3 +179,32 @@ func TestLockfileChangesBeyondFirstBatch(t *testing.T) {
 	require.Equal(t, OutcomeBlocked, rep.Outcome())
 	require.Equal(t, "malware", rep.Verdicts[0].Rule)
 }
+
+func TestManifestChangesLockfileAliases(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		path    string
+		content string
+	}{
+		{"Yarn Classic", "yarn.lock", `"alias@npm:@scope/real@^1":
+  version "1.0.0"
+`},
+		{"Yarn Berry", "yarn.lock", `__metadata:
+  version: 8
+"alias@npm:@scope/real@^1":
+  version: 1.0.0
+  resolution: "alias@npm:@scope/real@1.0.0"
+`},
+		{"pnpm", "pnpm-lock.yaml", `packages:
+  "alias@npm:@scope/real@1.0.0": {}
+`},
+		{"npm", "package-lock.json", `{"dependencies":{"alias":{"version":"npm:@scope/real@1.0.0"}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := strings.ReplaceAll(tc.content, "@scope/real", "previous")
+			got, err := ManifestChanges(tc.path, []byte(before), []byte(tc.content))
+			require.NoError(t, err)
+			require.Equal(t, []Package{{Ecosystem: EcosystemNPM, Name: "@scope/real", Version: "1.0.0", Spec: "1.0.0"}}, got)
+		})
+	}
+}
