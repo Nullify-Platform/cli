@@ -432,8 +432,8 @@ func (o *upgradeOptions) validate(s *settings) error {
 		return fmt.Errorf("%w: --resume needs --apply", ErrInvalidOption)
 	case o.resume && (o.to != "" || len(s.values) > 0 || len(o.release.set) > 0 || o.release.backupDir != ""):
 		return fmt.Errorf("%w: --resume takes the target, values and backup of the journal; give none of --to, -f, --set and --backup-dir (--chart only to confirm the unverified chart of the journal)", ErrInvalidOption)
-	case o.resume && (o.noBackup || o.backup.skipDatabases || o.backupVulnDatabase || o.backupSkipVulnDatabase || o.backup.recipient != "" || o.skipVerify):
-		return fmt.Errorf("%w: --resume keeps the backup and the checks of the journal; give none of --no-backup, --backup-skip-databases, --backup-include-vuln-database, --backup-skip-vuln-database, --backup-recipient and --skip-verify. "+
+	case o.resume && (o.noBackup || o.backupVulnDatabase || o.backupSkipVulnDatabase || o.backup.recipient != "" || o.skipVerify):
+		return fmt.Errorf("%w: --resume keeps the backup and the checks of the journal; give none of --no-backup, --backup-include-vuln-database, --backup-skip-vuln-database, --backup-recipient and --skip-verify. "+
 			"To change them, end the upgrade and start a new one (nullify selfhosted maintenance status prints how)", ErrInvalidOption)
 	case o.moveObjectStore && (o.resume || o.noMaintenance):
 		return fmt.Errorf("%w: --%s copies the files while the workloads are stopped, and a resume continues the copy by itself; do not give it with --resume or --no-maintenance", ErrInvalidOption, moveStoreFlag)
@@ -874,19 +874,37 @@ func maintenanceCommand(s *settings) *cobra.Command {
 			if err := refuseGitOpsRecovery(ctx, k, recoverMaintenance, window.syncOff); err != nil {
 				return err
 			}
-			if !window.stopImport {
-				if err := refuseRunningImport(ctx, k); err != nil {
-					return err
-				}
-			}
-			if window.stopWork {
-				return nil
-			}
 			values, err := installedRelease(ctx, k)
 			if err != nil {
 				return err
 			}
-			return refuseRunningWork(ctx, k, values)
+			failed, err := readJournal(ctx, k)
+			if err != nil {
+				return err
+			}
+			stopInWindow := window.temporal && failed != nil && failed.Operation == operationMaintenance && failed.State == journalHeld
+			resumingUpgrade := failed.continues(operationUpgrade)
+			if !resumingUpgrade && !stopInWindow {
+				if !window.stopImport {
+					if err := refuseRunningImport(ctx, k); err != nil {
+						return err
+					}
+				}
+				if !window.stopWork {
+					if err := refuseRunningWork(ctx, k, values); err != nil {
+						return err
+					}
+				}
+			}
+			switch {
+			case !values.temporalBundled():
+				printMaintenanceTemporalNote(k.stdout, values, false)
+			case window.temporal || resumingUpgrade:
+				_, _ = fmt.Fprintln(k.stdout, "dry run: would stop bundled Temporal too")
+			default:
+				_, _ = fmt.Fprintln(k.stdout, "dry run: would leave bundled Temporal unchanged. To stop it too, use --stop-temporal --apply")
+			}
+			return nil
 		},
 		func(ctx context.Context, k *kube, timeout string) error {
 			return maintenanceOn(ctx, k, timeout, window)

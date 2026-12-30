@@ -705,11 +705,10 @@ func TestPrivateSourceControlWritesTheChartExamples(t *testing.T) {
 				"identity.mode": "oidc", "identity.issuerURL": "https://sso.example.com", "identity.clientSecretSecret": "nullify-oidc",
 				"advanced.tenant.provider": "Bitbucket", "advanced.tenant.bitbucket.workspaceId": "example-datacenter", "advanced.tenant.bitbucket.workspaceName": "Example",
 				"advanced.scm.bitbucketDataCenter.privateCIDRs": []any{"10.20.0.0/24"},
-				"advanced.scm.bitbucketDataCenter.hosts":        []any{"bitbucket.example.com"},
 				"advanced.trust.caConfigMap":                    "bitbucket-ca",
 				"advanced.jobs.sandboxAllowedEgressCIDRs":       []any{"10.20.0.0/24"},
 			},
-			wantAbsent: []string{"github.baseURL", "advanced.networkPolicy.allowedEgressCIDRs", "advanced.scm.bitbucket"},
+			wantAbsent: []string{"github.baseURL", "advanced.networkPolicy.allowedEgressCIDRs", "advanced.scm.bitbucket", "advanced.scm.bitbucketDataCenter.hosts"},
 			wantOut: []string{"connect the server in the web app (Settings, Connectors, Source control connections)",
 				"direct webhooks go to https://nullify.example.com/api/core/bitbucket-datacenter/webhook",
 				"kubectl --context prod --namespace nullify create configmap bitbucket-ca --from-file=ca.crt=/etc/example/bitbucket-ca.pem"},
@@ -992,6 +991,24 @@ func TestConfigInitRefusesTheVPCCNIAloneOnlyForANewInstall(t *testing.T) {
 			require.ErrorIs(t, err, tt.wantErr)
 		})
 	}
+}
+
+func TestValidateAdminEmail(t *testing.T) {
+	a := profileAnswers["minimal"]
+	a.adminEmail = ""
+	require.ErrorContains(t, a.validate(), "--admin-email")
+
+	a.valuesAnswered = map[string]bool{"admin-email": true}
+	require.NoError(t, a.validate())
+
+	a.valuesAnswered = nil
+	a.identityMode = "oidc"
+	require.ErrorContains(t, a.validate(), "--admin-email")
+	a.adminGroup = "admins"
+	require.NoError(t, a.validate())
+
+	a.adminEmail = "invalid"
+	require.ErrorContains(t, a.validate(), "--admin-email")
 }
 
 func TestSignInRoles(t *testing.T) {

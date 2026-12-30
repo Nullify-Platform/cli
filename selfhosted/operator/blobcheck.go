@@ -7,6 +7,7 @@ import (
 	"io"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -41,6 +42,53 @@ const (
 	blobSample = "objects"
 )
 
+// runPreflightChecks runs k8s-preflight for the requested check groups and
+// degrades gracefully when an older k8s-preflight binary does not support the
+// objects group or a requested flag.
+func runPreflightChecks(ctx context.Context, box *toolbox, values *chartValues, groups []string) []checkResult {
+	active := slices.Clone(groups)
+	skippedObjects := false
+	if values != nil && len(values.facts.PreflightChecks) > 0 && slices.Contains(active, blobSample) && !slices.Contains(values.facts.PreflightChecks, blobSample) {
+		active = slices.DeleteFunc(active, func(g string) bool { return g == blobSample })
+		skippedObjects = true
+	}
+
+	var results []checkResult
+	if len(active) > 0 {
+		out, err := box.output(ctx, "/usr/local/bin/k8s-preflight", "-phase", "health", "-format", "json", "-checks", strings.Join(active, ","))
+		unsupported := preflightUnsupported(out, err)
+		parsed := preflightResults(out, err)
+		if !unsupported {
+			for _, res := range parsed {
+				if res.check == "config" && res.status == statusFail && strings.Contains(res.detail, blobSample) {
+					unsupported = true
+					break
+				}
+			}
+		}
+		if unsupported && slices.Contains(active, blobSample) {
+			active = slices.DeleteFunc(active, func(g string) bool { return g == blobSample })
+			skippedObjects = true
+			if len(active) > 0 {
+				out, err = box.output(ctx, "/usr/local/bin/k8s-preflight", "-phase", "health", "-format", "json", "-checks", strings.Join(active, ","))
+				results = preflightResults(out, err)
+			}
+		} else {
+			results = parsed
+		}
+	}
+
+	if skippedObjects {
+		results = append(results, checkResult{
+			check:  "object store objects",
+			status: statusNotChecked,
+			detail: "the k8s-preflight binary in this release image does not support the objects check",
+			fix:    upgradeForFacts,
+		})
+	}
+	return results
+}
+
 // checkBlobStore runs groups of the object store checks of k8s-preflight in a
 // toolbox Pod with the configuration and the identity of the api.
 func checkBlobStore(ctx context.Context, k *kube, values *chartValues, r *report, groups ...string) {
@@ -51,8 +99,7 @@ func checkBlobStore(ctx context.Context, k *kube, values *chartValues, r *report
 	}
 	defer box.stop(ctx)
 
-	out, err := box.output(ctx, "/usr/local/bin/k8s-preflight", "-phase", "health", "-format", "json", "-checks", strings.Join(groups, ","))
-	for _, result := range preflightResults(out, err) {
+	for _, result := range runPreflightChecks(ctx, box, values, groups) {
 		r.add(result)
 	}
 }

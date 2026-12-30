@@ -241,7 +241,10 @@ func TestCheckImageSignatures(t *testing.T) {
 		status     string
 		text       string
 	}{
-		{name: "on", mode: "kyverno", status: statusPass, text: "admits only signed"},
+		{name: "on", mode: "kyverno", responses: []response{kyverno}, status: statusPass, text: "admits only signed"},
+		{name: "kyverno missing CRD", mode: "kyverno", responses: []response{{match: "kubectl *"}}, status: statusFail, text: "clusterpolicies.kyverno.io not found"},
+		{name: "kyverno no running pods", mode: "kyverno", responses: []response{kyverno, {match: "kubectl *get pods *", out: `{"items":[]}`}}, status: statusFail, text: "no running Kyverno admission controller Pod"},
+		{name: "unknown mode", mode: "bogus", status: statusFail, text: "is not recognized"},
 		{name: "Kyverno", mode: "off", responses: []response{kyverno}, status: statusWarn, text: "verifySignatures.mode: kyverno"},
 		{name: "policy-controller", responses: []response{{match: "kubectl *clusterpolicies.kyverno.io *"}, {match: "kubectl *clusterimagepolicies.policy.sigstore.dev *", out: "found"}},
 			status: statusWarn, text: "verifySignatures.mode: policyController"},
@@ -286,16 +289,21 @@ func TestCheckSignatureNamespaces(t *testing.T) {
 			status: statusFail, text: "create namespace nullify-jobs"},
 		{name: "Job namespace that the chart makes", responses: []response{{match: "kubectl *get namespace nullify *", out: labelled}},
 			status: statusPass, text: "nullify-jobs (the chart labels it)"},
-		{name: "no access", responses: []response{{match: "kubectl *", exit: 1}}, status: statusWarn, text: "could not read namespace nullify"},
+		{name: "no access", responses: []response{{match: "kubectl *get namespace *", exit: 1}}, status: statusWarn, text: "could not read namespace nullify"},
 		{name: "release namespace that the install makes", fresh: true, responses: []response{{match: "kubectl *get namespace nullify-jobs *", out: labelled}},
 			status: statusPass, text: "nullify (the install labels it)"},
 		{name: "release namespace of the operator before the install", fresh: true, responses: []response{{match: "kubectl *get namespace nullify *", out: unlabelled}},
 			status: statusPass, text: "nullify (the install labels it)"},
 		{name: "release namespace that leaves out the check", fresh: true, responses: []response{{match: "kubectl *get namespace nullify *", out: `{"metadata":{"labels":{"policy.sigstore.dev/include":"false"}}}`}},
 			status: statusFail, text: "policy.sigstore.dev/include=true --overwrite"},
+		{name: "chart-owned namespace explicitly opted out", responses: []response{
+			{match: "kubectl *get namespace nullify *", out: labelled},
+			{match: "kubectl *get namespace nullify-jobs *", out: `{"metadata":{"labels":{"app.kubernetes.io/instance":"nullify","policy.sigstore.dev/include":"false"}}}`},
+		}, status: statusFail, text: "policy.sigstore.dev/include=false"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			fakeTools(t, tt.responses)
+			policyCRD := response{match: "kubectl *get crd clusterimagepolicies.policy.sigstore.dev *", out: "customresourcedefinition.apiextensions.k8s.io/clusterimagepolicies.policy.sigstore.dev"}
+			fakeTools(t, append([]response{policyCRD}, tt.responses...))
 			values := &chartValues{}
 			values.Advanced.Images.VerifySignatures.Mode = "policyController"
 			values.Advanced.Jobs.CreateNamespace = tt.createJobs

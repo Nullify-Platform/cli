@@ -792,9 +792,13 @@ func checkRuntimeClasses(ctx context.Context, k *kube, values *chartValues, r *r
 		r.skip(sandboxOption, noSandboxes)
 		sandboxClass = ""
 	}
-	classes := []struct{ option, name, kind string }{
-		{sandboxOption, sandboxClass, values.Advanced.Jobs.Sandbox.RuntimeClassKind},
-		{"advanced.jobs.runtimeClassName", values.Advanced.Jobs.RuntimeClassName, ""},
+	classes := []struct {
+		option, name, kind string
+		requireVM          bool
+	}{
+		{option: sandboxOption, name: sandboxClass, kind: values.Advanced.Jobs.Sandbox.RuntimeClassKind},
+		{option: "advanced.jobs.runtimeClassName", name: values.Advanced.Jobs.RuntimeClassName},
+		{option: "advanced.sandbox.recipe.runtimeClassName", name: values.Advanced.Sandbox.Recipe.RuntimeClassName, kind: "kata", requireVM: true},
 	}
 	for _, class := range classes {
 		if class.name == "" {
@@ -811,12 +815,16 @@ func checkRuntimeClasses(ctx context.Context, k *kube, values *chartValues, r *r
 					". An install with ai.enabled, features.sca, features.containers and features.autofix false needs no sandbox"
 			}
 			r.add(checkResult{check: class.option, status: statusFail, detail: "RuntimeClass " + class.name + " does not exist", fix: fix})
+		case class.requireVM && slices.Contains(gvisorHandlers, string(handler)):
+			r.add(checkResult{
+				check:  class.option,
+				status: statusFail,
+				detail: fmt.Sprintf("RuntimeClass %s has handler %q (gVisor): recipe sandboxes require a VM runtime such as Kata Containers", class.name, string(handler)),
+				fix:    "point advanced.sandbox.recipe.runtimeClassName at a VM-isolated RuntimeClass (kata or kata-fc)",
+			})
 		default:
 			r.add(k.catalog().runtimeClassHandlerResult(class.option, class.name, class.kind, string(handler)))
 		}
-	}
-	for _, result := range recipeSandboxResults(values) {
-		r.add(result)
 	}
 }
 

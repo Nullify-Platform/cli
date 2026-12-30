@@ -212,11 +212,14 @@ func quiesce(ctx context.Context, k *kube, values *chartValues, timeout string) 
 	return stopWorkloads(ctx, k, values, timeout, nil, true)
 }
 
-// resumeWorkloads gives each stopped Deployment its replicas back, waits at
-// most timeout for all of them to be ready, and resumes the suspended
-// CronJobs.
+// resumeWorkloads gives each stopped Deployment and StatefulSet its replicas
+// back, waits at most timeout for all of them to be ready, and resumes the
+// suspended CronJobs.
 func resumeWorkloads(ctx context.Context, k *kube, timeout string) error {
 	if err := startDeployments(ctx, k, timeout, nil); err != nil {
+		return err
+	}
+	if err := startStatefulSets(ctx, k, timeout); err != nil {
 		return err
 	}
 	return resumeCronJobs(ctx, k)
@@ -228,9 +231,22 @@ const componentLabel = "app.kubernetes.io/component"
 // their Pods do not have the label nullify.io/workload.
 var relayComponents = []string{"github-delivery-poller", "scm-relay"}
 
-// stopWorkloads suspends the CronJobs, stops the Deployments and the
-// Deployments of temporal, deletes the running Jobs and waits until their Pods
-// are gone. With keepServing, the Deployments of maintenanceLabel keep running.
+// extraWriterDeployments are Deployments that hold database connections without
+// carrying the nullify.io/workload=true label.
+var extraWriterDeployments = []string{"dex"}
+
+// excludedStatefulSetComponents are StatefulSets whose data stores must stay
+// running while workloads are quiesced.
+var excludedStatefulSetComponents = []string{"postgresql", "minio"}
+
+// writerStatefulSetComponents are StatefulSets that write to PostgreSQL without
+// carrying the nullify.io/workload=true label.
+var writerStatefulSetComponents = []string{"gitmirror-shard"}
+
+// stopWorkloads suspends the CronJobs, stops the Deployments, writer
+// StatefulSets, and the Deployments of temporal, deletes the running Jobs and
+// waits until their Pods are gone. With keepServing, the Deployments of
+// maintenanceLabel keep running.
 func stopWorkloads(ctx context.Context, k *kube, values *chartValues, timeout string, temporal []string, keepServing bool) error {
 	limit, err := time.ParseDuration(timeout)
 	if err != nil {
@@ -240,11 +256,15 @@ func stopWorkloads(ctx context.Context, k *kube, values *chartValues, timeout st
 	if err != nil {
 		return err
 	}
-	grace, relays, err := stopDeployments(ctx, k, temporal, keepServing)
+	grace, stoppedComponents, err := stopDeployments(ctx, k, temporal, keepServing)
 	if err != nil {
 		return err
 	}
-	limit = max(limit, grace)
+	stsGrace, stoppedSTSComponents, err := stopStatefulSets(ctx, k)
+	if err != nil {
+		return err
+	}
+	limit = max(limit, grace, stsGrace)
 
 	workloads := ownedSelector(k.release) + ",nullify.io/workload=true,app.kubernetes.io/component!=toolbox,!cnpg.io/cluster"
 	if keepServing {
@@ -258,8 +278,13 @@ func stopWorkloads(ctx context.Context, k *kube, values *chartValues, timeout st
 			return err
 		}
 	}
-	if relays {
-		if err := waitPodsGone(ctx, k, ownedSelector(k.release)+","+componentLabel+" in ("+strings.Join(relayComponents, ",")+")", limit); err != nil {
+	if len(stoppedComponents) > 0 {
+		if err := waitPodsGone(ctx, k, ownedSelector(k.release)+","+componentLabel+" in ("+strings.Join(stoppedComponents, ",")+")", limit); err != nil {
+			return err
+		}
+	}
+	if len(stoppedSTSComponents) > 0 {
+		if err := waitPodsGone(ctx, k, ownedSelector(k.release)+","+componentLabel+" in ("+strings.Join(stoppedSTSComponents, ",")+")", limit); err != nil {
 			return err
 		}
 	}
@@ -267,7 +292,8 @@ func stopWorkloads(ctx context.Context, k *kube, values *chartValues, timeout st
 	jobs := k.in(values.jobsNamespace(k.namespace))
 	owned := func(j job) bool { return releaseJob(k.release, cronJobs, j) }
 	tasks := func(j job) bool { return taskJob(k.release, j) }
-	if _, err := deleteUnfinishedJobs(ctx, k, owned); err != nil {
+	deletedOwned, err := deleteUnfinishedJobs(ctx, k, owned)
+	if err != nil {
 		return err
 	}
 	if _, err := deleteUnfinishedJobs(ctx, jobs, tasks); err != nil {
@@ -275,6 +301,11 @@ func stopWorkloads(ctx context.Context, k *kube, values *chartValues, timeout st
 	}
 	if err := waitPodsGone(ctx, k, workloads, limit); err != nil {
 		return err
+	}
+	if len(deletedOwned) > 0 {
+		if err := waitPodsGone(ctx, k, "batch.kubernetes.io/job-name in ("+strings.Join(deletedOwned, ",")+")", limit); err != nil {
+			return err
+		}
 	}
 	if err := waitPodsGone(ctx, jobs, jobOwnerLabel+"="+k.release, limit); err != nil {
 		return err
@@ -540,16 +571,18 @@ func bundledTemporal(values *chartValues, release string) []string {
 // stopDeployments scales the Nullify Deployments of the release and the
 // Deployments of temporal to zero and keeps their replicas in an annotation.
 // With keepServing it leaves out those of maintenanceLabel. It returns the
-// longest termination grace period of their Pods, and whether one of them is of
-// relayComponents.
-func stopDeployments(ctx context.Context, k *kube, temporal []string, keepServing bool) (grace time.Duration, relays bool, err error) {
+// longest termination grace period of their Pods, and the non-workload
+// component labels that were stopped (relayComponents and extraWriterDeployments).
+func stopDeployments(ctx context.Context, k *kube, temporal []string, keepServing bool) (grace time.Duration, extra []string, err error) {
 	var list deploymentList
 	if err := k.getJSON(ctx, &list, "deployments", "--selector", ownedSelector(k.release)); err != nil {
-		return 0, false, fmt.Errorf("list the Deployments of release %s: %w", k.release, err)
+		return 0, nil, fmt.Errorf("list the Deployments of release %s: %w", k.release, err)
 	}
 	for _, item := range list.Items {
-		relay := slices.Contains(relayComponents, item.Spec.Template.Metadata.Labels[componentLabel])
-		if item.Spec.Template.Metadata.Labels["nullify.io/workload"] != "true" && !relay && !slices.Contains(temporal, item.Metadata.Name) {
+		comp := item.Spec.Template.Metadata.Labels[componentLabel]
+		relay := slices.Contains(relayComponents, comp)
+		extraWriter := slices.Contains(extraWriterDeployments, comp)
+		if item.Spec.Template.Metadata.Labels["nullify.io/workload"] != "true" && !relay && !extraWriter && !slices.Contains(temporal, item.Metadata.Name) {
 			continue
 		}
 		if keepServing && item.Spec.Template.Metadata.Labels[maintenanceLabel] == "true" {
@@ -561,14 +594,82 @@ func stopDeployments(ctx context.Context, k *kube, temporal []string, keepServin
 			annotations[replicasAnnotation] = strconv.Itoa(item.Spec.Replicas)
 		}
 		if err := k.patch(ctx, "deployment/"+item.Metadata.Name, annotations, map[string]any{"replicas": 0}); err != nil {
-			return 0, false, fmt.Errorf("stop Deployment %s: %w", item.Metadata.Name, err)
+			return 0, nil, fmt.Errorf("stop Deployment %s: %w", item.Metadata.Name, err)
 		}
-		relays = relays || relay
+		if (relay || extraWriter) && comp != "" && !slices.Contains(extra, comp) {
+			extra = append(extra, comp)
+		}
 		seconds, _ := item.Spec.Template.Spec["terminationGracePeriodSeconds"].(float64)
 		grace = max(grace, time.Duration(seconds)*time.Second)
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: stopped %s\n", item.Metadata.Name)
 	}
-	return grace, relays, nil
+	return grace, extra, nil
+}
+
+// stopStatefulSets scales writer StatefulSets (such as gitmirror-shard) of the
+// release to zero while keeping data store StatefulSets (postgresql, minio)
+// running, saving their replicas in replicasAnnotation.
+func stopStatefulSets(ctx context.Context, k *kube) (grace time.Duration, components []string, err error) {
+	var list deploymentList
+	if err := k.getJSON(ctx, &list, "statefulset", "--selector", ownedSelector(k.release)); err != nil {
+		return 0, nil, fmt.Errorf("list the StatefulSets of release %s: %w", k.release, err)
+	}
+	for _, item := range list.Items {
+		comp := firstNonEmpty(item.Spec.Template.Metadata.Labels[componentLabel], item.Metadata.Labels[componentLabel])
+		if slices.Contains(excludedStatefulSetComponents, comp) {
+			continue
+		}
+		if !slices.Contains(writerStatefulSetComponents, comp) && item.Spec.Template.Metadata.Labels["nullify.io/workload"] != "true" {
+			continue
+		}
+		annotations := map[string]any{}
+		if item.Metadata.Annotations[replicasAnnotation] == "" {
+			annotations[replicasAnnotation] = strconv.Itoa(item.Spec.Replicas)
+		}
+		if err := k.patch(ctx, "statefulset/"+item.Metadata.Name, annotations, map[string]any{"replicas": 0}); err != nil {
+			return 0, nil, fmt.Errorf("stop StatefulSet %s: %w", item.Metadata.Name, err)
+		}
+		if comp != "" && !slices.Contains(components, comp) {
+			components = append(components, comp)
+		}
+		seconds, _ := item.Spec.Template.Spec["terminationGracePeriodSeconds"].(float64)
+		grace = max(grace, time.Duration(seconds)*time.Second)
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: stopped %s\n", item.Metadata.Name)
+	}
+	return grace, components, nil
+}
+
+// startStatefulSets restores replicas for any release StatefulSet stopped by
+// stopStatefulSets and waits for their rollout.
+func startStatefulSets(ctx context.Context, k *kube, timeout string) error {
+	since := time.Now()
+	var list deploymentList
+	if err := k.getJSON(ctx, &list, "statefulset", "--selector", ownedSelector(k.release)); err != nil {
+		return fmt.Errorf("list the StatefulSets of release %s: %w", k.release, err)
+	}
+	var started []waitTarget
+	for _, item := range list.Items {
+		comp := firstNonEmpty(item.Spec.Template.Metadata.Labels[componentLabel], item.Metadata.Labels[componentLabel])
+		if slices.Contains(excludedStatefulSetComponents, comp) {
+			continue
+		}
+		saved := item.Metadata.Annotations[replicasAnnotation]
+		if saved == "" {
+			continue
+		}
+		replicas, err := strconv.Atoi(saved)
+		if err != nil {
+			return fmt.Errorf("%w: annotation %s of StatefulSet %s: %w", ErrCommand, replicasAnnotation, item.Metadata.Name, err)
+		}
+		if item.Spec.Replicas > 0 {
+			replicas = item.Spec.Replicas
+		}
+		if err := k.patch(ctx, "statefulset/"+item.Metadata.Name, map[string]any{replicasAnnotation: nil}, map[string]any{"replicas": replicas}); err != nil {
+			return fmt.Errorf("start StatefulSet %s: %w", item.Metadata.Name, err)
+		}
+		started = append(started, waitTarget{ref: "statefulset/" + item.Metadata.Name})
+	}
+	return waitRollouts(ctx, k, started, since, timeout)
 }
 
 // hasStoppedDeployments reports whether a stop of the workloads left a
