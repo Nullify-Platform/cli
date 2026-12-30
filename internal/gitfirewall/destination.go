@@ -77,7 +77,8 @@ func (g localGit) readable(ctx context.Context, address string) bool {
 		})
 }
 
-// remoteRefs asks an address for its refs and the object of each one. The name of a peeled tag ends in ^{}.
+// remoteRefs asks an address for its HEAD, its branches and its tags, and the object of each one. The name of a peeled
+// tag ends in ^{}. Other refs, such as refs/pull/1/head, are left out because a person with no write access can set them.
 func (g localGit) remoteRefs(ctx context.Context, address string) (map[string]string, error) {
 	if !g.readable(ctx, address) {
 		return nil, errDestination
@@ -94,7 +95,9 @@ func (g localGit) remoteRefs(ctx context.Context, address string) (map[string]st
 		if !ok || !objectID.MatchString(oid) {
 			return nil, errDestination
 		}
-		refs[name] = oid
+		if name == "HEAD" || strings.HasPrefix(name, "refs/heads/") || strings.HasPrefix(name, "refs/tags/") {
+			refs[name] = oid
+		}
 	}
 	return refs, nil
 }

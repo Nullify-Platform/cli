@@ -243,9 +243,10 @@ func (r repository) unpublished(ctx context.Context, tips, known []string) ([]st
 	return commits, nil
 }
 
-// published returns the commits of the destination refs that this repository has, and the refs whose object it lacks.
+// published returns the commits of the destination branches and tags that this repository has, and the refs whose
+// object it lacks.
 func (r repository) published(ctx context.Context, refs map[string]string) (commits []string, missing map[string]bool, err error) {
-	names := slices.Sorted(maps.Keys(refs))
+	names := slices.DeleteFunc(slices.Sorted(maps.Keys(refs)), func(name string) bool { return name == "HEAD" })
 	if len(names) == 0 {
 		return nil, nil, nil
 	}

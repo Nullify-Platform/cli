@@ -242,6 +242,11 @@ func TestUnpublishedCommits(t *testing.T) {
 		{name: "main moved on the server after the merge", script: merged + "c work && later main main3 $main", want: []string{"work", "merge"}},
 		{name: "main was rewritten on the server after the merge", script: merged + "later main other $main~1", want: []string{"merge", "main2"}},
 		{name: "a branch was deleted on the server", script: "c gone && track gone HEAD && c next", want: []string{"next", "gone"}},
+		{name: "a pull request of a person with no write access", script: merged + "outsider=$(on $main outsider) && hidden refs/pull/1/head $outsider && hidden refs/merge-requests/1/head $outsider && track fix $outsider && merge $outsider",
+			want: []string{"merge", "merge", "outsider"}},
+		{name: "a HEAD of the server outside its branches", script: "c hidden && hidden refs/pull/1/head HEAD && git -C $server update-ref --no-deref HEAD $(git rev-parse HEAD) && track fix HEAD && c next",
+			want: []string{"next", "hidden"}},
+		{name: "a tag of the server", script: "c tagged && hidden refs/tags/v1 HEAD && track gone HEAD && c next", want: []string{"next"}},
 		{name: "a forged tracking ref hides nothing", script: forged, want: []string{"next", "secret"}},
 		{name: "a different server has only a part of the commits", script: merged + "git init -q --bare ../fork.git && server=../fork.git && send main main && send topic $old",
 			destination: "ssh://server$ROOT/fork.git", want: []string{"merge", "main2", "main1"}},
@@ -276,7 +281,7 @@ func TestUnpublishedCommits(t *testing.T) {
 
 // gitScript runs a shell script in dir. In it, c commits the files of the folder on HEAD, on prints a commit on a
 // revision, merge joins a revision to HEAD, many adds 520 commits, send puts a revision on a branch of the server,
-// track sets a remote-tracking ref, and later adds a commit to a server branch that the folder does not have.
+// hidden puts a revision on any ref of the server, track sets a remote-tracking ref, and later adds a commit to a server branch that the folder does not have.
 func gitScript(t *testing.T, dir, script string) string {
 	t.Helper()
 	const setup = `set -e
@@ -287,6 +292,7 @@ on() { git commit-tree -m "$2" -p "$1" "$1^{tree}"; }
 merge() { git update-ref HEAD "$(git commit-tree -m merge -p HEAD -p "$1" "$(tree)")"; }
 many() { for i in $(seq 520); do printf 'commit HEAD\ncommitter t <t@example.com> %s +0000\ndata 4\nbase\n' "$i"; test "$i" != 1 || printf 'from %s\n' "$(git rev-parse HEAD)"; done | git fast-import --quiet; }
 send() { git -C $server fetch -q "$PWD" "+$(git rev-parse "${2:-HEAD}"):refs/heads/$1"; }
+hidden() { git -C $server fetch -q "$PWD" "+$(git rev-parse "$2"):$1"; }
 track() { git update-ref "refs/remotes/origin/$1" "$2"; }
 later() { git -C $server update-ref "refs/heads/$1" "$(git -C $server commit-tree -m "$2" -p "$(git rev-parse "$3")" "$(git rev-parse "$3^{tree}")")"; }
 `
