@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -160,4 +161,40 @@ func TestLocalFolderPushDoesNotHideCommitsFromAServerPush(t *testing.T) {
 			require.Len(t, result.Findings, tt.want)
 		})
 	}
+}
+
+func TestTriageFailureMessages(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{context.DeadlineExceeded, "timed out"},
+		{errClassification, "workspace and repository"},
+		{ErrTriageSession, "could not connect"},
+		{ErrTriageSend, "could not be sent"},
+		{ErrTriageReply, "matching response"},
+		{nil, "matching response"},
+		{errors.New("private details"), "is unavailable"},
+	} {
+		got := triageFailureMessage(t.Context(), tc.err)
+		if !strings.Contains(got, tc.want) || strings.Contains(got, "private details") {
+			t.Fatalf("unexpected diagnostic %q", got)
+		}
+	}
+}
+
+func TestTypeScriptReferenceAudit(t *testing.T) {
+	check := SecretCheck("", nil)
+	source := "interface Session {\n readonly token: AIGatewayTokenResponse;\n readonly token: ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEF;\n}"
+	found, err := check(t.Context(), []Change{{Path: "session.ts", NewOID: "new", After: []byte(source)}})
+	require.NoError(t, err)
+	builder := newDecisionBuilder(Policy{Secrets: Block}, false)
+	for _, f := range found {
+		builder.add(f, Block)
+	}
+	decision := builder.finish()
+	require.True(t, decision.Blocked)
+	require.Len(t, decision.AuditFindings, 1)
+	require.Len(t, decision.BlockedFindings, 1)
+	require.Contains(t, decision.BlockedFindings[0].Message, "line 3")
 }

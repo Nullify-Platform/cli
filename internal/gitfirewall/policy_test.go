@@ -299,3 +299,30 @@ func TestRequiredGitBlocksSurviveLegacyPolicyAndCache(t *testing.T) {
 		require.Equal(t, Block, cached.Integrity)
 	}
 }
+
+func TestGitPolicyPlanDisabled(t *testing.T) {
+	for _, tc := range []struct {
+		message  string
+		status   int
+		disabled bool
+	}{
+		{"permission denied: this feature is off for the organization: git_firewall: Not in your plan.", http.StatusForbidden, true},
+		{"permission denied: workspace plan does not include Git firewall", http.StatusForbidden, true},
+		{"permission denied: workspace plan does not include Git firewall", http.StatusServiceUnavailable, false},
+		{"permission denied: this feature is off for the organization: package_firewall: Not in your plan.", http.StatusForbidden, false},
+		{"permission denied: workspace plan does not include Git firewall PRIVATE", http.StatusForbidden, false},
+	} {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte(`{"error":"` + tc.message + `"}`))
+		}))
+		client := api.NewClient(strings.TrimPrefix(server.URL, "https://")+"/", "sample", nil, api.WithHTTPClient(server.Client()))
+		_, err := FetchPolicy(t.Context(), client)
+		server.Close()
+		require.Error(t, err)
+		require.NotErrorIs(t, err, ErrUnavailable)
+		require.Equal(t, tc.disabled, errors.Is(err, ErrPlanDisabled), tc.message)
+		require.NotContains(t, err.Error(), "PRIVATE")
+	}
+}

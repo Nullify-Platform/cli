@@ -407,6 +407,8 @@ func firewallCoverageChecks(ctx context.Context, f userFirewall) []routingCheck 
 	return checks
 }
 
+const packagePolicyDisabled = "Package checks are off. Ask your administrator to verify plan access and enable Developer firewall packages in Coverage & controls."
+
 func firewallPolicies(ctx context.Context) []routingCheck {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -503,6 +505,7 @@ type firewallStatusOutput struct {
 }
 
 type firewallGitStatus struct {
+	Disabled               bool   `json:"disabled,omitempty"`
 	Available              bool   `json:"available"`
 	Revision               int64  `json:"revision,omitempty"`
 	BlockRules             int    `json:"blockRules"`
@@ -516,12 +519,21 @@ type firewallGitStatus struct {
 }
 
 type firewallPackageStatus struct {
+	Disabled             bool   `json:"disabled,omitempty"`
 	Available            bool   `json:"available"`
 	EnforcementTier      string `json:"enforcementTier,omitempty"`
 	AllowLicenseOverride bool   `json:"allowLicenseOverride"`
 	OverrideNotify       bool   `json:"overrideNotify"`
 	VulnBlockSeverity    string `json:"vulnBlockSeverity,omitempty"`
 	Detail               string `json:"detail,omitempty"`
+}
+
+func (s *firewallGitStatus) setProblem(err error) {
+	*s = firewallGitStatus{Disabled: errors.Is(err, gitfirewall.ErrPlanDisabled), Detail: err.Error()}
+}
+
+func (s *firewallPackageStatus) setProblem(err error) {
+	*s = firewallPackageStatus{Disabled: errors.Is(err, pkgpolicy.ErrNoPolicy), Detail: pkgpolicy.PackagePolicyProblem(err)}
 }
 
 func runFirewallStatus(cmd *cobra.Command, _ []string) error {
@@ -597,7 +609,7 @@ func collectFirewallStatus(ctx context.Context, f userFirewall) firewallStatusOu
 				gitSt.CodeVulns = string(pol.CodeVulns.Effective())
 				gitSt.OverrideNotify = pol.OverrideNotifySecurity
 			} else {
-				gitSt.Detail = pErr.Error()
+				gitSt.setProblem(pErr)
 			}
 		}()
 		go func() {
@@ -609,18 +621,20 @@ func collectFirewallStatus(ctx context.Context, f userFirewall) firewallStatusOu
 					pkgSt.AllowLicenseOverride = settings.AllowLicenseOverride
 					pkgSt.OverrideNotify = settings.OverrideNotifySecurity
 					pkgSt.VulnBlockSeverity = settings.VulnBlockSeverity
+				} else if errors.Is(sErr, pkgpolicy.ErrNoPolicy) {
+					pkgSt.Detail = packagePolicyDisabled
 				} else if errors.Is(sErr, pkgpolicy.ErrAccessRefused) {
 					if err := newPackageChecker(pCtx, io.Discard, 0).Probe(pCtx); err != nil {
-						pkgSt.Detail = pkgpolicy.PackagePolicyProblem(err)
+						pkgSt.setProblem(err)
 					} else {
 						pkgSt.Available = true
 						pkgSt.Detail = "Package checks available. Policy settings require additional permissions."
 					}
 				} else {
-					pkgSt.Detail = pkgpolicy.PackagePolicyProblem(sErr)
+					pkgSt.setProblem(sErr)
 				}
 			} else {
-				pkgSt.Detail = pkgpolicy.PackagePolicyProblem(cErr)
+				pkgSt.setProblem(cErr)
 			}
 		}()
 		wg.Wait()
@@ -663,17 +677,25 @@ func writeFirewallStatus(out io.Writer, st firewallStatusOutput, asJSON bool) er
 	} else {
 		fmt.Fprintln(out, "Git Hooks:       (not in a Git repository)")
 	}
+	if slices.Contains(st.MissingShims, "git") &&
+		strings.HasPrefix(st.GitHooks["pre-commit"], "not installed") &&
+		strings.HasPrefix(st.GitHooks["commit-msg"], "not installed") &&
+		strings.HasPrefix(st.GitHooks["pre-push"], "not installed") {
+		fmt.Fprintln(out, "Warning: No active Nullify Git shim or repository hooks detected. Git commits and pushes may go unchecked.")
+	}
 	if st.GitPolicy != nil && st.GitPolicy.Available {
 		fmt.Fprintf(out, "Git Policy:      rev %d (block=%d, block_with_override=%d, warn=%d, audit=%d, off=%d, codeVulns=%s, overrideNotify=%t)\n",
 			st.GitPolicy.Revision, st.GitPolicy.BlockRules, st.GitPolicy.BlockWithOverrideRules,
 			st.GitPolicy.WarnRules, st.GitPolicy.AuditRules, st.GitPolicy.OffRules,
 			st.GitPolicy.CodeVulns, st.GitPolicy.OverrideNotify)
+	} else if st.GitPolicy != nil && st.GitPolicy.Disabled {
+		fmt.Fprintf(out, "Git Policy:      %s\n", chat.SafeLine(st.GitPolicy.Detail))
 	} else if st.GitPolicy != nil {
 		fmt.Fprintf(out, "Git Policy:      unavailable (%s)\n", chat.SafeLine(st.GitPolicy.Detail))
 	} else {
 		fmt.Fprintln(out, "Git Policy:      Run 'nullify auth login' with your personal account to check Git rules.")
 	}
-	if st.PackagePolicy != nil && st.PackagePolicy.Available && st.PackagePolicy.Detail != "" {
+	if st.PackagePolicy != nil && (st.PackagePolicy.Available || st.PackagePolicy.Disabled) && st.PackagePolicy.Detail != "" {
 		fmt.Fprintf(out, "Package Policy:  %s\n", chat.SafeLine(st.PackagePolicy.Detail))
 	} else if st.PackagePolicy != nil && st.PackagePolicy.Available {
 		fmt.Fprintf(out, "Package Policy:  tier=%s, overrideNotify=%t", st.PackagePolicy.EnforcementTier, st.PackagePolicy.OverrideNotify)

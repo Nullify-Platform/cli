@@ -234,7 +234,11 @@ func parsePackageLockJSON(data []byte) ([]Package, error) {
 			dep := deps[name]
 			ver := strings.TrimSpace(dep.Version)
 			if ver != "" && !strings.HasPrefix(ver, "file:") {
-				pkg := Package{Ecosystem: EcosystemNPM, Name: name, Version: ver, Spec: ver}
+				target, pin := name, ver
+				if alias, ok := strings.CutPrefix(ver, "npm:"); ok {
+					target, pin = splitAt(alias)
+				}
+				pkg := Package{Ecosystem: EcosystemNPM, Name: target, Version: pin, Spec: pin}
 				if isGitOrURLSpec(dep.Resolved) || strings.HasPrefix(ver, "git+") || strings.HasPrefix(ver, "github:") {
 					pkg.Problem = problemNotRegistry
 				}
@@ -311,6 +315,9 @@ func parsePNPMLockKey(key, fallbackName, fallbackVersion string) (name, version 
 	s := strings.TrimPrefix(strings.TrimSpace(key), "/")
 	if idx := strings.IndexByte(s, '('); idx >= 0 {
 		s = s[:idx]
+	}
+	if _, target, ok := strings.Cut(s, "@npm:"); ok {
+		s = target
 	}
 	if idx := strings.IndexByte(s, '_'); idx >= 0 {
 		slashOrAt := strings.LastIndexAny(s[:idx], "/@")
@@ -446,6 +453,9 @@ func (e yarnEntry) pin(resolutions map[string]bool) (p Package, ok bool) {
 		version, binding, _ := strings.Cut(rest, "::")
 		values, err := url.ParseQuery(binding)
 		if err == nil {
+			if target, pin := splitAt(version); pin != "" {
+				name, version = target, pin
+			}
 			return npmSource(npmPin(name, version), values.Get("__archiveUrl")), true
 		}
 	}
@@ -569,9 +579,13 @@ func parseUVLock(data []byte) ([]Package, error) {
 			Name    string `toml:"name"`
 			Version string `toml:"version"`
 			Source  struct {
-				Registry string `toml:"registry"`
-				Git      string `toml:"git"`
-				URL      string `toml:"url"`
+				Registry  string `toml:"registry"`
+				Virtual   string `toml:"virtual"`
+				Editable  string `toml:"editable"`
+				Directory string `toml:"directory"`
+				Git       string `toml:"git"`
+				URL       string `toml:"url"`
+				Path      string `toml:"path"`
 			} `toml:"source"`
 		} `toml:"package"`
 	}
@@ -581,7 +595,7 @@ func parseUVLock(data []byte) ([]Package, error) {
 
 	var out []Package
 	for _, entry := range lock.Package {
-		if entry.Source.Registry == "" && entry.Source.Git == "" && entry.Source.URL == "" {
+		if src := entry.Source; src.Registry == "" && (src.Virtual != "" || src.Editable != "" || src.Directory != "" || src.Path != "") {
 			continue
 		}
 		name := normalizeLockPyPIName(entry.Name)
@@ -592,7 +606,7 @@ func parseUVLock(data []byte) ([]Package, error) {
 		pkg := Package{Ecosystem: EcosystemPyPI, Name: name, Version: ver, Spec: "==" + ver}
 		if entry.Source.Git != "" || entry.Source.URL != "" {
 			pkg.Problem = problemNotRegistry
-		} else if !strings.Contains(entry.Source.Registry, "://") {
+		} else if entry.Source.Registry != "" && !strings.Contains(entry.Source.Registry, "://") {
 			pkg.Problem = problemLocal
 		}
 		out = append(out, pkg)

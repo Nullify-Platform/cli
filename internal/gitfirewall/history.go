@@ -1,6 +1,7 @@
 package gitfirewall
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -23,11 +24,12 @@ import (
 )
 
 const (
-	maxCommits  = 512
-	maxChanges  = 5000
-	maxBytes    = 64 << 20
-	maxMetadata = 8 << 20
-	maxFetches  = 3
+	maxCommits     = 512
+	maxChanges     = 5000
+	maxChangeBytes = 64 << 20
+	maxScanBytes   = 256 << 20
+	maxMetadata    = 8 << 20
+	maxFetches     = 3
 )
 
 var (
@@ -123,6 +125,22 @@ func WithDestination(ctx context.Context, address string) context.Context {
 }
 
 func (r repository) git(ctx context.Context, input string, limit int, args ...string) ([]byte, error) {
+	var data []byte
+	err := r.readGit(ctx, input, func(reader io.Reader) error {
+		var err error
+		data, err = io.ReadAll(io.LimitReader(reader, int64(limit)+1))
+		if err != nil || len(data) > limit {
+			return errLimit
+		}
+		return nil
+	}, args...)
+	if err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+func (r repository) readGit(ctx context.Context, input string, read func(io.Reader) error, args ...string) error {
 	prefix := append([]string{"-C", r.dir, "--no-replace-objects", "-c", "core.commitGraph=false"}, r.opts...)
 	cmd := exec.CommandContext(ctx, gitExecutable(ctx), append(prefix, args...)...)
 	env := slices.DeleteFunc(os.Environ(), func(v string) bool {
@@ -132,18 +150,17 @@ func (r repository) git(ctx context.Context, input string, limit int, args ...st
 	cmd.Stdin = strings.NewReader(input)
 	reader, err := cmd.StdoutPipe()
 	if err != nil || cmd.Start() != nil {
-		return nil, errHistory
+		return errHistory
 	}
-	data, err := io.ReadAll(io.LimitReader(reader, int64(limit)+1))
-	if err != nil || len(data) > limit {
+	if err := read(reader); err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		return nil, errLimit
+		return err
 	}
-	if cmd.Wait() != nil {
-		return nil, errHistory
+	if cmd.Wait() != nil || ctx.Err() != nil {
+		return errHistory
 	}
-	return data, nil
+	return nil
 }
 
 func (r repository) commits(ctx context.Context, updates []Update) ([]string, error) {
@@ -298,30 +315,49 @@ func (r repository) objects(ctx context.Context, kind string, oids []string, lim
 	if len(oids) == 0 {
 		return out, nil
 	}
-	raw, err := r.git(ctx, strings.Join(oids, "\n")+"\n", limit, "cat-file", "--batch")
+	err := r.readGit(ctx, strings.Join(oids, "\n")+"\n", func(reader io.Reader) error {
+		return readObjects(ctx, bufio.NewReader(reader), kind, oids, limit, out)
+	}, "cat-file", "--batch")
 	if err != nil {
 		return nil, err
 	}
+	return out, nil
+}
+
+func readObjects(ctx context.Context, reader *bufio.Reader, kind string, oids []string, remaining int, out map[string][]byte) error {
 	for _, oid := range oids {
-		header, rest, ok := bytes.Cut(raw, []byte("\n"))
+		if ctx.Err() != nil {
+			return errHistory
+		}
+		header, err := reader.ReadSlice('\n')
 		fields := strings.Fields(string(header))
-		if !ok || len(fields) != 3 || fields[0] != oid || fields[1] != kind {
-			return nil, errHistory
+		if err != nil || len(fields) != 3 || fields[0] != oid || fields[1] != kind {
+			return errHistory
 		}
 		n, err := strconv.Atoi(fields[2])
-		if err != nil || n < 0 || n >= len(rest) || rest[n] != '\n' {
-			return nil, errHistory
+		if err != nil || n < 0 {
+			return errHistory
 		}
-		if !matchesGitObject(kind, oid, rest[:n]) {
-			return nil, errHistory
+		if kind != "blob" {
+			remaining -= len(header) + 1
 		}
-		out[oid] = rest[:n:n]
-		raw = rest[n+1:]
+		if n > remaining || n > maxChangeBytes {
+			return errLimit
+		}
+		remaining -= n
+		data := make([]byte, n)
+		if _, err := io.ReadFull(reader, data); err != nil {
+			return errHistory
+		}
+		if end, err := reader.ReadByte(); err != nil || end != '\n' || !matchesGitObject(kind, oid, data) {
+			return errHistory
+		}
+		out[oid] = data
 	}
-	if len(raw) != 0 {
-		return nil, errHistory
+	if _, err := reader.ReadByte(); err != io.EOF || ctx.Err() != nil {
+		return errHistory
 	}
-	return out, nil
+	return nil
 }
 
 type commit struct {
@@ -416,17 +452,25 @@ func (r repository) loadBlobs(ctx context.Context, changes []Change) error {
 			}
 		}
 	}
-	objects, err := r.objects(ctx, "blob", ids, maxBytes)
+	objects, err := r.objects(ctx, "blob", ids, maxScanBytes)
 	if err != nil {
 		return err
 	}
-	total := 0
+	return attachBlobs(changes, objects, maxChangeBytes, maxScanBytes)
+}
+
+func attachBlobs(changes []Change, objects map[string][]byte, perChange, remaining int) error {
 	for i, c := range changes {
-		changes[i].Before, changes[i].After = objects[c.OldOID], objects[c.NewOID]
-		total += len(changes[i].Before) + len(changes[i].After)
-		if total > maxBytes {
+		before, after := objects[c.OldOID], objects[c.NewOID]
+		if c.OldOID != "" && before == nil || c.NewOID != "" && after == nil {
+			return errHistory
+		}
+		size := len(before) + len(after)
+		if size > perChange || size > remaining {
 			return errLimit
 		}
+		remaining -= size
+		changes[i].Before, changes[i].After = before, after
 	}
 	return nil
 }

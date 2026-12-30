@@ -155,15 +155,23 @@ func releaseChecks(ctx context.Context, k *kube, values *chartValues, o releaseC
 func checkServing(ctx context.Context, k *kube, values *chartValues, o releaseCheckOptions, pods podList, podsRead bool, r *report) {
 	checkAPI(ctx, k, r)
 	checkPublicAddress(ctx, k, values, r)
+	checkWebSocket(ctx, k, values, r)
 	checkToolbox(ctx, k, values, o, r)
 	if values.Advanced.VulnDatabase.Enabled && !values.facts.rendersNoVulnDatabase() {
-		checkVulnDatabase(ctx, k, r)
+		bundleMode, progress := checkVulnDatabaseWithProgress(ctx, k, r)
 		if podsRead {
 			now := time.Now()
-			if state, err := readFirstImport(ctx, k, pods, now); err != nil {
+			if state, err := readFirstImportFor(ctx, k, pods, now, bundleMode); err != nil {
 				r.fail(vulnDataImportCheck, err.Error())
 			} else {
-				r.add(state.resultFor(now, coreVulnDataReady(r)))
+				if len(progress) > 0 {
+					state.read = progress
+				} else if slices.Contains(state.sources, checkpointSource) {
+					if read, err := readImportProgress(ctx, k); err == nil {
+						state.read = read
+					}
+				}
+				r.add(state.resultForMode(now, coreVulnDataReady(r), bundleMode))
 			}
 		}
 	}
@@ -270,6 +278,79 @@ func checkPublicAddress(ctx context.Context, k *kube, values *chartValues, r *re
 			fix: "check the ingress controller or the Gateway, its health check, and ingress.allowFrom; the row " + apiReadyCheck + " shows whether the API is ready"})
 	default:
 		r.pass(check, fmt.Sprintf("%s answered %d", address, status))
+	}
+}
+
+type wsProber interface {
+	ProbeWebSocket(ctx context.Context, rawURL string) (int, error)
+}
+
+func probeWebSocketHTTP(ctx context.Context, wsURL, origin string) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, wsURL, nil)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	req.Header.Set("Sec-WebSocket-Version", "13")
+	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode, nil
+}
+
+// checkWebSocket verifies that the public /ws WebSocket endpoint is routed and
+// accepts upgrade or auth challenges rather than returning 404 or 5xx.
+func checkWebSocket(ctx context.Context, k *kube, values *chartValues, r *report) {
+	const check = "websocket"
+	address := values.appURL()
+	if parsed, err := url.Parse(address); err != nil || parsed.Hostname() == "" || loopbackHost(parsed.Hostname()) {
+		r.skip(check, "the release has no public address")
+		return
+	}
+	origin := strings.TrimRight(address, "/")
+	wsURL := origin + "/ws"
+
+	var (
+		status int
+		err    error
+	)
+	switch {
+	case k.opts.Network != nil:
+		if p, ok := k.opts.Network.(wsProber); ok {
+			status, err = p.ProbeWebSocket(ctx, wsURL)
+		} else {
+			status, err = k.opts.Network.Get(ctx, wsURL)
+		}
+	default:
+		status, err = probeWebSocketHTTP(ctx, wsURL, origin)
+	}
+	switch {
+	case err != nil:
+		r.add(checkResult{check: check, status: statusWarn, detail: "no answer to this machine: " + err.Error(),
+			fix: "verify ingress or Gateway WebSocket upgrade routing for " + wsURL + " from a network that reaches " + address})
+	case status == http.StatusSwitchingProtocols:
+		r.pass(check, wsURL+" accepted WebSocket upgrade (101)")
+	case status == http.StatusNotFound:
+		r.add(checkResult{check: check, status: statusFail, detail: fmt.Sprintf("%s answered 404: the WebSocket route is not served", wsURL),
+			fix: "check the ingress or Gateway routes for /ws and verify the API Deployment is ready"})
+	case status >= http.StatusInternalServerError:
+		r.add(checkResult{check: check, status: statusFail, detail: fmt.Sprintf("%s answered %d: the load balancer could not reach or upgrade /ws", wsURL, status),
+			fix: "check ingress or Gateway WebSocket upgrade annotations, proxy timeouts, and ingress.allowFrom"})
+	default:
+		r.pass(check, fmt.Sprintf("%s reached (answered %d)", wsURL, status))
 	}
 }
 
@@ -866,12 +947,11 @@ func checkToolbox(ctx context.Context, k *kube, values *chartValues, o releaseCh
 	defer box.stop(ctx)
 
 	probeKubeAPI(ctx, k, box, values, r)
-	groups := "postgres," + blobFeatures
+	groups := []string{"postgres", blobFeatures}
 	if o.inCluster {
-		groups += "," + blobSample
+		groups = append(groups, blobSample)
 	}
-	out, err := box.output(ctx, "/usr/local/bin/k8s-preflight", "-phase", "health", "-format", "json", "-checks", groups)
-	for _, result := range databaseResults(preflightResults(out, err)) {
+	for _, result := range databaseResults(runPreflightChecks(ctx, box, values, groups)) {
 		r.add(result)
 	}
 	checkRoleSignIns(ctx, k, box, values, r)
@@ -1243,27 +1323,32 @@ func isVulnDataBundleMode(ctx context.Context, k *kube) bool {
 }
 
 func checkVulnDatabase(ctx context.Context, k *kube, r *report) {
+	checkVulnDatabaseWithProgress(ctx, k, r)
+}
+
+func checkVulnDatabaseWithProgress(ctx context.Context, k *kube, r *report) (bool, map[string]importProgress) {
+	bundleMode := isVulnDataBundleMode(ctx, k)
 	status, body, err := getForwarded(ctx, k, "svc/"+name(k.release, "vuln-database"), "8080", "/readyz")
 	if err != nil {
 		r.fail("vulnerability data", err.Error())
-		return
+		return bundleMode, nil
 	}
 	if status != http.StatusOK && status != http.StatusServiceUnavailable {
 		r.fail("vulnerability data", fmt.Sprintf("/readyz answered %d", status))
-		return
+		return bundleMode, nil
 	}
 	var report vulnReadyz
 	if err := json.Unmarshal(body, &report); err != nil {
 		r.fail("vulnerability data", "unreadable /readyz: "+err.Error())
-		return
+		return bundleMode, nil
 	}
-	bundleMode := isVulnDataBundleMode(ctx, k)
+	progress, _ := parseImportProgress(body)
 	result := vulnDatabaseResultFor(report, bundleMode)
 	if result.status != statusPass {
 		var pods podList
-		if err := k.getJSON(ctx, &pods, "pods", "--selector", "app.kubernetes.io/component=vulndb-refresh"); err == nil {
-			if progress := firstImportProgressFor(pods, k.release, bundleMode); progress != "" {
-				result.detail += "; first import: " + progress
+		if err := k.getJSON(ctx, &pods, "pods", "--selector", releaseSelector(k.release)+",app.kubernetes.io/component=vulndb-refresh"); err == nil {
+			if p := firstImportProgressFor(pods, k.release, bundleMode); p != "" {
+				result.detail += "; first import: " + p
 			}
 			now := time.Now()
 			if state, err := readFirstImportFor(ctx, k, pods, now, bundleMode); err == nil && state.failures > 0 {
@@ -1288,6 +1373,7 @@ func checkVulnDatabase(ctx context.Context, k *kube, r *report) {
 	if report.ReleaseIndex != nil {
 		r.add(report.ReleaseIndex.resultFor(time.Now(), bundleMode))
 	}
+	return bundleMode, progress
 }
 
 var platformInitContainers = []string{"ca-bundle", "wait-for-schema"}

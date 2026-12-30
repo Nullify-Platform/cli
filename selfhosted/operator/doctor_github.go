@@ -412,7 +412,7 @@ func expectedGitHubWebhookURL(values *chartValues) string {
 	if appOrigin == "" && values.Domain != "" {
 		appOrigin = "https://" + strings.TrimRight(values.Domain, "/")
 	}
-	if appOrigin == "" && (!values.publicWebhookHost() || !isGitHubCom(values.GitHub.BaseURL)) {
+	if appOrigin == "" && (values.Webhooks == "relay" || !values.publicWebhookHost() || !isGitHubCom(values.GitHub.BaseURL)) {
 		return ""
 	}
 	return values.githubWebhookURL(appOrigin)

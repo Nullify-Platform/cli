@@ -1082,20 +1082,60 @@ func dexPasswordFix(k *kube, values *chartValues, secret string) string {
 	return "put a new password for the role " + role + " in a file, run " + command + "nullify selfhosted migrate up --apply, which makes the role, and then " + restart
 }
 
+// installedIdentityAndSigningKeys are non-encryption keys in <release>-generated
+// that identify the installation or sign tokens/usage reports. Regenerating
+// them on an already-installed release breaks licence matching or running
+// workloads.
+var installedIdentityAndSigningKeys = []string{
+	"install-id",
+	usageSigningKeyName,
+	"service-auth-token",
+	"ai-gateway-jwt-secret",
+	"service-account-jwt-key",
+	"ai-gateway-private.pem",
+	"recipes-registry-private.pem",
+	"gitmirror-signing-key",
+	"gitmirror-signing-scope-key",
+	"finding-feedback-signing-keys",
+}
+
+// installedPreservedKeysMissing returns identity, signing, or bundled datastore
+// credential keys that data lacks and that must not be silently regenerated on
+// an already-installed release.
+func (p secretPlan) installedPreservedKeysMissing(data map[string][]byte) []string {
+	isDatastore := strings.HasSuffix(p.name, "-postgresql") || strings.HasSuffix(p.name, "-minio")
+	return slices.DeleteFunc(p.keys(), func(key string) bool {
+		if len(data[key]) > 0 {
+			return true
+		}
+		if isDatastore {
+			return false
+		}
+		return !slices.Contains(installedIdentityAndSigningKeys, key)
+	})
+}
+
 // secretsFix returns the fix of an owned Secret that has only data: secrets
-// init, or a restore when the installed release already uses an encryption
-// key that the Secret lacks.
+// init, or a restore when the installed release already uses an encryption,
+// identity, signing, or bundled datastore key that the Secret lacks.
 func secretsFix(ctx context.Context, k *kube, plan secretPlan, data map[string][]byte) (string, remedy) {
-	missing := plan.encryptionKeysMissing(data)
-	if len(missing) == 0 {
-		return secretsInitFix, remedySecretsInit
+	if missing := plan.encryptionKeysMissing(data); len(missing) > 0 {
+		_, lost, err := lostKeys(ctx, k, missing)
+		switch {
+		case err != nil:
+			return fmt.Sprintf("make no new keys yet: %v. Run the check again when the cluster answers", err), remedyNone
+		case len(lost) > 0:
+			return lostKeysFix, remedyRestoreKeys
+		}
 	}
-	_, lost, err := lostKeys(ctx, k, missing)
-	switch {
-	case err != nil:
-		return fmt.Sprintf("make no new keys yet: %v. Run the check again when the cluster answers", err), remedyNone
-	case len(lost) > 0:
-		return lostKeysFix, remedyRestoreKeys
+	if preserved := plan.installedPreservedKeysMissing(data); len(preserved) > 0 {
+		installed, _, err := lostKeys(ctx, k, preserved)
+		switch {
+		case err != nil:
+			return fmt.Sprintf("make no new keys yet: %v. Run the check again when the cluster answers", err), remedyNone
+		case installed:
+			return lostKeysFix, remedyRestoreKeys
+		}
 	}
 	return secretsInitFix, remedySecretsInit
 }

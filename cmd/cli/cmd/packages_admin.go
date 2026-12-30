@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -266,7 +267,7 @@ func newPackagesRequestsCommand() *cobra.Command {
 			return runPackagesRequestsList(ctx, cmd.OutOrStdout(), client, state, limit, asJSON)
 		},
 	}
-	cmd.Flags().StringVar(&state, "state", "pending", "Filter requests by state (pending, approved, denied, withdrawn, or all)")
+	cmd.Flags().StringVar(&state, "state", "pending", "Filter requests by state (pending, approved, auto_approved, denied, withdrawn, expired, or all)")
 	cmd.Flags().IntVar(&limit, "limit", 50, "Maximum number of exception requests to return (1-200)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "Write requests as JSON")
 
@@ -293,39 +294,69 @@ func runPackagesRequestsList(ctx context.Context, out io.Writer, client *api.Cli
 		return enc.Encode(resp)
 	}
 	if len(resp.Requests) == 0 {
-		fmt.Fprintln(out, "No package exception requests found.")
-		return nil
+		if state == "pending" {
+			_, err = fmt.Fprintln(out, "No pending requests. Run 'nullify packages requests --state all' to see past decisions.")
+		} else {
+			_, err = fmt.Fprintln(out, "No package exception requests found.")
+		}
+		return err
 	}
-	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tSTATE\tPACKAGE\tRULE\tREQUESTER\tDAYS\tREASON")
-	for _, req := range resp.Requests {
-		pkgLabel := req.Ecosystem + ":" + req.Name
-		if req.VersionSpec != nil && *req.VersionSpec != "" {
-			pkgLabel += "@" + *req.VersionSpec
+
+	var text strings.Builder
+	for i, req := range resp.Requests {
+		if i > 0 {
+			text.WriteByte('\n')
 		}
-		requester := "-"
-		if req.Requester != nil && *req.Requester != "" {
-			requester = *req.Requester
+		pkg := req.Ecosystem + ":" + req.Name
+		if version := requestField(req.VersionSpec); version != "" {
+			pkg += "@" + strings.TrimPrefix(version, "==")
+		} else {
+			pkg += " (all versions)"
 		}
-		days := "-"
+		stateLabel := strings.ReplaceAll(chat.SafeLine(req.State), "_", " ")
+		fmt.Fprintf(&text, "%s  %s  %s  [%s]\n", chat.SafeLine(req.ID), stateLabel, chat.SafeLine(pkg), chat.SafeLine(req.Rule))
+
+		requester := requestField(req.Requester)
+		if req.RequesterKind == "device" {
+			fmt.Fprintf(&text, "  Device: %s", cmp.Or(requestField(req.DeviceID), "unknown"))
+			if requester != "" {
+				fmt.Fprintf(&text, "  Unverified label: %s", requester)
+			}
+		} else {
+			fmt.Fprintf(&text, "  Requested by: %s", cmp.Or(requester, "unknown"))
+		}
 		if req.RequestedDays != nil && *req.RequestedDays > 0 {
-			days = fmt.Sprintf("%d", *req.RequestedDays)
+			fmt.Fprintf(&text, "  Days requested: %d", *req.RequestedDays)
 		}
-		reason := "-"
-		if req.Reason != nil && strings.TrimSpace(*req.Reason) != "" {
-			reason = strings.TrimSpace(*req.Reason)
+		text.WriteByte('\n')
+		if reason := requestField(req.Reason); reason != "" {
+			fmt.Fprintf(&text, "  Reason: %s\n", reason)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			chat.SafeLine(req.ID),
-			chat.SafeLine(req.State),
-			chat.SafeLine(pkgLabel),
-			chat.SafeLine(req.Rule),
-			chat.SafeLine(requester),
-			days,
-			chat.SafeLine(reason),
-		)
+		if who := requestField(req.DecidedBy); who != "" {
+			if who == "policy" {
+				who = "workspace policy"
+			}
+			fmt.Fprintf(&text, "  Decided by: %s\n", who)
+		}
+		if note := requestField(req.DecisionNote); note != "" {
+			fmt.Fprintf(&text, "  Decision note: %s\n", note)
+		}
+		if status := requestField(req.ExceptionState); status != "" {
+			fmt.Fprintf(&text, "  Exception: %s\n", status)
+		}
+		if expiry := requestField(req.ExceptionExpiresAt); expiry != "" {
+			fmt.Fprintf(&text, "  Expiry: %s\n", expiry)
+		}
 	}
-	return tw.Flush()
+	_, err = io.WriteString(out, text.String())
+	return err
+}
+
+func requestField(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return chat.SafeLine(*value)
 }
 
 func newPackagesRequestsApproveCommand() *cobra.Command {

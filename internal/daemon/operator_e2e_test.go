@@ -172,7 +172,7 @@ func TestClaudeProviderHomeResolvedForDaemonSession(t *testing.T) {
 
 	envDump := filepath.Join(t.TempDir(), "env.txt")
 	binDir := t.TempDir()
-	script := "#!/bin/sh\nenv > '" + envDump + "'\nexec sleep 5\n"
+	script := "#!/bin/sh\nenv > '" + envDump + ".tmp' && mv '" + envDump + ".tmp' '" + envDump + "'\nexec sleep 5\n"
 	require.NoError(t, os.WriteFile(filepath.Join(binDir, "claude"), []byte(script), 0o700))
 	t.Setenv("PATH", binDir+":/usr/bin:/bin")
 

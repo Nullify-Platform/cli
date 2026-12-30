@@ -57,8 +57,8 @@ func newPolicy(t *testing.T, denyUnchecked bool) *pkgpolicy.Checker {
 }
 
 const evilDenial = "The organisation's package policy blocks this change, so it did not run.\n" +
-	"- npm evil-pkg 1.0.0: blocked by your package policy (rule malware: Known malware). This rule does not take exception requests.\n" +
-	"Do not try to install it another way. Use a version that the policy allows, or tell the user about the block and the exception request."
+	"- npm evil-pkg 1.0.0: blocked by your package policy (rule malware: Known malware). Malware blocks cannot be overridden. Remove this version or update the dependency that requires it.\n" +
+	"Do not try to install it another way. Tell the user why the change stopped. Suggest an alternative that passes the policy check."
 
 func TestPackagePolicyGuard(t *testing.T) {
 	tests := []struct {
@@ -88,7 +88,7 @@ func TestPackagePolicyGuard(t *testing.T) {
 			want: deniedResult("The organisation's package policy blocks this change, so it did not run.\n"+
 				"- npm down-pkg 1.0.0: could not check, the package policy could not be read: Nullify answered HTTP 502. "+
 				"Your organisation does not allow a package that cannot be checked.\n"+
-				"Do not try to install it another way. Use a version that the policy allows, or tell the user about the block and the exception request.",
+				"Do not try to install it another way. Tell the user why the change stopped. Suggest an alternative that passes the policy check.",
 				"Blocked by your package policy")},
 		{name: "manifest write that adds a blocked dependency is refused",
 			fixture: fixture{mode: permissions.ModeAcceptEdits},

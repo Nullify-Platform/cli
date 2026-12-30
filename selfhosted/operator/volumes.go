@@ -80,6 +80,7 @@ type releaseVolume struct {
 	// claimName is the name of the claim of the volume. It ends with a hyphen
 	// when Kubernetes adds the number of the Pod.
 	claimName string
+	noClass   bool
 }
 
 func (v releaseVolume) String() string { return v.owner + " volume " + v.volume }
@@ -103,6 +104,7 @@ func (o claimObject) volumes(namespace string) ([]releaseVolume, error) {
 		v.volume, v.claimName = name, claim
 		if spec.StorageClassName != nil {
 			v.class = *spec.StorageClassName
+			v.noClass = *spec.StorageClassName == ""
 		}
 		v.shared = slices.Contains(spec.AccessModes, "ReadWriteMany") || slices.Contains(spec.AccessModes, "ReadOnlyMany")
 		return v
@@ -117,9 +119,17 @@ func (o claimObject) volumes(namespace string) ([]releaseVolume, error) {
 		if err := o.Spec.Storage.Decode(&storage); err != nil {
 			return nil, fmt.Errorf("decode the storage of Cluster %s: %w", o.Metadata.Name, err)
 		}
-		volumes = append(volumes, volume("data", o.Metadata.Name+"-", claimSpec{StorageClassName: &storage.StorageClass}))
+		var dataSpec claimSpec
+		if storage.StorageClass != "" {
+			dataSpec.StorageClassName = &storage.StorageClass
+		}
+		volumes = append(volumes, volume("data", o.Metadata.Name+"-", dataSpec))
 		if o.Spec.WALStorage != nil {
-			volumes = append(volumes, volume("wal", o.Metadata.Name+"-", claimSpec{StorageClassName: &o.Spec.WALStorage.StorageClass}))
+			var walSpec claimSpec
+			if o.Spec.WALStorage.StorageClass != "" {
+				walSpec.StorageClassName = &o.Spec.WALStorage.StorageClass
+			}
+			volumes = append(volumes, volume("wal", o.Metadata.Name+"-", walSpec))
 		}
 	}
 	for _, template := range o.Spec.VolumeClaimTemplates {
@@ -244,6 +254,9 @@ func (c volumeCluster) classNames() string {
 // class returns the StorageClass that makes the volume. It returns the cause
 // when there is none.
 func (c volumeCluster) class(v releaseVolume) (storageClass, string) {
+	if v.noClass {
+		return storageClass{}, "storageClassName is explicitly empty (\"\"), which disables dynamic provisioning and waits for a pre-bound PersistentVolume"
+	}
 	if v.class != "" {
 		i := slices.IndexFunc(c.classes, func(s storageClass) bool { return s.Metadata.Name == v.class })
 		if i < 0 {
@@ -434,6 +447,31 @@ func checkStorage(ctx context.Context, k *kube, values *chartValues, r *report) 
 	}
 	unproved = append(unproved, "that the cloud permissions and the quota let it make a volume")
 	r.pass(volumesCheck, fmt.Sprintf("%d volumes use %s. Not proved: %s", len(volumes), strings.Join(proved, ", "), strings.Join(unproved, "; ")))
+}
+
+// checkInstallStorage runs the StorageClass check before helmWait so a missing
+// StorageClass or missing default StorageClass fails fast instead of waiting on
+// unbound PVCs.
+func checkInstallStorage(ctx context.Context, k *kube, values *chartValues) error {
+	if values == nil || values.manifest == "" {
+		return nil
+	}
+	rep := &report{table: true}
+	checkStorage(ctx, k, values, rep)
+	var problems []string
+	for _, res := range rep.results {
+		if res.status == statusFail {
+			msg := res.detail
+			if res.fix != "" {
+				msg += " (" + res.fix + ")"
+			}
+			problems = append(problems, msg)
+		}
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("%w: pre-install storage check failed before helm install: %s", ErrChecksFailed, strings.Join(problems, "; "))
+	}
+	return nil
 }
 
 func addFault(faults []volumeFault, cause, fix, volume string) []volumeFault {

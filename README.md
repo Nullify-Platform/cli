@@ -351,9 +351,22 @@ every tier, including audit and warning. You cannot override these
 decisions or request an exception. Other commands such as version checks
 pass through.
 
+Use `nullify packages check --manifest pnpm-lock.yaml` to check new or changed
+versions against the last commit, including pinned transitive dependencies.
+The same check runs on supported agent file edits. Supported inputs include
+`pnpm-lock.yaml`, `yarn.lock`, `uv.lock`, `poetry.lock`, `Cargo.lock`, `Gemfile.lock`,
+`package-lock.json` and `go.mod`. To check all recognized pins before installing,
+run `nullify packages audit --fail-on warn`. Review incomplete checks and confirm
+the audit found the expected lockfiles. Changes outside these files and packages
+resolved at install time need separate download controls.
+
 If a policy blocks a package, run `nullify packages explain npm:example@1.0.0`
 with the blocked package and version. For eligible requests, run
 `nullify packages request npm:example@1.0.0 --reason "Required for this release"`.
+The CLI shows the request state and any decision note returned immediately.
+Use `nullify packages requests --state all` to include completed decisions,
+or add `--json` for scripts. The default view shows only pending requests.
+Check the device ID before approving. Device labels are unverified.
 If the policy permits an immediate override, the launcher asks for a reason
 in an interactive terminal. Keep credentials out of that reason. The launcher
 requires a matching recorded override for each blocked package before it runs
@@ -565,7 +578,11 @@ has. When your remote-tracking branches show that the destination can have some 
 asks the destination for its branches with `git ls-remote` and, if one moved, gets its commits with
 `git fetch`. It never relies on the remote-tracking branches alone, except for a new branch in a folder on
 this computer. If the destination cannot be read, the hook also scans the commits that it can already have.
-In a merge commit, the hook scans the files that differ from every parent. The scan limits are 512 commits, 5,000 changed paths and 64 MiB of file data.
+In a merge commit, the hook scans the files that differ from every parent.
+The push limit is 512 commits. Staged and outgoing checks each cover up to
+5,000 file changes and 256 MiB of file data. Each change can contain up to
+64 MiB across the old and new versions. Repeated versions count each time.
+Git metadata has separate limits.
 
 The secrets check runs Nullify’s credential rules locally on outgoing content and commit messages.
 It reports the secrets that a commit adds, not those that the same file already held. It skips the example

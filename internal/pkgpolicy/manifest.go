@@ -73,7 +73,7 @@ func kindOf(path string) manifestKind {
 }
 
 // IsManifest reports whether path is a dependency manifest that the check reads.
-func IsManifest(path string) bool { return kindOf(path) != notManifest }
+func IsManifest(path string) bool { return kindOf(path) != notManifest || IsLockfile(path) }
 
 // IsPackageConfig reports whether path is a package manager configuration file that can name a registry, index or
 // channel, such as .npmrc, pip.conf or .condarc.
@@ -191,7 +191,19 @@ func ManifestChanges(path string, before, after []byte) ([]Package, error) {
 	}
 	kind := kindOf(path)
 	if kind == notManifest {
-		return nil, nil
+		if !IsLockfile(path) {
+			return nil, nil
+		}
+		if len(after) > maxLockfileBytes || len(before) > maxLockfileBytes {
+			return nil, fmt.Errorf("%w: %s exceeds the lockfile size limit", errManifest, filepath.Base(path))
+		}
+
+		cur, err := ParseLockfile(path, after)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s", errManifest, filepath.Base(path))
+		}
+		old, _ := ParseLockfile(path, before)
+		return changedDependencies(old, cur), nil
 	}
 	old, _ := manifestDeps(kind, before)
 	cur, err := manifestDeps(kind, after)

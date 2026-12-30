@@ -274,6 +274,34 @@ func TestEvaluateAndEnforcePackageRunTiers(t *testing.T) {
 	}
 }
 
+func TestPackagesRequestShowsImmediateDecision(t *testing.T) {
+	const note = "Use a patched version.\n\tCheck policy before installing."
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"request": map[string]string{
+			"id": "req_1", "state": "denied", "decisionNote": note, "url": "https://example.org/requests/req_1",
+		}})
+	}))
+	defer srv.Close()
+
+	client := &api.Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
+	pkg, err := pkgpolicy.ParseSpec("npm:example@1.0.0")
+	require.NoError(t, err)
+	var out bytes.Buffer
+	require.NoError(t, runPackagesRequest(t.Context(), &out, client, pkg, "Required for testing", 0, false))
+	require.Contains(t, out.String(), "req_1 (denied)")
+	require.Contains(t, out.String(), "Decision note: Use a patched version. Check policy before installing.\nReview URL: https://example.org/requests/req_1")
+
+	out.Reset()
+	require.NoError(t, runPackagesRequest(t.Context(), &out, client, pkg, "Required for testing", 0, true))
+	var result struct {
+		Request struct {
+			DecisionNote string `json:"decisionNote"`
+		} `json:"request"`
+	}
+	require.NoError(t, json.Unmarshal(out.Bytes(), &result))
+	require.Equal(t, note, result.Request.DecisionNote)
+}
+
 func TestPackagesExplainRequestAndOverridesCommands(t *testing.T) {
 	t.Setenv("NULLIFY_FIREWALL_NO_CACHE", "1")
 	now := time.Now().UTC().Truncate(time.Second)
@@ -286,7 +314,8 @@ func TestPackagesExplainRequestAndOverridesCommands(t *testing.T) {
 				"packageVersion": "1.0.0",
 				"action":         "hide",
 				"rule":           "cooldown",
-				"reason":         "Published 2 hours ago.",
+				"reason":         "Published 2 hours ago. Cooldown ends at 2027-01-03 15:00:00 UTC.",
+				"retryAfter":     "2027-01-03T15:00:00Z",
 				"requestable":    true,
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/pkgfirewall/policy":
@@ -337,6 +366,9 @@ func TestPackagesExplainRequestAndOverridesCommands(t *testing.T) {
 	require.NoError(t, runPackagesExplain(t.Context(), &explainOut, client, pkg, false))
 	require.Contains(t, explainOut.String(), "Enforcement Tier: block_with_override")
 	require.Contains(t, explainOut.String(), "Overridable:      true")
+	require.Equal(t, 1, strings.Count(explainOut.String(), "2027-01-03"))
+	require.Equal(t, 1, strings.Count(explainOut.String(), "Published 2 hours ago"))
+	require.NotContains(t, explainOut.String(), "allowed after")
 	require.Contains(t, explainOut.String(), "nullify packages request npm:fresh-pkg@1.0.0")
 
 	var explainJSON bytes.Buffer
@@ -344,12 +376,15 @@ func TestPackagesExplainRequestAndOverridesCommands(t *testing.T) {
 	var parsedExplain packageExplainOutput
 	require.NoError(t, json.Unmarshal(explainJSON.Bytes(), &parsedExplain))
 	require.True(t, parsedExplain.Overridable)
+	require.NotNil(t, parsedExplain.RetryAfter)
+	require.Contains(t, parsedExplain.RiskFacts, "Cooldown expires at 2027-01-03T15:00:00Z")
 	require.Equal(t, pkgpolicy.TierBlockWithOverride, parsedExplain.EnforcementTier)
 
 	// Request exception.
 	var reqOut bytes.Buffer
 	require.NoError(t, runPackagesRequest(t.Context(), &reqOut, client, pkg, "Required for customer patch", 14, false))
 	require.Contains(t, reqOut.String(), "req_abc")
+	require.NotContains(t, reqOut.String(), "Decision note:")
 	require.Contains(t, reqOut.String(), "https://app.nullify.ai/pkgfirewall/requests/req_abc")
 
 	// List overrides.
@@ -606,12 +641,17 @@ func TestLauncherRequiresPolicyDecision(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v := pkgpolicy.Verdict{Package: pkgpolicy.Package{Ecosystem: pkgpolicy.EcosystemNPM, Name: "example", Version: "1.0.0"}, Status: tc.status}
-			report := pkgpolicy.Report{DenyUnchecked: tc.managedDeny, Verdicts: []pkgpolicy.Verdict{v}}
+			report := pkgpolicy.Report{DenyUnchecked: tc.managedDeny, NoPolicyNote: tc.status == pkgpolicy.StatusNoPolicy, Verdicts: []pkgpolicy.Verdict{v}}
 			for _, reason := range []string{"", "urgent update"} {
 				var out bytes.Buffer
 				err := enforcePackageRunReport(t.Context(), nil, &out, false, report, []string{"npm", "install", "example@1.0.0"}, reason)
 				if tc.allow {
 					require.NoError(t, err)
+					if tc.status == pkgpolicy.StatusNoPolicy {
+						require.Equal(t, pkgpolicy.PackagePolicyProblem(pkgpolicy.ErrNoPolicy)+"\n", out.String())
+					} else {
+						require.Empty(t, out.String())
+					}
 				} else {
 					require.Error(t, err)
 					require.NotContains(t, out.String(), "To override")
@@ -640,4 +680,54 @@ func TestMandatoryPackageBlocksStopAgentAndLauncher(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestPackagesRequestHistory(t *testing.T) {
+	const note = "Use a patched version.\n\tRetry the check."
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("state") == "pending" {
+			_, _ = w.Write([]byte(`{"requests":[]}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"requests": []map[string]any{{
+			"id": "req_1", "state": "denied", "name": "example", "ecosystem": "pypi", "versionSpec": "==1.0",
+			"rule": "vulnerability", "requesterKind": "device", "deviceId": "build-42", "requester": "alice",
+			"reason": "Need it for CI", "requestedDays": 2, "decidedBy": "policy", "decisionNote": note,
+		}, {
+			"id": "req_2", "state": "approved", "name": "other", "ecosystem": "npm", "requesterKind": "user",
+			"requester": "carol", "decidedBy": "bob", "exceptionState": "revoked", "rule": "cooldown",
+		}}})
+	}))
+	defer srv.Close()
+
+	client := &api.Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
+	var out bytes.Buffer
+	require.NoError(t, runPackagesRequestsList(t.Context(), &out, client, "pending", 20, false))
+	require.Contains(t, out.String(), "nullify packages requests --state all")
+	out.Reset()
+	require.NoError(t, runPackagesRequestsList(t.Context(), &out, client, "all", 20, false))
+	require.Equal(t, `req_1  denied  pypi:example@1.0  [vulnerability]
+  Device: build-42  Unverified label: alice  Days requested: 2
+  Reason: Need it for CI
+  Decided by: workspace policy
+  Decision note: Use a patched version. Retry the check.
+
+req_2  approved  npm:other (all versions)  [cooldown]
+  Requested by: carol
+  Decided by: bob
+  Exception: revoked
+`, out.String())
+
+	out.Reset()
+	require.NoError(t, runPackagesRequestsList(t.Context(), &out, client, "all", 20, true))
+	var result struct {
+		Requests []struct {
+			DecisionNote string `json:"decisionNote"`
+			VersionSpec  string `json:"versionSpec"`
+		} `json:"requests"`
+	}
+	require.NoError(t, json.Unmarshal(out.Bytes(), &result))
+	require.Len(t, result.Requests, 2)
+	require.Equal(t, note, result.Requests[0].DecisionNote)
+	require.Equal(t, "==1.0", result.Requests[0].VersionSpec)
 }

@@ -137,6 +137,7 @@ func (c *setupCheck) checkGitHubAppCredentials(ctx context.Context, r *report) {
 		switch {
 		case err != nil:
 			problems = append(problems, "read the webhook of the App: "+err.Error())
+			fixes = append(fixes, "check that the App private key is valid and that this machine can reach "+api)
 		case status == http.StatusOK || status == http.StatusNotFound:
 			for _, fault := range webhookFaults(hook, status, want, firstNonEmpty(c.values.GitHub.ExistingSecret, githubAppSecret), relay, c.values.facts.GitHubRelayForwardsDelivered) {
 				if fault.status == statusWarn {
@@ -148,6 +149,8 @@ func (c *setupCheck) checkGitHubAppCredentials(ctx context.Context, r *report) {
 			if relay {
 				warnings = append(warnings, webhookFault{statusWarn, githubActiveNote, "check that Active is on (" + githubWebhookPlace + "): relay gets no event without it"})
 			}
+		default:
+			warnings = append(warnings, webhookFault{statusWarn, fmt.Sprintf("GET %s/app/hook/config answered HTTP %d", api, status), "verify the GitHub App webhook settings in " + githubWebhookPlace})
 		}
 	}
 
@@ -180,7 +183,7 @@ func (c *setupCheck) githubClient() (*http.Client, error) {
 	if c.a.scm == scmGitHubEnterprise {
 		extraCA = c.a.scmCAFile
 	}
-	return githubHTTPClient(context.Background(), nil, nil, extraCA)
+	return githubHTTPClient(context.Background(), c.k, c.values, extraCA)
 }
 
 // githubHTTPClient returns an HTTP client for GitHub API calls that clones

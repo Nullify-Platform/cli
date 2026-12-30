@@ -1583,6 +1583,20 @@ func jsonRoot(out *bytes.Buffer) *cobra.Command {
 	return root
 }
 
+func TestMaintenanceTemporalPreview(t *testing.T) {
+	fakeToolsWithInput(t, []response{
+		{match: "kubectl*get configmap nullify-operator*", out: operator},
+		{match: "helm*get values*", out: `{"advanced":{"temporal":{"mode":"bundled"}}}`},
+		{match: "kubectl*get pods*", out: `{"items":[]}`},
+	})
+	var out bytes.Buffer
+	root := jsonRoot(&out)
+	root.SetArgs([]string{"selfhosted", "maintenance", "on", "--stop-temporal", "--kube-context", "prod"})
+	require.NoError(t, root.Execute())
+	require.Contains(t, out.String(), "dry run: would stop bundled Temporal")
+	require.NotContains(t, out.String(), "Temporal is stopped")
+}
+
 func TestMaintenanceCommandsPrintOneJSONDocument(t *testing.T) {
 	const getValues = "helm --kube-context prod --namespace nullify get values nullify --all --output json"
 	tests := []struct {
@@ -1602,9 +1616,10 @@ func TestMaintenanceCommandsPrintOneJSONDocument(t *testing.T) {
 			wantCalls: []string{
 				kubectlProd + "get deployment --selector app.kubernetes.io/instance=nullify -o json",
 				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
-				kubectlProd + "get pods --selector app.kubernetes.io/instance=nullify -o json",
 				getValues,
 				kubectlProd + "get configmap nullify-operator -o json",
+				kubectlProd + "get configmap nullify-maintenance --ignore-not-found -o json",
+				kubectlProd + "get pods --selector app.kubernetes.io/instance=nullify -o json",
 				"kubectl --context prod --namespace nullify-jobs get jobs -o json",
 				getLease, getValues, kubectlProd + "get configmap nullify-maintenance --ignore-not-found -o json",
 			}},

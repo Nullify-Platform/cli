@@ -431,3 +431,12 @@ func TestInstallChecksEachPackageOfALargeLockfile(t *testing.T) {
 	require.Equal(t, StatusBlocked, rep.Verdicts[0].Status)
 	require.Equal(t, StatusAllowed, rep.Verdicts[1].Status)
 }
+
+func TestLocalPackageQueries(t *testing.T) {
+	dir := t.TempDir()
+	for _, query := range []string{"npm --version", "npm run build", "npx --version", "pnpm --version", "pip list", "uv --version", "uvx --version", "yarn --version", "brew --version", "go env GOPATH", "go version", "go test ./..."} {
+		packages, install := InstallPackages(query, dir, false)
+		require.False(t, install, query)
+		require.Empty(t, packages, query)
+	}
+}

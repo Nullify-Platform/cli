@@ -281,6 +281,18 @@ const clockCheck = "clock.skew"
 // errNoEndpointCheck means that the image of the Pod cannot send the requests.
 var errNoEndpointCheck = errors.New("the image of the release has no check of outbound addresses")
 
+// preflightUnsupported reports output or error text from an older k8s-preflight
+// binary that does not recognize a requested flag or check group.
+func preflightUnsupported(out []byte, err error) bool {
+	text := string(out)
+	if err != nil {
+		text += "\n" + err.Error()
+	}
+	return strings.Contains(text, "flag provided but not defined:") ||
+		strings.Contains(text, "unknown check") ||
+		strings.Contains(text, "unknown checks")
+}
+
 // askEndpoints sends a request to each HTTP address from the Pod with
 // k8s-preflight: through the proxy and with the CAs that the Pod has from the
 // release. It returns a row for each host:port, and clockCheck. The request has
@@ -302,6 +314,13 @@ func (t *toolbox) askEndpoints(ctx context.Context, addresses []string) (map[str
 
 	for attempt := 1; ; attempt++ {
 		out, err := t.output(ctx, "/usr/local/bin/k8s-preflight", "-phase", "health", "-format", "json", "-checks", "endpoints", "-endpoints", strings.Join(entries, ","))
+		if preflightUnsupported(out, err) {
+			detail := strings.TrimSpace(lastLines(out, 1))
+			if detail == "" && err != nil {
+				detail = err.Error()
+			}
+			return nil, fmt.Errorf("%w: %s", errNoEndpointCheck, detail)
+		}
 		results := preflightResults(out, err)
 		failed := slices.ContainsFunc(results, func(result checkResult) bool { return result.status == statusFail })
 		if failed && attempt < dialAttempts && sleep(ctx, dialRetryWait) == nil {
