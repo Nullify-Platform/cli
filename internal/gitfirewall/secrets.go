@@ -26,6 +26,7 @@ import (
 
 const detectorRevision = "nullify-credentials-v1"
 const maxCandidates = 128
+const referenceAudit = "typescript-reference"
 const maxBatch = 24
 
 var compileCredentials = sync.OnceValues(func() (*engine.Ruleset, error) {
@@ -117,7 +118,7 @@ func knownSecrets(ctx context.Context, ruleset *engine.Ruleset, change Change, n
 	}
 	known := make(map[string]bool, len(matches))
 	for _, match := range matches {
-		if !knownPublic(change.Path, change.Before, match) {
+		if !match.TypeScriptReference && !knownPublic(change.Path, change.Before, match) {
 			known[match.Secret] = true
 		}
 	}
@@ -198,7 +199,7 @@ func SecretCheck(scope string, classify Classifier) Check {
 		var key []byte
 		var candidates []Evidence
 		occurrences := make(map[string][]Finding)
-		var confirmed, reported []Finding
+		var confirmed, reported, references []Finding
 		for i, change := range changes {
 			if err := ctx.Err(); err != nil {
 				return append(confirmed, reported...), errSecretCoverage
@@ -212,6 +213,12 @@ func SecretCheck(scope string, classify Classifier) Check {
 			}
 			before := knownSecrets(ctx, ruleset, change, len(matches) > 0)
 			for _, match := range matches {
+				if match.TypeScriptReference {
+					if len(references) < maxCandidates {
+						references = append(references, Finding{Rule: referenceAudit, Message: fmt.Sprintf("likely TypeScript reference in commit %.12s, %s, line %d", change.Commit, change.Path, match.StartLine)})
+					}
+					continue
+				}
 				if before[match.Secret] || knownPublic(change.Path, change.After, match) {
 					continue
 				}
@@ -253,6 +260,7 @@ func SecretCheck(scope string, classify Classifier) Check {
 				}
 			}
 		}
+		reported = append(reported, references...)
 		if len(confirmed) > 0 {
 			return confirmed, nil
 		}

@@ -51,7 +51,7 @@ type Match struct {
 	RuleID, Secret, Match, Checksum, File, SecretType string
 	Entropy                                           float64
 	StartLine, EndLine, StartColumn, EndColumn        int
-	Encoded                                           bool
+	Encoded, TypeScriptReference                      bool
 }
 
 // Ruleset holds the compiled credential rules.
@@ -178,9 +178,6 @@ func (rs *Ruleset) scan(ctx context.Context, path string, content []byte, line i
 			if r.Entropy > 0 && entropy <= r.Entropy || r.excluded(secret, full) {
 				continue
 			}
-			if !encoded && r.ID == "generic-credential-assignment" && typeScriptReference(path, content, start, end) {
-				continue
-			}
 			checksum := ChecksumInapplicable
 			switch r.Validator {
 			case ValidatorGitHubToken:
@@ -196,6 +193,9 @@ func (rs *Ruleset) scan(ctx context.Context, path string, content []byte, line i
 				prev = start
 			}
 			hit := Match{RuleID: r.ID, File: path, SecretType: r.SecretType, Secret: secret, Match: full, Checksum: checksum, Entropy: entropy, Encoded: encoded}
+			if !encoded && r.ID == "generic-credential-assignment" && entropy < 4.15 {
+				hit.TypeScriptReference = typeScriptReference(path, content, start, end)
+			}
 			hit.setLocation(content, start, end, number)
 			*hits = append(*hits, hit)
 		}

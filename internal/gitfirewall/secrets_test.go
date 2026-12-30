@@ -186,3 +186,19 @@ func TestTriageFailureMessages(t *testing.T) {
 		}
 	}
 }
+
+func TestTypeScriptReferenceAudit(t *testing.T) {
+	check := SecretCheck("", nil)
+	source := "interface Session {\n readonly token: AIGatewayTokenResponse;\n readonly token: ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEF;\n}"
+	found, err := check(t.Context(), []Change{{Path: "session.ts", NewOID: "new", After: []byte(source)}})
+	require.NoError(t, err)
+	builder := newDecisionBuilder(Policy{Secrets: Block}, false)
+	for _, f := range found {
+		builder.add(f, Block)
+	}
+	decision := builder.finish()
+	require.True(t, decision.Blocked)
+	require.Len(t, decision.AuditFindings, 1)
+	require.Len(t, decision.BlockedFindings, 1)
+	require.Contains(t, decision.BlockedFindings[0].Message, "line 3")
+}

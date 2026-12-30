@@ -31,6 +31,8 @@ func TestTypeScriptAssignmentContext(t *testing.T) {
 		{"non TypeScript", "config.yaml", "  'X-Api-Key': params.gateway.token,", true},
 		{"line endings", "agent.tsx", "interface Session {\n  readonly token: AIGatewayTokenResponse;\r\n}", false},
 		{"enum followed by assignment", "event.ts", "enum Event {\n OTHER = 'OTHER',\n}\n public_workload_with_plaintext_secret = 'public_workload_with_plaintext_secret',", true},
+		{"opaque field", "agent.ts", "interface Session {\n readonly token: ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEF;\n}", true},
+		{"opaque member", "agent.ts", "const headers = {\n 'X-Api-Key': abcdefghijk.lmnopqrstuvwxyz.token,\n}", true},
 		{"standalone", "agent.ts", "  readonly token: AIGatewayTokenResponse;", true},
 		{"template", "agent.ts", "const text = `\ninterface Session {\n  readonly token: AIGatewayTokenResponse;\n}\n`", true},
 		{"comment", "agent.ts", "/*\ninterface Session {\n  readonly token: AIGatewayTokenResponse;\n}\n*/", true},
@@ -42,13 +44,17 @@ func TestTypeScriptAssignmentContext(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			count := 0
+			count, references := 0, 0
 			for _, h := range hits {
 				if h.RuleID == "generic-credential-assignment" {
-					count++
+					if h.TypeScriptReference {
+						references++
+					} else {
+						count++
+					}
 				}
 			}
-			if (count == 1) != tc.want || count > 1 {
+			if (count == 1) != tc.want || count > 1 || (!tc.want && references != 1) {
 				t.Fatalf("assignment count %d, want finding %v", count, tc.want)
 			}
 		})
