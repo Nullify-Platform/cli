@@ -156,14 +156,14 @@ func TestStrictInstallVersions(t *testing.T) {
 
 func TestInstallChecksTheLockedVersions(t *testing.T) {
 	const manifest = `{"name":"fixture","version":"1.0.0","private":true,"workspaces":["a"],`
-	locked := []string{"lodash 4.17.20", "minimist 1.2.8", "mkdirp 0.5.6"}
+	locked := []string{"lodash 4.18.1", "minimist 1.2.8", "mkdirp 0.5.6"}
 	with := func(more ...string) []string { return append(slices.Clone(locked), more...) }
 	declared := func(lockfile, command string, more ...string) []string {
-		return append(more, "lodash ^4.17.20", "mkdirp ^0.5.1", unfrozen(lockfile, command))
+		return append(more, "lodash ^4.18.1", "mkdirp ^0.5.1", unfrozen(lockfile, command))
 	}
-	const yarnRoot = `{"name":"fixture","workspaces":["a"],"dependencies":{"lodash":"^4.17.20"}`
+	const yarnRoot = `{"name":"fixture","workspaces":["a"],"dependencies":{"lodash":"^4.18.1"}`
 	unreadable := []string{manifestName + " : " + problemInputs}
-	unreadableLock := append(slices.Clone(unreadable), "lodash ^4.17.20", "mkdirp ^0.5.1")
+	unreadableLock := append(slices.Clone(unreadable), "lodash ^4.18.1", "mkdirp ^0.5.1")
 	for _, tc := range []struct {
 		name, project, command string
 		files                  map[string]string
@@ -191,14 +191,14 @@ func TestInstallChecksTheLockedVersions(t *testing.T) {
 		{name: "bun", project: "bun", command: "bun install --frozen-lockfile", want: locked},
 		{name: "bun without a frozen lockfile", project: "bun", command: "bun install", want: declared("bun.lock", "bun install --frozen-lockfile")},
 		{name: "bun ci", project: "bun", command: "bun ci", want: locked},
-		{name: "uv", project: "uv", command: "uv sync --frozen", want: []string{"jinja2 3.1.2", "markupsafe 2.1.5"}},
-		{name: "poetry", project: "poetry", command: "poetry install", want: []string{"jinja2 3.1.2", "markupsafe 2.1.5"}},
+		{name: "uv", project: "uv", command: "uv sync --frozen", want: []string{"jinja2 3.1.6", "markupsafe 2.1.5"}},
+		{name: "poetry", project: "poetry", command: "poetry install", want: []string{"jinja2 3.1.6", "markupsafe 2.1.5"}},
 		{name: "cargo", project: "cargo", command: "cargo fetch --locked", want: []string{"itoa 1.0.1", "memchr 2.4.0"}},
-		{name: "bundler", project: "bundler", command: "bundle install --frozen", want: []string{"nokogiri 1.15.2", "racc 1.7.3", "rack 2.2.6"}},
+		{name: "bundler", project: "bundler", command: "bundle install --frozen", want: []string{"nokogiri 1.19.5", "racc 1.7.3", "rack 2.2.26"}},
 		{name: "a range that the lockfile does not satisfy", project: "pnpm", command: "pnpm install --frozen-lockfile",
 			files: map[string]string{"package.json": manifest + `"dependencies":{"lodash":"^5.0.0"}}`}, want: with("lodash ^5.0.0")},
 		{name: "a dependency that the lockfile does not have", project: "npm", command: "npm install",
-			files: map[string]string{"package.json": manifest + `"dependencies":{"lodash":"^4.17.20","left-pad":"^1.3.0"}}`}, want: with("left-pad ^1.3.0")},
+			files: map[string]string{"package.json": manifest + `"dependencies":{"lodash":"^4.18.1","left-pad":"^1.3.0"}}`}, want: with("left-pad ^1.3.0")},
 		{name: "tilde ranges, an override of one parent and a patched package", project: "pnpm", command: "pnpm install --frozen-lockfile",
 			files: map[string]string{
 				"package.json":        `{"name":"app","dependencies":{"@babel/code-frame":"~7.10.4","semver":"^7.0.0"}}`,
@@ -214,35 +214,35 @@ func TestInstallChecksTheLockedVersions(t *testing.T) {
 		{name: "a git dependency", project: "bun", command: "bun install --frozen-lockfile",
 			files: map[string]string{"package.json": manifest + `"dependencies":{"lodash":"github:lodash/lodash"}}`}, want: with("lodash github:lodash/lodash: " + problemNotRegistry)},
 		{name: "a link to a folder", project: "yarn-berry", command: "yarn install --immutable",
-			files: map[string]string{"package.json": manifest + `"packageManager":"yarn@4.5.0","dependencies":{"lodash":"^4.17.20","local":"link:./a"}}`}, want: locked},
+			files: map[string]string{"package.json": manifest + `"packageManager":"yarn@4.5.0","dependencies":{"lodash":"^4.18.1","local":"link:./a"}}`}, want: locked},
 		{name: "a peer dependency of the project", project: "pnpm", command: "pnpm install",
-			files: map[string]string{"package.json": manifest + `"dependencies":{"lodash":"^4.17.20"},"peerDependencies":{"is-number":"^7.0.0"}}`},
+			files: map[string]string{"package.json": manifest + `"dependencies":{"lodash":"^4.18.1"},"peerDependencies":{"is-number":"^7.0.0"}}`},
 			want:  declared("pnpm-lock.yaml", "pnpm install --frozen-lockfile", "is-number ^7.0.0")},
 		{name: "a lockfile that the configuration turns off", project: "npm", command: "npm install",
-			files: map[string]string{".npmrc": "package-lock=false\n"}, want: with("lodash ^4.17.20", "mkdirp ^0.5.1")},
+			files: map[string]string{".npmrc": "package-lock=false\n"}, want: with("lodash ^4.18.1", "mkdirp ^0.5.1")},
 		{name: "an update", project: "pnpm", command: "pnpm update", want: declared("pnpm-lock.yaml", "pnpm install --frozen-lockfile")},
 		{name: "a lockfile with a different download address", project: "yarn", command: "yarn install --frozen-lockfile",
-			files: map[string]string{"yarn.lock": "# yarn lockfile v1\nlodash@^4.17.20:\n  version \"4.17.20\"\n  resolved \"https://example.org/lodash-4.17.20.tgz\"\n\nmkdirp@^0.5.1:\n  version \"0.5.6\"\n  resolved \"https://registry.yarnpkg.com/mkdirp/-/mkdirp-0.5.6.tgz\"\n"},
-			want:  []string{"lodash 4.17.20: " + problemOtherSource, "mkdirp 0.5.6"}},
+			files: map[string]string{"yarn.lock": "# yarn lockfile v1\nlodash@^4.18.1:\n  version \"4.18.1\"\n  resolved \"https://example.org/lodash-4.18.1.tgz\"\n\nmkdirp@^0.5.1:\n  version \"0.5.6\"\n  resolved \"https://registry.yarnpkg.com/mkdirp/-/mkdirp-0.5.6.tgz\"\n"},
+			want:  []string{"lodash 4.18.1: " + problemOtherSource, "mkdirp 0.5.6"}},
 		{name: "an empty lockfile", project: "pnpm", command: "pnpm install --frozen-lockfile",
-			files: map[string]string{"pnpm-lock.yaml": ""}, want: []string{"lodash ^4.17.20", "mkdirp ^0.5.1"}},
+			files: map[string]string{"pnpm-lock.yaml": ""}, want: []string{"lodash ^4.18.1", "mkdirp ^0.5.1"}},
 		{name: "a yarn 1 lockfile of another version", project: "yarn", command: "yarn install --frozen-lockfile",
-			files: map[string]string{"yarn.lock": "# yarn lockfile v2\nlodash@^4.17.20:\n  version \"4.17.20\"\nmkdirp@^0.5.1:\n  version \"0.5.6\"\n"},
-			want:  []string{"lodash ^4.17.20", "mkdirp ^0.5.1", "yarn.lock : Yarn can ignore it, because it does not have the one line '# yarn lockfile v1'"}},
+			files: map[string]string{"yarn.lock": "# yarn lockfile v2\nlodash@^4.18.1:\n  version \"4.18.1\"\nmkdirp@^0.5.1:\n  version \"0.5.6\"\n"},
+			want:  []string{"lodash ^4.18.1", "mkdirp ^0.5.1", "yarn.lock : Yarn can ignore it, because it does not have the one line '# yarn lockfile v1'"}},
 		{name: "a yarn 1 lockfile with a second version line", project: "yarn", command: "yarn install --frozen-lockfile",
-			files: map[string]string{"yarn.lock": "# yarn lockfile v1\nlodash@^4.17.20: # yarn lockfile v2\n  version \"4.17.20\"\nmkdirp@^0.5.1:\n  version \"0.5.6\"\n"},
-			want:  []string{"lodash ^4.17.20", "mkdirp ^0.5.1", "yarn.lock : Yarn can ignore it, because it does not have the one line '# yarn lockfile v1'"}},
+			files: map[string]string{"yarn.lock": "# yarn lockfile v1\nlodash@^4.18.1: # yarn lockfile v2\n  version \"4.18.1\"\nmkdirp@^0.5.1:\n  version \"0.5.6\"\n"},
+			want:  []string{"lodash ^4.18.1", "mkdirp ^0.5.1", "yarn.lock : Yarn can ignore it, because it does not have the one line '# yarn lockfile v1'"}},
 		{name: "npm with a frozen flag that it ignores", project: "npm", command: "npm install --frozen-lockfile",
-			files: map[string]string{"package-lock.json": `{"packages":{"":{"dependencies":{"lodash":"^4.17.20"}},"a":{"name":"a","version":"1.0.0","dependencies":{"mkdirp":"^0.5.1"}},"node_modules/lodash":{"version":"4.17.20"},"node_modules/mkdirp":{"version":"0.5.6","dependencies":{"minimist":"^1.2.6"}}}}`},
-			want:  []string{"lodash 4.17.20", "mkdirp 0.5.6", "minimist ^1.2.6"}},
+			files: map[string]string{"package-lock.json": `{"packages":{"":{"dependencies":{"lodash":"^4.18.1"}},"a":{"name":"a","version":"1.0.0","dependencies":{"mkdirp":"^0.5.1"}},"node_modules/lodash":{"version":"4.18.1"},"node_modules/mkdirp":{"version":"0.5.6","dependencies":{"minimist":"^1.2.6"}}}}`},
+			want:  []string{"lodash 4.18.1", "mkdirp 0.5.6", "minimist ^1.2.6"}},
 		{name: "a second address in other letters", project: "npm", command: "npm ci",
-			files: map[string]string{"package-lock.json": `{"packages":{"node_modules/lodash":{"version":"4.17.20","resolved":"https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz","Resolved":"https://registry.npmjs.org/lodash/-/lodash-4.17.20.tgz"}}}`}, want: unreadableLock},
+			files: map[string]string{"package-lock.json": `{"packages":{"node_modules/lodash":{"version":"4.18.1","resolved":"https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz","Resolved":"https://registry.npmjs.org/lodash/-/lodash-4.18.1.tgz"}}}`}, want: unreadableLock},
 		{name: "a second list of packages", project: "npm", command: "npm install",
-			files: map[string]string{"package-lock.json": `{"packages":{"node_modules/lodash":{"version":"4.17.21"}},"Packages":{"node_modules/lodash":{"version":"4.17.20"}}}`}, want: unreadableLock},
+			files: map[string]string{"package-lock.json": `{"packages":{"node_modules/lodash":{"version":"4.17.21"}},"Packages":{"node_modules/lodash":{"version":"4.18.1"}}}`}, want: unreadableLock},
 		{name: "a repeated list of packages", project: "npm", command: "npm ci",
 			files: map[string]string{"package-lock.json": `{"packages":{"node_modules/lodash":{"version":"4.17.21"}},"packages":{"node_modules/mkdirp":{"version":"0.5.6"}}}`}, want: unreadableLock},
 		{name: "a second list of dependencies in other letters", project: "npm", command: "npm install",
-			files: map[string]string{"package.json": `{"dependencies":{"lodash":"^5.0.0"},"Dependencies":{"lodash":"^4.17.20"}}`}, want: unreadable},
+			files: map[string]string{"package.json": `{"dependencies":{"lodash":"^5.0.0"},"Dependencies":{"lodash":"^4.18.1"}}`}, want: unreadable},
 		{name: "dependencies whose names differ in case", project: "npm", command: "npm install",
 			files: map[string]string{"package.json": `{"dependencies":{"JSONStream":"1.3.5","jsonstream":"1.0.3"}}`, "package-lock.json": `{"packages":{"node_modules/JSONStream":{"version":"1.3.5"},"node_modules/jsonstream":{"version":"1.0.3"}}}`},
 			want:  []string{"JSONStream 1.3.5", "jsonstream 1.0.3"}},

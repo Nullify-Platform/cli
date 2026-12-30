@@ -18,13 +18,13 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "fixture@workspace:."
   dependencies:
-    lodash: "npm:^4.17.20"
+    lodash: "npm:^4.18.1"
   languageName: unknown
   linkType: soft
 
-"lodash@npm:^4.17.20":
-  version: 4.17.20
-  resolution: "lodash@npm:4.17.20"
+"lodash@npm:^4.18.1":
+  version: 4.18.1
+  resolution: "lodash@npm:4.18.1"
   languageName: node
   linkType: hard
 
