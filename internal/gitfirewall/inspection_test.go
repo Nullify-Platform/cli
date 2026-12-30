@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -45,6 +46,27 @@ func TestLargeGitInspection(t *testing.T) {
 	tag := git("", "rev-parse", "refs/tags/large")
 	updates := []Update{{Old: base, New: tag, Ref: "refs/tags/large"}}
 
+	tagSize := git("", "cat-file", "-s", tag)
+	t.Run("batch byte limits", func(t *testing.T) {
+		r := repository{dir: dir}
+		ids := []string{oid, last}
+		payload := len(content) + len("last")
+		blobs, err := r.objects(t.Context(), "blob", ids, payload)
+		require.NoError(t, err)
+		require.Equal(t, "last", string(blobs[last]))
+		blobs, err = r.objects(t.Context(), "blob", ids, payload-1)
+		require.ErrorIs(t, err, errLimit)
+		require.Nil(t, blobs)
+
+		size, err := strconv.Atoi(tagSize)
+		require.NoError(t, err)
+		framed := len(fmt.Sprintf("%s tag %d\n", tag, size)) + size + 1
+		_, err = r.objects(t.Context(), "tag", []string{tag}, framed)
+		require.NoError(t, err)
+		_, err = r.objects(t.Context(), "tag", []string{tag}, framed-1)
+		require.ErrorIs(t, err, errLimit)
+	})
+
 	for _, staged := range []bool{true, false} {
 		var calls []string
 		check := func(rule string) Check {
@@ -60,6 +82,11 @@ func TestLargeGitInspection(t *testing.T) {
 					require.Contains(t, string(changes[1602].After), "large tag")
 				}
 				require.Equal(t, content, string(changes[0].After))
+				for i, change := range changes[:1600] {
+					require.Equal(t, fmt.Sprintf("file%04d", i), change.Path)
+					require.Equal(t, oid, change.NewOID)
+					require.Len(t, change.After, len(content))
+				}
 				require.Equal(t, "z", changes[1600].Path)
 				require.Equal(t, "last", string(changes[1600].After))
 				if rule == "secrets" {
