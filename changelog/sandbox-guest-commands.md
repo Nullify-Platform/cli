@@ -1,0 +1,3 @@
+### Added
+
+- In a Nullify sandbox, `nullify` is the agent's tool for everything outside the sandbox, with no login: `nullify tools list|describe|call`, `nullify api <METHOD> <path>` and `nullify api search`, `nullify gh api`, `nullify repo clone|fetch`, and `nullify slack`, `tickets`, `telemetry`, `cloud` and `github`, whose tools, flags and help come from the products that your organization connected. `nullify guide` prints the instructions for a coding agent. The exit codes separate wrong input, a refusal, an approval that is needed, a product that is not connected and a temporary failure. Outside a sandbox, `nullify tools` and `nullify api` work as before.
