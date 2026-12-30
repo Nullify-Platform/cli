@@ -510,22 +510,23 @@ func TestLinkHostReportsThatAnAgentWaitsForAMessage(t *testing.T) {
 		acpPrompt   = "Create the file hello.txt with the text hi, then run the shell command: touch made.txt"
 		complete    = `{"sessionUpdate":"agent_message_chunk","content":{"type":"text"},"_meta":{"nullify":{"complete":true}}}`
 	)
-	tests := []struct{ name, agent, prompt, wantLast string }{
+	// The recorded ACP agent expects model for the session and nextModel for the message.
+	tests := []struct{ name, agent, model, nextModel, prompt, wantLast string }{
 		{name: "codex", agent: "codex", prompt: codexPrompt, wantLast: complete},
-		{name: "cursor-agent", agent: "cursor-agent", prompt: acpPrompt, wantLast: complete},
-		{name: "antigravity", agent: "antigravity", prompt: acpPrompt, wantLast: complete},
-		{name: "devin", agent: "devin", prompt: acpPrompt, wantLast: complete},
+		{name: "cursor-agent", agent: "cursor-agent", model: "gemini-4-neon-low", nextModel: "gemini-4-carbon", prompt: acpPrompt, wantLast: complete},
+		{name: "antigravity", agent: "antigravity", model: "gemini-4-neon-low", nextModel: "gemini-4-carbon", prompt: acpPrompt, wantLast: complete},
+		{name: "devin", agent: "devin", model: "gemini-4-neon-low", nextModel: "gemini-4-carbon", prompt: acpPrompt, wantLast: complete},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			fakeCodex(t)
 			fakeACP(t, "cursor-agent", "agy", "devin")
 			srv, host, _ := newLinkTestServer(t)
-			_, err := srv.CreateSession(CreateSessionRequest{ID: "work-1", Agent: tc.agent, WorkDir: t.TempDir()})
+			_, err := srv.CreateSession(CreateSessionRequest{ID: "work-1", Agent: tc.agent, Model: tc.model, WorkDir: t.TempDir()})
 			require.NoError(t, err)
 			require.Equal(t, new(true), host.Sessions()[0].AwaitsMessage)
 
-			require.NoError(t, srv.SendInput("work-1", tc.prompt))
+			require.NoError(t, srv.sendMessage("work-1", tc.prompt, tc.nextModel))
 
 			require.Eventually(t, func() bool {
 				for _, r := range srv.ListSessions()[0].Requests {
