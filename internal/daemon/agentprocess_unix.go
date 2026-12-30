@@ -38,6 +38,8 @@ func (p *agentProcess) launch(self []string, files []*os.File) error {
 	p.wait = func() (int, error) {
 		var end processReply
 		err := exit.Decode(&end)
+		p.stop()
+		host.Wait()
 		switch {
 		case err != nil || !end.Ended:
 			return 1, fmt.Errorf("%w: its process host stopped", errAgentExit)

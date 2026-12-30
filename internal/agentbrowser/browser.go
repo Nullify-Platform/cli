@@ -246,6 +246,9 @@ func start(ctx context.Context, path, profile string, persistent bool, extra ...
 	args := append([]string{"--headless=new", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check",
 		"--disable-dev-shm-usage", "--user-data-dir=" + profile, "--window-size=" + windowSize,
 		"--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding"}, extra...)
+	if !persistent {
+		args = append(args, cdp.DisposableProfile)
+	}
 	cmd := exec.Command(path, append(args, "about:blank")...)
 	ownGroup(cmd)
 	if err := cmd.Start(); err != nil {

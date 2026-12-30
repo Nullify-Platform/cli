@@ -156,6 +156,7 @@ func (d *nullifyDriver) Stop(_ bool) error {
 
 func (d *nullifyDriver) loop() {
 	defer close(d.done)
+	defer d.host.Wait()
 	defer d.host.Stop()
 	defer d.cancel()
 	for ev := range d.agent.Events() {

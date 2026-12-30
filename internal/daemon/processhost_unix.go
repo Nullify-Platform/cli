@@ -32,6 +32,7 @@ var errCommandNotStarted = errors.New("start the command")
 const (
 	processHostReady    = "ready"
 	processHostStartup  = 10 * time.Second
+	processHostEnd      = 10 * time.Second
 	maxProcessRequest   = 16 << 20
 	processRequestFiles = 3
 	maxStopRounds       = 50
@@ -50,6 +51,8 @@ type processHost struct {
 	stdin  io.Closer
 	sock   string
 	exited bool
+	// ended closes when the process of the host ended.
+	ended chan struct{}
 }
 
 // newProcessHost returns a process host. self is the command that runs
@@ -91,6 +94,22 @@ func (h *processHost) Stop() {
 	}
 }
 
+// Wait returns when the host ended, and with it all that it ran. Call it after
+// Stop.
+func (h *processHost) Wait() {
+	h.mu.Lock()
+	ended := h.ended
+	h.mu.Unlock()
+	if ended == nil {
+		return
+	}
+	select {
+	case <-ended:
+	case <-time.After(processHostEnd):
+		fmt.Fprintf(os.Stderr, "nullify: a process host did not end in %s\n", processHostEnd)
+	}
+}
+
 func (h *processHost) ensure() (string, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -122,7 +141,10 @@ func (h *processHost) ensure() (string, error) {
 		_ = os.RemoveAll(dir)
 		return "", fmt.Errorf("start the process host: %w", err)
 	}
+	ended := make(chan struct{})
+	h.ended = ended
 	go func() {
+		defer close(ended)
 		_ = cmd.Wait()
 		h.mu.Lock()
 		if h.cmd == cmd {

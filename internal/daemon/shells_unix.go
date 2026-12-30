@@ -139,9 +139,10 @@ func (s *shells) End(key shellKey) {
 // Close stops every shell and all that they started, and refuses new ones.
 func (s *shells) Close() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.closed = true
 	s.host.Stop()
+	s.mu.Unlock()
+	s.host.Wait()
 }
 
 func (s *shells) start() (*shell, error) {

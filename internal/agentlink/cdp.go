@@ -185,8 +185,12 @@ func (l *ChromeLauncher) openBrowser(ctx context.Context, targetURL string, inte
 		removeProfile()
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, l.Path, "--headless=new", "--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check",
-		"--user-data-dir="+dir, fmt.Sprintf("--window-size=%d,%d", screencastWidth, screencastHeight), "about:blank")
+	args := []string{"--headless=new", "--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check",
+		"--user-data-dir=" + dir, fmt.Sprintf("--window-size=%d,%d", screencastWidth, screencastHeight)}
+	if !persistent {
+		args = append(args, cdp.DisposableProfile)
+	}
+	cmd := exec.CommandContext(ctx, l.Path, append(args, "about:blank")...)
 	cmd.ExtraFiles = []*os.File{toChrome, fromChrome}
 	containBrowser(cmd)
 	if err := cmd.Start(); err != nil {
