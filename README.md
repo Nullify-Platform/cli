@@ -555,7 +555,10 @@ host, with its port when that is not the default, and the path before the reposi
 that uses different addresses for HTTPS and SSH needs an entry for each, such as
 `git.example.com/scm/PROJ` and `git.example.com:7999/PROJ` for Bitbucket Data Center. A blocking check
 that cannot finish stops the push. New branches can include all reachable history.
-The scan limits are 512 commits, 5,000 changed paths and 64 MiB of file data.
+The push limit is 512 commits. Staged and outgoing checks each cover up to
+5,000 file changes and 256 MiB of file data. Each change can contain up to
+64 MiB across the old and new versions. Repeated versions count each time.
+Git metadata has separate limits.
 
 The secrets check runs Nullify’s credential rules locally on outgoing content and commit messages.
 It reports the secrets that a commit adds, not those that the same file already held. It skips the example
