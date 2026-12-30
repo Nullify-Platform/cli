@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -177,7 +178,7 @@ func TestTriageFailureMessages(t *testing.T) {
 		{ErrTriageSend, "could not be sent"},
 		{ErrTriageReply, "matching response"},
 		{nil, "matching response"},
-		{fmt.Errorf("private details"), "is unavailable"},
+		{errors.New("private details"), "is unavailable"},
 	} {
 		got := triageFailureMessage(t.Context(), tc.err)
 		if !strings.Contains(got, tc.want) || strings.Contains(got, "private details") {
