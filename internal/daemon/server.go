@@ -175,16 +175,18 @@ type Server struct {
 	// does not wait for the sessions, and restarting refuses new ones.
 	restart                string
 	restartNow, restarting bool
-	nullifyAI              NullifyAgentFactory
-	browser                *guestBrowser
-	browsers               sync.Map
-	guest                  *guestSlot
-	self                   []string
-	onChange               func(string)
-	resourceCheck          func(dir string) error
-	chromeProfile          string
-	gatewayUpstream        *GatewayUpstream
-	subscriptions          providerhome.Pool
+	// exe is the binary that a restart starts, or empty.
+	exe             string
+	nullifyAI       NullifyAgentFactory
+	browser         *guestBrowser
+	browsers        sync.Map
+	guest           *guestSlot
+	self            []string
+	onChange        func(string)
+	resourceCheck   func(dir string) error
+	chromeProfile   string
+	gatewayUpstream *GatewayUpstream
+	subscriptions   providerhome.Pool
 
 	mu       sync.RWMutex
 	sessions map[string]*managedSession
@@ -415,8 +417,7 @@ func (s *Server) prepareSocket() error {
 	return nil
 }
 
-// daemonEnded says why a session of an earlier daemon run is over. The process
-// host of a session ends with its daemon, so its agent does not run any more.
+// daemonEnded says why a session of an earlier daemon run is over.
 const daemonEnded = "the session ended when the daemon stopped"
 
 func (s *Server) loadExistingSessions() error {
@@ -457,7 +458,11 @@ func (s *Server) loadExistingSessions() error {
 		}
 		s.dropOrphanRequests(sess)
 
-		if isActiveStatus(info.Status) {
+		outlived := isActiveStatus(info.Status) && outlived(info)
+		if outlived {
+			sess.pid = info.PID
+			s.wg.Go(func() { s.watchOutlived(sess) })
+		} else if isActiveStatus(info.Status) {
 			_ = j.UpdateInfo(func(si *SessionInfo) {
 				si.Status = StatusStopped
 				si.PID = 0
@@ -469,11 +474,16 @@ func (s *Server) loadExistingSessions() error {
 			})
 			s.recordStatus(sess, StatusStopped, daemonEnded)
 		}
-		close(sess.done)
+		if !outlived {
+			close(sess.done)
+		}
 
 		s.mu.Lock()
 		s.sessions[entry.Name()] = sess
 		s.mu.Unlock()
+		if outlived {
+			s.noteSession(info.ID, outlivedNote)
+		}
 	}
 
 	return nil
@@ -632,7 +642,14 @@ func (s *Server) handleConn(conn net.Conn) {
 				}
 				continue
 			}
-			if !writeOK(env.ID, s.RequestRestart(req)) {
+			res, err := s.RequestRestart(context.Background(), req)
+			if err != nil {
+				if !writeErr(env.ID, "restart_failed", err.Error()) {
+					return
+				}
+				continue
+			}
+			if !writeOK(env.ID, res) {
 				return
 			}
 
@@ -1150,7 +1167,7 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 			return SessionInfo{}, fmt.Errorf("start %s session: %w", agentLabel, err)
 		}
 		sess.pid = drv.PID()
-		_ = j.UpdateInfo(func(si *SessionInfo) { si.PID = sess.pid })
+		_ = j.UpdateInfo(func(si *SessionInfo) { si.setPID(sess.pid) })
 		if err := s.commitSession(id, sess); err != nil {
 			_ = drv.Stop(true)
 			closeJournals()
@@ -1212,7 +1229,7 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 		_, _ = proc.Wait()
 		closeJournals()
 	}
-	info.PID = proc.pid
+	info.setPID(proc.pid)
 	if err := j.InitState(info); err != nil {
 		abandon()
 		return SessionInfo{}, err
@@ -1555,6 +1572,9 @@ func (s *Server) resolveAgentCommand(req CreateSessionRequest) (string, []string
 		}
 		if req.SkipPermissions {
 			args = append(args, skipFlags[agent]...)
+		}
+		if req.mustAsk {
+			args = append(args, askFlags[agent]...)
 		}
 		if model := strings.TrimSpace(req.Model); model != "" && slices.Contains(AgentBackends, agent) {
 			args = append(args, "--model", model)

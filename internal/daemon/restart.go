@@ -26,6 +26,10 @@ const (
 // ErrRestarting means that the daemon stops for a restart and starts no session.
 var ErrRestarting = errors.New("the daemon restarts now; try again in a few seconds")
 
+// ErrBinary means that the daemon does not restart, because its binary does not
+// run.
+var ErrBinary = errors.New("the daemon goes on as it is, because its binary does not work")
+
 // RestartRequest asks the daemon to start itself again. Now ends the sessions
 // that run; else the daemon waits until none runs.
 type RestartRequest struct {
@@ -87,22 +91,35 @@ func (s *Server) runningSessions() []string {
 }
 
 // RequestRestart makes AwaitRestart return when no session runs, or at once
-// when req says so.
-func (s *Server) RequestRestart(req RestartRequest) RestartResponse {
+// when req says so. It refuses when the binary of the daemon does not work.
+func (s *Server) RequestRestart(ctx context.Context, req RestartRequest) (RestartResponse, error) {
+	s.mu.RLock()
+	exe := s.exe
+	s.mu.RUnlock()
+	if exe != "" {
+		if err := binaryWorks(ctx, exe); err != nil {
+			return RestartResponse{}, fmt.Errorf("%w: %s: %w", ErrBinary, exe, err)
+		}
+	}
+
 	s.mu.Lock()
 	s.restart = restartAsked
 	s.restartNow = s.restartNow || req.Now
 	s.mu.Unlock()
 	if req.Now {
-		return RestartResponse{WaitsFor: []string{}}
+		return RestartResponse{WaitsFor: []string{}}, nil
 	}
-	return RestartResponse{WaitsFor: s.runningSessions()}
+	return RestartResponse{WaitsFor: s.runningSessions()}, nil
 }
 
 // AwaitRestart returns true when the daemon must start again: a person asked
-// for it, or the binary at exe is a new one that works, and no session runs. No
-// session starts after that. It returns false when ctx ends.
+// for it, or the binary at exe is a new one, and no session runs. No session
+// starts after that. It forgets a restart into a binary that does not work. It
+// returns false when ctx ends.
 func (s *Server) AwaitRestart(ctx context.Context, exe string) bool {
+	s.mu.Lock()
+	s.exe = exe
+	s.mu.Unlock()
 	started, _ := os.Stat(exe)
 	last, refused := started, started
 	tick := time.NewTicker(restartLook)
@@ -130,6 +147,16 @@ func (s *Server) AwaitRestart(ctx context.Context, exe string) bool {
 		if err == nil {
 			last = now
 		}
+		if !s.restartDue() {
+			continue
+		}
+		if err := binaryWorks(ctx, exe); err != nil {
+			s.errorf("%s does not work, so this daemon does not restart: %v", exe, err)
+			s.mu.Lock()
+			s.restart, s.restartNow = "", false
+			s.mu.Unlock()
+			continue
+		}
 		if s.claimRestart() {
 			return true
 		}
@@ -154,13 +181,20 @@ func binaryWorks(ctx context.Context, exe string) error {
 func (s *Server) claimRestart() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.restarting = s.restartDueLocked()
+	return s.restarting
+}
+
+func (s *Server) restartDue() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.restartDueLocked()
+}
+
+func (s *Server) restartDueLocked() bool {
 	busy := len(s.creating) > 0
 	for _, sess := range s.sessions {
 		busy = busy || isActiveStatus(sess.journal.Info().Status)
 	}
-	if s.restart == "" || busy && !s.restartNow {
-		return false
-	}
-	s.restarting = true
-	return true
+	return s.restart != "" && (!busy || s.restartNow)
 }

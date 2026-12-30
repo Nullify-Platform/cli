@@ -38,9 +38,9 @@ func daemonBinary() (string, error) {
 	return os.Executable()
 }
 
-// keepDaemonUpdated installs new releases while the daemon runs, under the same
-// rules as the automatic update of a command. The daemon restarts into a new
-// release when no session runs.
+// keepDaemonUpdated installs new releases while the daemon runs, under the
+// rules of the automatic update of a command, but also without a terminal, as
+// under systemd. The daemon restarts into a new release when no session runs.
 func keepDaemonUpdated(ctx context.Context) {
 	if !backgroundUpdateAllowed(isReleaseBuild(), true, os.LookupEnv) || profile.SelectedAirgapped("") {
 		return
@@ -133,7 +133,7 @@ func newDaemonRestartCmd(baseDir *string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "restart",
 		Short: "Restart the daemon when no session runs",
-		Long:  "Restart the daemon, for example after an update. It waits until no session runs, so no agent loses its work. --now ends the sessions that run.",
+		Long:  "Restart the daemon, for example after an update. It waits until no session runs, so no agent loses its work. It stops nothing when the binary is missing or does not run. --now ends the sessions that run.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			c, err := daemonClient(*baseDir)

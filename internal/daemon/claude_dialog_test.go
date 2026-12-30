@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -135,6 +136,23 @@ func TestApprovalsOfTheMachineOwner(t *testing.T) {
 			wantNote: "The owner of this machine requires approvals"},
 		{name: "an argument that turns approvals off", config: agentlink.Config{RequireApprovals: true},
 			req: CreateSessionRequest{Agent: "claude-code", Args: []string{"--permission-mode=bypassPermissions"}}, wantErr: ErrInvalidAction},
+		{name: "that argument with its value apart", config: agentlink.Config{RequireApprovals: true},
+			req: CreateSessionRequest{Agent: "claude-code", Args: []string{"--permission-mode", "acceptEdits"}}, wantErr: ErrInvalidAction},
+		{name: "settings of Claude Code", config: agentlink.Config{RequireApprovals: true},
+			req: CreateSessionRequest{Agent: "claude-code", Args: []string{"--settings", `{"permissions":{"defaultMode":"bypassPermissions"}}`}}, wantErr: ErrInvalidAction},
+		{name: "tools that Claude Code need not ask about", config: agentlink.Config{RequireApprovals: true},
+			req: CreateSessionRequest{Agent: "claude-code", Args: []string{"--allowedTools=Bash"}}, wantErr: ErrInvalidAction},
+		{name: "a mode that asks", config: agentlink.Config{RequireApprovals: true}, req: CreateSessionRequest{Agent: "claude-code", Args: []string{"--permission-mode", "plan", "-c"}}},
+		{name: "a quoted setting of Codex", config: agentlink.Config{RequireApprovals: true},
+			req: CreateSessionRequest{Agent: "codex", Args: []string{"-c", `approval_policy="never"`}}, wantErr: ErrInvalidAction},
+		{name: "a joined setting of Codex", config: agentlink.Config{RequireApprovals: true},
+			req: CreateSessionRequest{Agent: "codex", Args: []string{"--config=approval_policy=never"}}, wantErr: ErrInvalidAction},
+		{name: "a short flag of Codex", config: agentlink.Config{RequireApprovals: true},
+			req: CreateSessionRequest{Agent: "codex", Args: []string{"-anever"}}, wantErr: ErrInvalidAction},
+		{name: "a setting of Codex that changes no approval", config: agentlink.Config{RequireApprovals: true},
+			req: CreateSessionRequest{Agent: "codex", Args: []string{"-c", "model_reasoning_effort=high"}}},
+		{name: "short flags of Cursor in one", config: agentlink.Config{RequireApprovals: true},
+			req: CreateSessionRequest{Agent: "cursor-agent", Args: []string{"-pf"}}, wantErr: ErrInvalidAction},
 		{name: "the same letters mean something else to a shell", config: agentlink.Config{RequireApprovals: true}, req: CreateSessionRequest{Agent: "shell", Args: []string{"-f"}}},
 		{name: "the owner refused Claude Code without approvals", config: agentlink.Config{ClaudeConsent: agentlink.ConsentRefused},
 			req: CreateSessionRequest{Agent: "claude-code", SkipPermissions: true}, wantNote: "The owner of this machine refused"},
@@ -154,6 +172,41 @@ func TestApprovalsOfTheMachineOwner(t *testing.T) {
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.wantSkip, tt.req.SkipPermissions)
 			require.True(t, strings.HasPrefix(note, tt.wantNote), note)
+		})
+	}
+}
+
+// The settings of the person can turn the approvals off too, so the daemon
+// starts the agent with a mode of its own.
+func TestAMachineThatRequiresApprovalsStartsTheAgentInAModeThatAsks(t *testing.T) {
+	tests := []struct {
+		name, agent string
+		config      agentlink.Config
+		want        []string
+	}{
+		{name: "Claude Code", agent: "claude-code", config: agentlink.Config{RequireApprovals: true}, want: []string{"--permission-mode", "default", "--model", "m"}},
+		{name: "Codex", agent: "codex", config: agentlink.Config{RequireApprovals: true}, want: []string{"--ask-for-approval", "on-request", "--sandbox", "workspace-write", "--model", "m"}},
+		{name: "the person chooses", agent: "claude-code", want: []string{"--model", "m"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := agentlink.Store{Dir: t.TempDir()}
+			require.NoError(t, store.SaveConfig(tt.config))
+			base := shortTempDir(t)
+			srv, err := NewServer(ServerOptions{BaseDir: base, NullifyBin: "/opt/nullify", Agents: &store})
+			require.NoError(t, err)
+			t.Cleanup(srv.closeHookSocket)
+			req := CreateSessionRequest{Agent: tt.agent, Model: "m"}
+			_, err = srv.approvals(&req)
+			require.NoError(t, err)
+
+			_, args, _, err := srv.resolveAgentCommand(req)
+
+			require.NoError(t, err)
+			require.Equal(t, tt.want, args)
+			hooks, err := srv.claudeHooks("s1", base, "")
+			require.NoError(t, err)
+			require.Equal(t, tt.config.RequireApprovals, slices.Contains(hooks.Args, claudeAskSettings))
 		})
 	}
 }

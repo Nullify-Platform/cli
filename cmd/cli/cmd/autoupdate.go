@@ -145,7 +145,8 @@ func startBackgroundUpdate(ctx context.Context) {
 // autoUpdateApplies reports whether command may update the CLI. Automatic
 // updates run only when stderr is a terminal and not in CI, as the chat
 // does, so build agents, scripts and editors that start the MCP server keep
-// the version they installed. They are also off when DisableEnv is set and
+// the version they installed. A daemon that runs is the exception: it updates
+// itself without a terminal (keepDaemonUpdated). They are also off when DisableEnv is set and
 // for builds that did not come from a release archive.
 func autoUpdateApplies(command string, releaseBuild, interactive bool, lookupEnv func(string) (string, bool)) bool {
 	return !commandsWithoutAutoUpdate[command] &&

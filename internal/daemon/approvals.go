@@ -3,6 +3,7 @@ package daemon
 import (
 	"cmp"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -20,11 +21,55 @@ var skipFlags = map[string][]string{
 	"devin":        {"--permission-mode", "dangerous"},
 }
 
-// approvalsOff matches the arguments with which a person starts an agent that
-// does not ask.
-var approvalsOff = []string{
-	"--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--dangerously-bypass-approvals-and-sandbox",
-	"--yolo", "--force", "-f", "--full-auto", "bypassPermissions", "bypass", "dangerous", "yolo", "never",
+// askFlags are the arguments that make an agent in a terminal ask, whatever
+// its own settings say. The other agents ask unless their settings change it.
+var askFlags = map[string][]string{
+	"claude-code": {"--permission-mode", "default"},
+	"codex":       {"--ask-for-approval", "on-request", "--sandbox", codexSandbox},
+}
+
+// claudeAskSettings are managed settings of Claude Code. They keep a person
+// from turning its approvals off while it runs.
+const claudeAskSettings = `{"permissions":{"disableBypassPermissionsMode":"disable"},"disableAutoMode":"disable"}`
+
+var (
+	// approvalFlags match the arguments that change what each agent asks
+	// about, also through settings, plugins or a profile of its own.
+	approvalFlags = map[string]*regexp.Regexp{
+		"claude-code":  regexp.MustCompile(`^--((allow-)?dangerously-|(managed-)?settings$|allowed-?tools$|agents$|plugin-|permission-prompt)`),
+		"codex":        regexp.MustCompile(`^(-[asp]|--(dangerously-|yolo$|full-auto$|ask-for-approval$|approval|sandbox$|profile$))`),
+		"cursor-agent": regexp.MustCompile(`^(-[a-z]*f|--(force|yolo|auto-review|sandbox)$)`),
+		"antigravity":  regexp.MustCompile(`^--(dangerously-|yolo$|settings$)`),
+		"devin":        regexp.MustCompile(`^--(dangerously-|yolo$|config$)`),
+	}
+	// askingModes are the values of --permission-mode with which an agent
+	// asks.
+	askingModes = []string{"default", "manual", "normal", "plan"}
+	// codexApprovalConfig matches a setting of Codex that changes what it asks
+	// about.
+	codexApprovalConfig = regexp.MustCompile(`(?i)approv|sandbox|permission|profile|trust|hook`)
+)
+
+// turnsApprovalsOff reports whether args can make agent act without asking.
+func turnsApprovalsOff(agent string, args []string) bool {
+	flags := approvalFlags[agent]
+	if flags == nil {
+		return false
+	}
+	for i, arg := range args {
+		name, value, joined := strings.Cut(arg, "=")
+		if !joined && i+1 < len(args) {
+			value = args[i+1]
+		}
+		config := agent == "codex" && (name == "--config" || strings.HasPrefix(name, "-c"))
+		switch {
+		case flags.MatchString(strings.ToLower(name)),
+			name == "--permission-mode" && !slices.Contains(askingModes, value),
+			config && codexApprovalConfig.MatchString(name+"="+value):
+			return true
+		}
+	}
+	return false
 }
 
 // defaultAgent is the agent of a session that names none.
@@ -60,12 +105,10 @@ func (s *Server) RequiresApprovals() bool {
 // returned note says in the session why the agent asks after all.
 func (s *Server) approvals(req *CreateSessionRequest) (note string, err error) {
 	required := s.RequiresApprovals()
-	if required && slices.Contains(AgentBackends, req.Agent) && slices.ContainsFunc(req.Args, func(arg string) bool {
-		_, value, _ := strings.Cut(arg, "=")
-		return slices.Contains(approvalsOff, arg) || slices.Contains(approvalsOff, value)
-	}) {
-		return "", fmt.Errorf("%w: the owner of this machine requires approvals; start the agent without the arguments that turn them off", ErrInvalidAction)
+	if required && turnsApprovalsOff(req.Agent, req.Args) {
+		return "", fmt.Errorf("%w: the owner of this machine requires approvals; start the agent without the arguments that change them", ErrInvalidAction)
 	}
+	req.mustAsk = required
 	if !req.SkipPermissions {
 		return "", nil
 	}
@@ -111,9 +154,9 @@ func (s *Server) rememberConsent(accepted bool) {
 	}
 }
 
-// sessionOwner returns the person who answers for this machine in a session, or
-// "" when it is not known.
-func (s *Server) sessionOwner(id string) string {
+// consentOwner returns the person who may answer for this machine in a session
+// that Claude Code runs without approvals, or "" when it is not known.
+func (s *Server) consentOwner(id string) string {
 	if s == nil || s.agents == nil {
 		return ""
 	}
@@ -121,18 +164,14 @@ func (s *Server) sessionOwner(id string) string {
 	if err != nil {
 		return ""
 	}
-	return machineOwner(*s.agents, info.LinkInstance, info)
+	return machineOwner(*s.agents, info.LinkInstance)
 }
 
-// machineOwner returns the owner of the laptop, or on a server the person who
-// started the session: only a person who manages the server starts one there
-// without approvals.
-func machineOwner(store agentlink.Store, instance string, info SessionInfo) string {
-	if info.ShellOwner != "" {
-		return info.ShellOwner
-	}
+// machineOwner returns the person who linked this machine to an instance, or ""
+// when the enrolment cannot be read.
+func machineOwner(store agentlink.Store, instance string) string {
 	e, err := store.Load(instance)
-	if err != nil || e.Kind != agentlink.KindLaptop {
+	if err != nil {
 		return ""
 	}
 	return e.OwnerUserID

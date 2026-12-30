@@ -955,6 +955,16 @@ func (o *claudeObserver) keys(p []byte, write func() error) error {
 	return nil
 }
 
+// asksConsent reports whether keys can answer the question of Claude about
+// running with no approvals: the screen shows it, or it can still come. mayAsk
+// is set for a session that Claude starts with that question.
+func (o *claudeObserver) asksConsent(mayAsk bool) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	d, shown := o.shown.dialog()
+	return mayAsk && !o.started || !o.prompted && shown && d.asksConsent()
+}
+
 func (o *claudeObserver) channelLocked() bool {
 	return o.relay != nil && o.ready && !o.noChannels
 }
@@ -1277,7 +1287,7 @@ func (o *claudeObserver) askWait(question string, waits func() bool) {
 		}
 	}
 	if answers {
-		r.Ask(dialogRequest(id, dialog, o.s.sessionOwner(o.id)), func(ctx context.Context, v agentlink.AnswerValue) error {
+		r.Ask(dialogRequest(id, dialog, o.s.consentOwner(o.id)), func(ctx context.Context, v agentlink.AnswerValue) error {
 			if err := o.answerDialog(ctx, dialog, v); err != nil {
 				return err
 			}

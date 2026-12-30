@@ -317,19 +317,21 @@ type CreateSessionRequest struct {
 	shellOwner       string
 	subscriptionPool []string
 	subscriptionHome providerhome.Home
-	SkipPermissions  bool              `json:"skipPermissions,omitempty"`
-	ID               string            `json:"id,omitempty"`
-	Name             string            `json:"name,omitempty"`
-	Agent            string            `json:"agent,omitempty"`
-	Command          string            `json:"command,omitempty"`
-	Args             []string          `json:"args,omitempty"`
-	WorkDir          string            `json:"workDir,omitempty"`
-	Env              map[string]string `json:"env,omitempty"`
-	Prompt           string            `json:"prompt,omitempty"`
-	ViaGateway       bool              `json:"viaGateway,omitempty"`
-	PTY              bool              `json:"pty,omitempty"`
-	Cols             uint16            `json:"cols,omitempty"`
-	Rows             uint16            `json:"rows,omitempty"`
+	// mustAsk says that the owner of this machine requires approvals.
+	mustAsk         bool
+	SkipPermissions bool              `json:"skipPermissions,omitempty"`
+	ID              string            `json:"id,omitempty"`
+	Name            string            `json:"name,omitempty"`
+	Agent           string            `json:"agent,omitempty"`
+	Command         string            `json:"command,omitempty"`
+	Args            []string          `json:"args,omitempty"`
+	WorkDir         string            `json:"workDir,omitempty"`
+	Env             map[string]string `json:"env,omitempty"`
+	Prompt          string            `json:"prompt,omitempty"`
+	ViaGateway      bool              `json:"viaGateway,omitempty"`
+	PTY             bool              `json:"pty,omitempty"`
+	Cols            uint16            `json:"cols,omitempty"`
+	Rows            uint16            `json:"rows,omitempty"`
 	// RemoteID is the Nullify session id of a session that Nullify started.
 	RemoteID string `json:"remoteId,omitempty"`
 	// LinkInstance is the enrolled instance whose agent link started the
@@ -354,16 +356,19 @@ type PendingApproval struct {
 
 // SessionInfo summarizes a daemon-managed session.
 type SessionInfo struct {
-	ShellOwner      string           `json:"shellOwner,omitempty"`
-	SkipPermissions bool             `json:"skipPermissions,omitempty"`
-	ID              string           `json:"id"`
-	Name            string           `json:"name"`
-	Agent           string           `json:"agent"`
-	Status          string           `json:"status"`
-	WorkDir         string           `json:"workDir"`
-	Epoch           string           `json:"epoch"`
-	LastSeq         uint64           `json:"lastSeq"`
-	PID             int              `json:"pid,omitempty"`
+	ShellOwner      string `json:"shellOwner,omitempty"`
+	SkipPermissions bool   `json:"skipPermissions,omitempty"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Agent           string `json:"agent"`
+	Status          string `json:"status"`
+	WorkDir         string `json:"workDir"`
+	Epoch           string `json:"epoch"`
+	LastSeq         uint64 `json:"lastSeq"`
+	PID             int    `json:"pid,omitempty"`
+	// PIDStart names the start of the process PID, which tells it from a later
+	// process with the same id.
+	PIDStart        string           `json:"pidStart,omitempty"`
 	ExitCode        *int             `json:"exitCode,omitempty"`
 	CreatedAt       time.Time        `json:"createdAt"`
 	UpdatedAt       time.Time        `json:"updatedAt"`

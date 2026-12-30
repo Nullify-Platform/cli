@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -18,6 +19,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/nullify-platform/cli/internal/procports"
 )
@@ -311,6 +314,68 @@ func (s *hostServer) stopAll() {
 	}
 }
 
+// under returns the start of each process under pid, by its id.
+func (s *hostServer) under(pid int) map[int]string {
+	starts := map[int]string{}
+	pids, err := s.descendants(pid)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "nullify: look for the processes of a terminal: %v\n", err)
+	}
+	for _, p := range pids {
+		if start, err := processStart(p); err == nil {
+			starts[p] = start
+		}
+	}
+	return starts
+}
+
+// endTerminal stops what the terminal command pid left: each process of its
+// terminal session, so also a job in the background, each process that was
+// under it when it was told to end, and all that is under one of them. A
+// process that started its own session and left the command before, like a
+// daemon does, goes on until the host ends.
+func (s *hostServer) endTerminal(pid int, before map[int]string) {
+	self := os.Getpid()
+	frozen := map[int]bool{}
+	for range maxStopRounds {
+		left := map[int]bool{}
+		for p, start := range before {
+			now, err := processStart(p)
+			left[p] = err == nil && now == start
+		}
+		for _, root := range []int{self, 1} {
+			for p := range s.under(root) {
+				sid, err := unix.Getsid(p)
+				left[p] = left[p] || err == nil && sid == pid
+			}
+		}
+		maps.DeleteFunc(left, func(p int, ours bool) bool { return !ours || p <= 1 || p == self })
+		for _, p := range slices.Collect(maps.Keys(left)) {
+			for child := range s.under(p) {
+				left[child] = true
+			}
+		}
+		if len(left) == 0 {
+			return
+		}
+
+		fresh := false
+		for p := range left {
+			if !frozen[p] {
+				_ = s.signal(p, syscall.SIGSTOP)
+				frozen[p], fresh = true, true
+			}
+		}
+		if fresh {
+			continue
+		}
+		for p := range left {
+			_ = s.signal(p, syscall.SIGKILL)
+		}
+		time.Sleep(stopRoundPause)
+	}
+}
+
 func (s *hostServer) serve(conn *net.UnixConn) {
 	defer func() { _ = conn.Close() }()
 	enc := json.NewEncoder(conn)
@@ -340,7 +405,14 @@ func (s *hostServer) serve(conn *net.UnixConn) {
 	}
 	pid := p.Pid
 	_ = p.Release()
+	var before map[int]string
 	defer func() {
+		if req.Terminal {
+			s.mu.Lock()
+			left := before
+			s.mu.Unlock()
+			s.endTerminal(pid, left)
+		}
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
 		s.mu.Lock()
 		delete(s.groups, pid)
@@ -358,6 +430,12 @@ func (s *hostServer) serve(conn *net.UnixConn) {
 			var m processSignal
 			if dec.Decode(&m) != nil {
 				return
+			}
+			if req.Terminal && syscall.Signal(m.Signal) == syscall.SIGHUP {
+				left := s.under(pid)
+				s.mu.Lock()
+				before = left
+				s.mu.Unlock()
 			}
 			_ = syscall.Kill(-pid, syscall.Signal(m.Signal))
 		}

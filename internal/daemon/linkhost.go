@@ -361,15 +361,21 @@ func (h *LinkHost) Answer(ctx context.Context, localID string, a agentwire.Answe
 	if err != nil {
 		return err
 	}
-	sess, err := h.own(localID)
-	if err != nil {
+	if _, err := h.own(localID); err != nil {
 		return err
 	}
-	owner := h.shellOwner(sess.journal.Info())
-	if strings.HasPrefix(a.RequestID, claudeConsentID) && owner != "" && a.By != owner {
-		return fmt.Errorf("%w: only the owner of this machine lets Claude Code run without approvals", ErrInvalidAction)
+	if strings.HasPrefix(a.RequestID, claudeConsentID) && !h.ownsMachine(a.By) {
+		return errNotMachineOwner
 	}
 	return h.s.AnswerRequest(ctx, localID, a.RequestID, value, a.Via, a.By)
+}
+
+var errNotMachineOwner = fmt.Errorf("%w: only the person who linked this machine lets Claude Code run without approvals; a person at the machine answers with `nullify session attach`", ErrInvalidAction)
+
+// ownsMachine reports whether a person linked this machine to Nullify. It is
+// false for everybody when the enrolment cannot be read.
+func (h *LinkHost) ownsMachine(userID string) bool {
+	return userID != "" && userID == machineOwner(h.store, h.instance)
 }
 
 // Start starts a session that Nullify asked for. It runs only in a directory
@@ -547,7 +553,14 @@ func (h *LinkHost) OpenShell(_ context.Context, localID, userID, n string, emit 
 // the one who started it from Nullify, or the owner of the laptop for a session
 // that started on it.
 func (h *LinkHost) shellOwner(info SessionInfo) string {
-	return machineOwner(h.store, h.instance, info)
+	if info.ShellOwner != "" {
+		return info.ShellOwner
+	}
+	e, err := h.store.Load(h.instance)
+	if err != nil || e.Kind != agentlink.KindLaptop {
+		return ""
+	}
+	return e.OwnerUserID
 }
 
 // Shells returns the running shells of a person in a session.
@@ -669,7 +682,9 @@ type ptySource struct {
 	untap func()
 }
 
-// Input writes viewer keystrokes when the viewer controls the session.
+// Input writes viewer keystrokes when the viewer controls the session. While
+// Claude Code can ask for the consent to run with no approvals, only the person
+// who linked the machine types.
 func (p *ptySource) Input(actor agentwire.Actor, data []byte) error {
 	info, err := p.h.s.GetSession(p.id)
 	if err != nil {
@@ -677,6 +692,9 @@ func (p *ptySource) Input(actor agentwire.Actor, data []byte) error {
 	}
 	if info.Controller == "" || info.Controller != actor.UserID {
 		return fmt.Errorf("%w: take over session %s before typing in its terminal", ErrInvalidAction, p.id)
+	}
+	if !p.h.workspace && !p.h.ownsMachine(actor.UserID) && p.h.s.asksConsent(info) {
+		return errNotMachineOwner
 	}
 	return p.h.s.typeKeys(p.id, data)
 }

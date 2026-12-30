@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -317,6 +318,9 @@ func (s *Server) claudeHooks(id, workDir, prompt string) (*processHooks, error) 
 		}
 		policy = append(policy, "--managed-settings", string(rules))
 	}
+	if s.guest == nil && s.RequiresApprovals() {
+		policy = append(policy, "--managed-settings", claudeAskSettings)
+	}
 	if err := writeJSONFile(settingsPath, settings); err != nil {
 		return nil, err
 	}
@@ -397,6 +401,20 @@ func (s *Server) claudeResized(id string, cols, rows uint16) {
 			obs.resize(int(cols), int(rows))
 		}
 	}
+}
+
+// asksConsent reports whether keys in the terminal of a session can answer the
+// question of Claude Code about running with no approvals.
+func (s *Server) asksConsent(info SessionInfo) bool {
+	if slices.ContainsFunc(info.Requests, func(r PendingRequest) bool { return strings.HasPrefix(r.RequestID, claudeConsentID) }) {
+		return true
+	}
+	v, ok := hookSockets.Load(s)
+	if !ok {
+		return false
+	}
+	obs := v.(*hookSocket).observer(info.ID)
+	return obs != nil && obs.asksConsent(info.SkipPermissions && !s.consented())
 }
 
 // typeKeys writes the keys of a person to the terminal of a session. The

@@ -25,7 +25,9 @@ func TestADaemonRestartsOnlyWhenNoSessionRuns(t *testing.T) {
 		trigger func(t *testing.T, s *Server, exe string)
 	}{
 		{name: "a person asks for it", trigger: func(t *testing.T, s *Server, _ string) {
-			require.Equal(t, RestartResponse{WaitsFor: []string{"work-1"}}, s.RequestRestart(RestartRequest{}))
+			res, err := s.RequestRestart(t.Context(), RestartRequest{})
+			require.NoError(t, err)
+			require.Equal(t, RestartResponse{WaitsFor: []string{"work-1"}}, res)
 		}},
 		{name: "a new version is installed", trigger: func(t *testing.T, _ *Server, exe string) {
 			writeBinary(t, exe, "echo new")
@@ -69,6 +71,43 @@ func TestADaemonKeepsItsVersionWhenTheNewOneDoesNotWork(t *testing.T) {
 
 	require.False(t, srv.AwaitRestart(ctx, exe))
 	require.Empty(t, srv.HostStatus().Restart)
+}
+
+func TestADaemonRefusesARestartIntoABinaryThatDoesNotWork(t *testing.T) {
+	tests := []struct {
+		name    string
+		breakIt func(t *testing.T, exe string)
+	}{
+		{name: "it fails", breakIt: func(t *testing.T, exe string) { writeBinary(t, exe, "exit 1") }},
+		{name: "it is gone", breakIt: func(t *testing.T, exe string) { require.NoError(t, os.Remove(exe)) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeClaude(t)
+			srv, err := NewServer(ServerOptions{BaseDir: shortTempDir(t)})
+			require.NoError(t, err)
+			require.NoError(t, srv.Start())
+			t.Cleanup(func() { _ = srv.Stop() })
+			startAgentSession(t, srv, "work-1")
+			exe := filepath.Join(t.TempDir(), "nullify")
+			writeBinary(t, exe, "echo old")
+			due := make(chan bool, 1)
+			go func() { due <- srv.AwaitRestart(t.Context(), exe) }()
+			time.Sleep(restartLook / 2)
+
+			_, err = srv.RequestRestart(t.Context(), RestartRequest{})
+			require.NoError(t, err)
+			tt.breakIt(t, exe)
+			_, err = srv.RequestRestart(t.Context(), RestartRequest{Now: true})
+			require.ErrorIs(t, err, ErrBinary)
+			require.NoError(t, srv.StopSession("work-1", true))
+
+			require.Eventually(t, func() bool { return srv.HostStatus().Restart == "" }, 5*restartLook, 20*time.Millisecond)
+			require.Empty(t, due)
+			_, err = srv.CreateSession(CreateSessionRequest{ID: "work-2", Agent: "claude-code", WorkDir: t.TempDir()})
+			require.NoError(t, err)
+		})
+	}
 }
 
 func TestMaySkipApprovals(t *testing.T) {

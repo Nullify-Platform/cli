@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -87,27 +88,56 @@ func TestACrashOfTheDaemonLeavesNoProcess(t *testing.T) {
 	require.Eventually(t, func() bool { return !isProcessAlive(pid) }, 10*time.Second, 10*time.Millisecond)
 }
 
-// The pid of a session of an earlier daemon can belong to another process now,
-// so a restart never takes the session for one that runs.
-func TestARestartEndsTheSessionsOfTheLastDaemon(t *testing.T) {
-	fakeClaude(t)
-	base := shortTempDir(t)
-	first, err := NewServer(ServerOptions{BaseDir: base})
-	require.NoError(t, err)
-	require.NoError(t, first.Start())
-	startAgentSession(t, first, "work-1")
-	require.NoError(t, first.Stop())
-	sess, err := first.lookupSession("work-1")
-	require.NoError(t, err)
-	require.NoError(t, sess.journal.UpdateInfo(func(info *SessionInfo) { info.Status, info.PID = StatusRunning, os.Getpid() }))
+// A daemon that was killed leaves its agents where nothing ends them with it.
+// The next daemon keeps such a session, and never takes a later process with
+// the same id for the agent.
+func TestARestartKeepsOnlyTheAgentThatRuns(t *testing.T) {
+	tests := []struct {
+		name       string
+		change     func(info *SessionInfo)
+		wantStatus string
+	}{
+		{name: "the agent runs", change: func(*SessionInfo) {}, wantStatus: StatusRunning},
+		{name: "another process has its id", change: func(info *SessionInfo) { info.PIDStart = "1" }, wantStatus: StatusStopped},
+		{name: "the start is not known", change: func(info *SessionInfo) { info.PIDStart = "" }, wantStatus: StatusStopped},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeClaude(t)
+			base := shortTempDir(t)
+			first, err := NewServer(ServerOptions{BaseDir: base})
+			require.NoError(t, err)
+			require.NoError(t, first.Start())
+			startAgentSession(t, first, "work-1")
+			require.NoError(t, first.Stop())
+			agent := exec.Command("sleep", "300")
+			agent.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			require.NoError(t, agent.Start())
+			ended := make(chan error, 1)
+			go func() { ended <- agent.Wait() }()
+			t.Cleanup(func() { _ = agent.Process.Kill() })
+			sess, err := first.lookupSession("work-1")
+			require.NoError(t, err)
+			require.NoError(t, sess.journal.UpdateInfo(func(info *SessionInfo) {
+				info.Status = StatusRunning
+				info.setPID(agent.Process.Pid)
+				tt.change(info)
+			}))
 
-	second, err := NewServer(ServerOptions{BaseDir: base})
-	require.NoError(t, err)
-	require.NoError(t, second.Start())
-	t.Cleanup(func() { _ = second.Stop() })
+			second, err := NewServer(ServerOptions{BaseDir: base})
+			require.NoError(t, err)
+			require.NoError(t, second.Start())
+			t.Cleanup(func() { _ = second.Stop() })
+			info, err := second.GetSession("work-1")
+			require.NoError(t, err)
+			require.Equal(t, tt.wantStatus, info.Status)
+			require.NoError(t, second.StopSession("work-1", false))
 
-	info, err := second.GetSession("work-1")
-	require.NoError(t, err)
-	require.Equal(t, StatusStopped, info.Status)
-	require.Zero(t, info.PID)
+			info, err = second.GetSession("work-1")
+			require.NoError(t, err)
+			require.Equal(t, StatusStopped, info.Status)
+			require.Zero(t, info.PID)
+			require.Equal(t, tt.wantStatus == StatusRunning, len(ended) == 1)
+		})
+	}
 }
