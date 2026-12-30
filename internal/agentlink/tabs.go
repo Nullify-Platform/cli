@@ -138,7 +138,7 @@ func (sc *screencast) tabInput(ctx context.Context, in browserInput) error {
 		}
 	}
 	active := sc.activePage()
-	if len(pages) > 0 && !slices.ContainsFunc(pages, func(p cdp.Page) bool { return p.ID == active }) {
+	if !sc.pinned && len(pages) > 0 && !slices.ContainsFunc(pages, func(p cdp.Page) bool { return p.ID == active }) {
 		active = pages[0].ID
 		if err := sc.selectTab(ctx, active); err != nil {
 			return err

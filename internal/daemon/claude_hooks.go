@@ -270,12 +270,21 @@ func (s *Server) claudeHooks(id, workDir, prompt string) (*processHooks, error) 
 	channelPath := filepath.Join(dir, "claude-channel.json")
 	env := map[string]string{ClaudeSocketEnv: hs.path, ClaudeSessionEnv: id}
 	settings := claudeHookSettings(exe)
+	if s.guest != nil || s.consented() {
+		settings["skipDangerousModePermissionPrompt"] = true
+	}
 	servers := map[string]claudeMCPServer{
 		claudeChannelName: {Command: exe, Args: []string{"agent", "channel", "--session", id}, Env: env},
 	}
 	allowed, policy := []string{}, []string{}
+	gateway, instructions := s.guestGateway()
+	if gateway != "" {
+		allowed = append(allowed, "mcp__"+gatewayMCPName)
+		servers[gatewayMCPName] = claudeMCPServer{Type: "http", URL: gateway}
+		policy = append(policy, "--append-system-prompt", instructions)
+	}
 	if browser := s.sessionBrowser(id); browser != nil {
-		allowed = allowedBrowserTools()
+		allowed = append(allowed, allowedBrowserTools()...)
 		settings["permissions"] = map[string]any{"allow": allowed}
 		servers[browserMCPName] = claudeMCPServer{Type: "http", URL: browser.url}
 	}
@@ -306,7 +315,7 @@ func (s *Server) claudeHooks(id, workDir, prompt string) (*processHooks, error) 
 		if len(rules) > maxPromptArgument {
 			return nil, fmt.Errorf("%w: the ask and deny rules of the repository are longer than %d KiB", ErrGuestConfig, maxPromptArgument>>10)
 		}
-		policy = []string{"--managed-settings", string(rules)}
+		policy = append(policy, "--managed-settings", string(rules))
 	}
 	if err := writeJSONFile(settingsPath, settings); err != nil {
 		return nil, err

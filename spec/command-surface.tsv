@@ -16,7 +16,7 @@ nullify agent attach	<session-id>		take-over	active
 nullify agent channel			session	active
 nullify agent delete	<session-id>		json,yes	active
 nullify agent diff	<session-id>		json	active
-nullify agent enroll			code,default,label	active
+nullify agent enroll			code,default,label,root	active
 nullify agent follow	<session-id>		after,json,once	active
 nullify agent hook	<event>			active
 nullify agent list			json,limit,mine,needs-me,repo,state	active
@@ -25,7 +25,7 @@ nullify agent pause	<session-id>		json,reason	active
 nullify agent publish	<session-id>		base,body,json,ready,title	active
 nullify agent resume	<session-id>		json,reason	active
 nullify agent roots				active
-nullify agent roots add	<dir>			active
+nullify agent roots add	[dir...]			active
 nullify agent roots list				active
 nullify agent roots remove	<dir>			active
 nullify agent send	<session-id> <message>		json	active
@@ -1214,16 +1214,20 @@ nullify chat	[prompt]		continue,ide,model,permission-mode,print,resume	active
 nullify ci				active
 nullify ci gate			all-repositories,repo,repository-id,severity-threshold,type	active
 nullify ci report			all-repositories,format,repo,repository-id	active
+nullify cloud	[tool] [flags]			active
 nullify completion	[bash|zsh|fish|powershell]			active
 nullify completion install	[bash|zsh|fish]			active
 nullify daemon			chrome-profile,dir	active
-nullify daemon install-service			dry-run,no-enable	active
+nullify daemon approvals	[required|optional]			active
+nullify daemon doctor			json	active
+nullify daemon install-service			dry-run,no-enable,require-approvals	active
 nullify daemon login	<claude-code|codex> <name>		status	active
 nullify daemon process-host	<socket>			active
 nullify daemon process-run	<socket> -- <command> [args...]			active
-nullify daemon serve			auto-start,guest,stdio	active
+nullify daemon restart			now	active
+nullify daemon serve			auto-start,guest,require-approvals,stdio	active
 nullify daemon sessions			json	active
-nullify daemon start			background,foreground	active
+nullify daemon start			background,foreground,require-approvals	active
 nullify daemon status			json	active
 nullify daemon stop				active
 nullify daemon subscriptions			json	active
@@ -1265,7 +1269,11 @@ nullify gateway				active
 nullify gateway exec	[--provider anthropic|openai|all] -- <cmd> [args...]		provider	active
 nullify gateway proxy			json,port,provider	active
 nullify gateway status			json	active
+nullify gh				active
+nullify gh api	<path>		approval-id,body,field,header,input,json,max-bytes,method,paginate,provider,raw-field,wait	active
 nullify git	<command> [arguments...]		approval,directory,no-cache,override-reason,request-approval	active
+nullify github	[tool] [flags]			active
+nullify guide				active
 nullify hooks				active
 nullify hooks approve				active
 nullify hooks install			commit-msg,pre-commit,pre-push,yes	active
@@ -1418,6 +1426,10 @@ nullify proposals				active
 nullify proposals accept	<proposal-id>		dry-run	active
 nullify proposals list				active
 nullify proposals reject	<proposal-id>		dry-run	active
+nullify repo				active
+nullify repo clone	<owner/repo> [directory]		branch,depth,json,provider	active
+nullify repo fetch	[ref...]		depth,dir,json,provider,remote	active
+nullify repo push				active
 nullify repos				active
 nullify repos context	[owner/name]			active
 nullify repos current			path	active
@@ -1556,12 +1568,13 @@ nullify selfhosted vulndata status				active
 nullify session			server,transport	active
 nullify session attach	<name>			active
 nullify session list			json	active
-nullify session new	<name>		agent,detach,dir,via-gateway	active
+nullify session new	<name>		agent,approvals,detach,dir,via-gateway	active
 nullify session stop	<name>		yes	active
 nullify settings				active
 nullify settings get	[section] [setting]			active
 nullify settings list				active
 nullify settings set	<section> <setting>=<value>...		dry-run	active
+nullify slack	[tool] [flags]			active
 nullify status				active
 nullify strategy				active
 nullify strategy accept	<strategy-id>		dry-run	active
@@ -1572,6 +1585,7 @@ nullify strategy reject	<strategy-id>		dry-run	active
 nullify strategy show				active
 nullify strategy versions				active
 nullify talk	[prompt]		json,model,stt-cmd,tts-rate,tts-voice,voice	active
+nullify telemetry	[tool] [flags]			active
 nullify threat				active
 nullify threat catalog			cve,ecosystem,kind,limit,page,search,severity,verdict	active
 nullify threat create			advice,article-links,cve-ids,cvss,description,ecosystem,keywords,severity,title	active
@@ -1585,6 +1599,7 @@ nullify threat refresh-research	<investigation-id>		dry-run	active
 nullify threat reinvestigate	<investigation-id>		dry-run	active
 nullify threat remediate	<investigation-id>		dry-run	active
 nullify threat retry	<investigation-id>		dry-run,stage	active
+nullify tickets	[tool] [flags]			active
 nullify tool			session	active
 nullify tool call	<name>		input,json	active
 nullify tool list			json	active

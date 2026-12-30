@@ -36,12 +36,15 @@ type Report interface {
 type Answerer func(ctx context.Context, value agentlink.AnswerValue) error
 
 // Driver runs a backend that is not a plain terminal process: a headless
-// JSON-RPC server, a print-mode CLI or the in-process Nullify agent.
+// JSON-RPC server, an Agent Client Protocol server or the in-process Nullify
+// agent.
 type Driver interface {
 	// Start starts the backend. It returns when the backend runs.
 	Start(ctx context.Context, r Report) error
-	// Send gives the backend a user message.
-	Send(ctx context.Context, text string) error
+	// Send gives the backend a user message. A model that is not empty applies
+	// from this message on. It returns a ModelRefused when the backend
+	// cannot change to it.
+	Send(ctx context.Context, text, model string) error
 	// PID is the process to pause and resume, or 0.
 	PID() int
 	// Wait blocks until the backend ends.

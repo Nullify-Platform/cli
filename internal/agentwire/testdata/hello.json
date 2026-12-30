@@ -14,7 +14,8 @@
         "nullify",
         "claude-code",
         "codex"
-      ]
+      ],
+      "requiresApprovals": true
     },
     "sessions": [
       {

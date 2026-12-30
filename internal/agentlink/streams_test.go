@@ -663,7 +663,7 @@ func TestLinkStartsEachStreamRunOncePerControlID(t *testing.T) {
 	}
 }
 
-func TestLinkAppliesViewerInputOfTheRunInArrivalOrderPerSender(t *testing.T) {
+func TestLinkAppliesViewerInputOfTheRunInSeqOrderPerSender(t *testing.T) {
 	owner := func(sender string) *agentwire.Actor {
 		return &agentwire.Actor{UserID: "user-owner", SenderID: sender}
 	}
@@ -677,9 +677,9 @@ func TestLinkAppliesViewerInputOfTheRunInArrivalOrderPerSender(t *testing.T) {
 	}{
 		{name: "frames in order", frames: []agentwire.StreamFrame{input(1, 1, "c1", "a"), input(1, 2, "c1", "b")}, want: []string{"a", "b"}},
 		{name: "a duplicate is dropped", frames: []agentwire.StreamFrame{input(1, 1, "c1", "a"), input(1, 1, "c1", "a"), input(1, 2, "c1", "b")}, want: []string{"a", "b"}},
-		{name: "a stale frame after a later one is dropped", frames: []agentwire.StreamFrame{input(1, 2, "c1", "b"), input(1, 1, "c1", "a"), input(1, 3, "c1", "c")}, want: []string{"b", "c"}},
-		{name: "a gap is not waited for", frames: []agentwire.StreamFrame{input(1, 1, "c1", "a"), input(1, 5, "c1", "e")}, want: []string{"a", "e"}},
-		{name: "each sender has its own seq", frames: []agentwire.StreamFrame{input(1, 4, "c1", "a"), input(1, 1, "c2", "b"), input(1, 2, "c2", "c")}, want: []string{"a", "b", "c"}},
+		{name: "a late frame goes back into its place", frames: []agentwire.StreamFrame{input(1, 2, "c1", "b"), input(1, 1, "c1", "a"), input(1, 3, "c1", "c")}, want: []string{"a", "b", "c"}},
+		{name: "a gap is waited for only a short time", frames: []agentwire.StreamFrame{input(1, 1, "c1", "a"), input(1, 5, "c1", "e")}, want: []string{"a", "e"}},
+		{name: "each sender has its own seq", frames: []agentwire.StreamFrame{input(1, 1, "c1", "a"), input(1, 1, "c2", "b"), input(1, 2, "c2", "c")}, want: []string{"a", "b", "c"}},
 		{name: "a frame of another epoch is dropped", frames: []agentwire.StreamFrame{input(2, 1, "c1", "a"), input(0, 2, "c1", "b"), input(1, 3, "c1", "c")}, want: []string{"c"}},
 	}
 	for _, tc := range tests {
@@ -691,6 +691,7 @@ func TestLinkAppliesViewerInputOfTheRunInArrivalOrderPerSender(t *testing.T) {
 			for _, sf := range tc.frames {
 				f.viewer(sf)
 			}
+			time.Sleep(2 * agentwire.StreamReorderWait)
 			f.viewer(agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameClose, StreamID: "s1", Epoch: 1})
 			require.Equal(t, closeByViewer, f.nextClose().Reason)
 

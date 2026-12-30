@@ -381,7 +381,7 @@ func TestClaudeQuestions(t *testing.T) {
 
 func TestClaudeRequestCarriesTheCompleteInput(t *testing.T) {
 	both := []string{agentlink.OptionAllowOnce, agentlink.OptionRejectOnce}
-	deny := []string{agentlink.OptionRejectOnce}
+	deny := []string{agentlink.OptionRejectOnce, optionStop}
 	links, err := filepath.Abs("testdata/links")
 	require.ErrorIs(t, err, nil)
 	realLinks, err := filepath.EvalSymlinks(filepath.Join(links, "real"))
@@ -413,14 +413,14 @@ func TestClaudeRequestCarriesTheCompleteInput(t *testing.T) {
 		{name: "an input that the hook left out", tool: "Bash", wantKind: agentwire.RequestPermission, wantPartial: true, wantOptions: deny,
 			wantQuestion: "Allow Bash?\nThe tool input is not here because it is too large, so this request offers only Deny." + terminal},
 		{name: "a question with choices", tool: "AskUserQuestion", input: `{"questions":[{"question":"Which one?","options":[{"label":"A"},{"label":"B"}]}]}`,
-			wantKind: agentwire.RequestQuestion, wantOptions: []string{startAnswered}, wantQuestion: "Which one?\n- A\n- B\nAnswer in Claude Code's own prompt at the terminal of the session."},
+			wantKind: agentwire.RequestQuestion, wantOptions: []string{startAnswered, optionStop}, wantQuestion: "Which one?\n- A\n- B\nAnswer in Claude Code's own prompt at the terminal of the session."},
 		{name: "a plan", tool: "ExitPlanMode", input: `{"plan":"1. Add a test"}`,
-			wantKind: agentwire.RequestQuestion, wantOptions: []string{startAnswered}, wantQuestion: "Claude Code asks you to approve its plan:\n1. Add a test\nAnswer in Claude Code's own prompt at the terminal of the session."},
+			wantKind: agentwire.RequestQuestion, wantOptions: []string{startAnswered, optionStop}, wantQuestion: "Claude Code asks you to approve its plan:\n1. Add a test\nAnswer in Claude Code's own prompt at the terminal of the session."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			req := claudePermissionRequest(&claudeAsk{id: "r1", tool: tt.tool, input: json.RawMessage(tt.input), path: claudeInputPath(json.RawMessage(tt.input)),
-				inTerminal: slices.Contains(claudeTerminalTools, tt.tool)})
+			req, _ := withStopOption(claudePermissionRequest(&claudeAsk{id: "r1", tool: tt.tool, input: json.RawMessage(tt.input), path: claudeInputPath(json.RawMessage(tt.input)),
+				inTerminal: slices.Contains(claudeTerminalTools, tt.tool)}))
 			var call claudeApprovalCall
 			_ = json.Unmarshal(req.ToolCall, &call)
 			var options []string
@@ -1176,11 +1176,8 @@ func TestAStartQuestionOfClaudeGetsNoKeys(t *testing.T) {
 		return func(o *claudeObserver) { _ = o.keys([]byte(text), func() error { return nil }) }
 	}
 	after := func(d time.Duration) func(*claudeObserver) { return func(*claudeObserver) { time.Sleep(d) } }
-	acked := func(o *claudeObserver) {
-		_ = o.r.(*fakeReport).answerers["claude_wait_1"](context.Background(), agentlink.AnswerValue{OptionID: startAnswered})
-	}
 	const (
-		ask      = "ask claude_wait_1 Claude Code waits for an answer in its terminal"
+		ask      = "ask claude_wait_1 " + claudeDialogTitle
 		withdraw = "withdraw claude_wait_1"
 	)
 	tests := []struct {
@@ -1199,7 +1196,6 @@ func TestAStartQuestionOfClaudeGetsNoKeys(t *testing.T) {
 		{name: "the question is gone at once", steps: []func(*claudeObserver){started, asks, keys("\r"), gone, after(claudeShows)}},
 		{name: "a key that does not close the question", steps: []func(*claudeObserver){started, asks, message, keys("\r"), after(time.Minute)}, wantCalls: []string{ask}},
 		{name: "the person moves to another option", steps: []func(*claudeObserver){started, asks, message, keys("\x1b[B"), after(time.Minute)}, wantCalls: []string{ask}},
-		{name: "the person closes the request and not the question", steps: []func(*claudeObserver){started, asks, message, after(claudeShows), acked, asks, after(time.Minute)}, wantCalls: []string{ask}},
 		{name: "the person answers after the message", steps: []func(*claudeObserver){started, asks, message, after(time.Minute), keys("\x1b[B\r"), gone, after(2 * claudeSettles), taken}, want: []string{paste, "\r"}, wantCalls: []string{ask, withdraw}},
 		{name: "the person answers before the message", steps: []func(*claudeObserver){started, asks, keys("\x1b"), gone, message, after(settled), taken}, want: []string{paste, "\r"}},
 		{name: "the person types text, which closes the question", steps: []func(*claudeObserver){started, asks, keys("2"), gone, message, after(time.Minute)}},
@@ -1312,7 +1308,8 @@ func TestClaudeObserverAsksWhenClaudeDidNotStart(t *testing.T) {
 
 			require.Equal(t, tt.want, calls)
 			for _, req := range report.requests {
-				require.ErrorIs(t, req.Validate(), nil)
+				shown, _ := withStopOption(req)
+				require.ErrorIs(t, shown.Validate(), nil)
 			}
 		})
 	}

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"time"
@@ -24,6 +23,7 @@ func agentUserAgent() string { return "Nullify-CLI/" + logger.Version }
 func addAgentHostCommands(root *cobra.Command) {
 	var code, label string
 	var makeDefault bool
+	var roots []string
 	enrollCmd := &cobra.Command{
 		Use:   "enroll",
 		Short: "Enrol this machine as an agent host",
@@ -33,12 +33,14 @@ func addAgentHostCommands(root *cobra.Command) {
 			agentHostServerRequirement,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runAgentEnroll(cmd, code, label, makeDefault)
+			return runAgentEnroll(cmd, code, label, makeDefault, roots)
 		},
 	}
 	enrollCmd.Flags().StringVar(&code, "code", "", "one-time enrolment code for a server host (from an admin)")
 	enrollCmd.Flags().StringVar(&label, "label", "", "name to show for this host (default: the hostname)")
 	enrollCmd.Flags().BoolVar(&makeDefault, "default", false, "send the sessions you start on this machine to this instance (the first enrolment is the default)")
+
+	enrollCmd.Flags().StringSliceVar(&roots, "root", nil, "a folder where Nullify may start sessions on this machine; repeat it for more")
 
 	var statusJSON bool
 	statusCmd := &cobra.Command{
@@ -133,11 +135,16 @@ func enrolmentKind(withCode bool, tok agentlink.HostToken) (string, error) {
 	return want, nil
 }
 
-func runAgentEnroll(cmd *cobra.Command, code, label string, makeDefault bool) error {
+func runAgentEnroll(cmd *cobra.Command, code, label string, makeDefault bool, roots []string) error {
 	ctx := cmd.Context()
 	store, err := agentlink.DefaultStore()
 	if err != nil {
 		return err
+	}
+	for i := range roots {
+		if roots[i], err = allowedRoot(roots[i]); err != nil {
+			return err
+		}
 	}
 	info := daemon.LocalHostInfo()
 	details := agentlink.HostDetails{Hostname: info.Hostname, Platform: info.Platform, CLIVersion: info.CLIVersion, Backends: info.Backends, Label: label}
@@ -191,15 +198,20 @@ func runAgentEnroll(cmd *cobra.Command, code, label string, makeDefault bool) er
 	}
 	if makeDefault || !enrolled(enrolments, cfg.DefaultInstance) {
 		cfg.DefaultInstance = e.Instance
-		if err := store.SaveConfig(cfg); err != nil {
-			return err
-		}
+	}
+	allowRoots(&cfg, roots)
+	if err := store.SaveConfig(cfg); err != nil {
+		return err
 	}
 	out := cmd.OutOrStdout()
 	_, _ = fmt.Fprintf(out, "Enrolled %s as %s host %s on %s.\n", info.Hostname, kind, e.HostID, e.Instance)
 	_, _ = fmt.Fprintf(out, "Backends found: %v\n", info.Backends)
 	_, _ = fmt.Fprintln(out, localSessionsLine(cfg, enrolments))
-	_, _ = fmt.Fprintln(out, "Remote session starts are off until you allow a folder: nullify agent roots add <dir>")
+	if len(cfg.AllowedRoots) == 0 {
+		_, _ = fmt.Fprintln(out, "Remote session starts are off until you allow a folder: nullify agent roots add <dir>")
+	} else {
+		_, _ = fmt.Fprintf(out, "Nullify may start sessions under: %s\n", rootsText(cfg.AllowedRoots))
+	}
 	_, _ = fmt.Fprintln(out, "Run 'nullify daemon start' (or restart it) to link this machine.")
 	return nil
 }
@@ -317,43 +329,39 @@ func newAgentRootsCmd() *cobra.Command {
 		Short: "Choose the folders where Nullify may start sessions on this machine",
 		Long:  "Remote session starts run only in a folder under an allowed root. There are no allowed roots by default.",
 	}
-	update := func(cmd *cobra.Command, fn func(agentlink.Config) agentlink.Config) error {
+	update := func(cmd *cobra.Command, change func(*agentlink.Config)) error {
 		store, err := agentlink.DefaultStore()
 		if err != nil {
+			return err
+		}
+		if err := store.UpdateConfig(change); err != nil {
 			return err
 		}
 		cfg, err := store.LoadConfig()
 		if err != nil {
 			return err
 		}
-		cfg = fn(cfg)
-		if err := store.SaveConfig(cfg); err != nil {
-			return err
-		}
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Allowed roots: %s\n", rootsText(cfg.AllowedRoots))
 		return nil
 	}
 	add := &cobra.Command{
-		Use:   "add <dir>",
-		Short: "Allow remote session starts under a folder",
-		Args:  cobra.ExactArgs(1),
+		Use:     "add [dir...]",
+		Short:   "Allow remote session starts under folders",
+		Long:    "Allow remote session starts under each folder, or under the current folder when you name none. The daemon uses the change at once.",
+		Example: "  nullify agent roots add\n  nullify agent roots add ~/work ~/src",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			dir, err := filepath.Abs(args[0])
-			if err != nil {
-				return err
+			if len(args) == 0 {
+				args = []string{"."}
 			}
-			if dir, err = filepath.EvalSymlinks(dir); err != nil {
-				return fmt.Errorf("allowed root %s: %w", args[0], err)
-			}
-			if st, err := os.Stat(dir); err != nil || !st.IsDir() {
-				return fmt.Errorf("allowed root %s is not a folder", dir)
-			}
-			return update(cmd, func(c agentlink.Config) agentlink.Config {
-				if !slices.Contains(c.AllowedRoots, dir) {
-					c.AllowedRoots = append(c.AllowedRoots, dir)
+			roots := make([]string, 0, len(args))
+			for _, arg := range args {
+				root, err := allowedRoot(arg)
+				if err != nil {
+					return err
 				}
-				return c
-			})
+				roots = append(roots, root)
+			}
+			return update(cmd, func(cfg *agentlink.Config) { allowRoots(cfg, roots) })
 		},
 	}
 	remove := &cobra.Command{
@@ -366,9 +374,8 @@ func newAgentRootsCmd() *cobra.Command {
 				return err
 			}
 			resolved, rerr := filepath.EvalSymlinks(dir)
-			return update(cmd, func(c agentlink.Config) agentlink.Config {
-				c.AllowedRoots = slices.DeleteFunc(c.AllowedRoots, func(r string) bool { return r == dir || (rerr == nil && r == resolved) })
-				return c
+			return update(cmd, func(cfg *agentlink.Config) {
+				cfg.AllowedRoots = slices.DeleteFunc(cfg.AllowedRoots, func(r string) bool { return r == dir || (rerr == nil && r == resolved) })
 			})
 		},
 	}
@@ -377,7 +384,7 @@ func newAgentRootsCmd() *cobra.Command {
 		Short: "List the allowed roots",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return update(cmd, func(c agentlink.Config) agentlink.Config { return c })
+			return update(cmd, func(*agentlink.Config) {})
 		},
 	}
 	root.AddCommand(add, remove, list)

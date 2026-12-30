@@ -1,21 +1,16 @@
 package daemon
 
 import (
-	"bufio"
 	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/nullify-platform/cli/internal/agentlink"
 	"github.com/nullify-platform/cli/internal/agentwire"
@@ -45,30 +40,8 @@ const (
 	// a known safe read, so that every change reaches the owner as a request.
 	codexApprovalPolicy = "untrusted"
 	codexSandbox        = "workspace-write"
-	codexCallTimeout    = 60 * time.Second
-	codexMaxLine        = 8 << 20
 	codexMaxOutput      = 16 << 10
-	codexMethodMissing  = -32601
 )
-
-var errCodexClosed = errors.New("codex app-server closed")
-
-type codexMessage struct {
-	ID     json.RawMessage `json:"id,omitempty"`
-	Method string          `json:"method,omitempty"`
-	Params json.RawMessage `json:"params,omitempty"`
-	Result json.RawMessage `json:"result,omitempty"`
-	Error  *codexRPCError  `json:"error,omitempty"`
-}
-
-type codexRPCError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-}
-
-func (e *codexRPCError) Error() string {
-	return "codex app-server error " + strconv.Itoa(e.Code) + ": " + e.Message
-}
 
 type codexItem struct {
 	Type             string            `json:"type"`
@@ -151,35 +124,27 @@ type codexOpen struct {
 // codexDriver runs `codex app-server` for one session.
 type codexDriver struct {
 	browserURL      string
+	gatewayURL      string
+	instructions    string
 	skipPermissions bool
 	argv            []string
 	cwd             string
 	model           string
 	env             []string
+	self            []string
 
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stderr bytes.Buffer
-	r      Report
-
-	writeMu sync.Mutex
+	run  *agentRun
+	peer *rpcPeer
+	r    Report
 
 	mu       sync.Mutex
-	nextID   int64
-	pending  map[string]chan codexMessage
 	threadID string
 	turnID   string
 	streamed map[string]bool
 	titles   map[string]string
 	// changes are the file changes of each fileChange item that started.
-	changes  map[string][]codexFileChange
-	open     map[string]codexOpen
-	readDone chan struct{}
-	stopped  bool
-	waitOnce sync.Once
-	waitErr  error
-	// exited is true once Wait collected the exit of the app server.
-	exited bool
+	changes map[string][]codexFileChange
+	open    map[string]codexOpen
 }
 
 func (s *Server) newCodexDriver(req CreateSessionRequest, id string) (Driver, error) {
@@ -198,49 +163,37 @@ func (s *Server) newCodexDriver(req CreateSessionRequest, id string) (Driver, er
 		}
 	}
 	argv := s.wrapViaGateway(req.ViaGateway, "codex", []string{"codex", "app-server"})
-	driver := newCodexAppServer(argv, req.WorkDir, req.Model, buildSessionEnv(baseEnv, mergeEnv(req.Env, extra)))
+	driver := newCodexAppServer(s.self, argv, req.WorkDir, req.Model, buildSessionEnv(baseEnv, mergeEnv(req.Env, extra)))
 	driver.skipPermissions = req.SkipPermissions
 	if browser := s.sessionBrowser(id); browser != nil {
 		driver.browserURL = browser.url
 	}
+	driver.gatewayURL, driver.instructions = s.guestGateway()
 	return driver, nil
 }
 
-func newCodexAppServer(argv []string, cwd, model string, env []string) *codexDriver {
+func newCodexAppServer(self, argv []string, cwd, model string, env []string) *codexDriver {
 	return &codexDriver{
+		self:     self,
 		argv:     argv,
 		cwd:      cwd,
 		model:    model,
 		env:      env,
-		pending:  map[string]chan codexMessage{},
 		streamed: map[string]bool{},
 		titles:   map[string]string{},
 		changes:  map[string][]codexFileChange{},
 		open:     map[string]codexOpen{},
-		readDone: make(chan struct{}),
 	}
 }
 
 func (d *codexDriver) Start(ctx context.Context, r Report) error {
 	d.r = r
-	cmd := exec.Command(d.argv[0], d.argv[1:]...)
-	cmd.Dir = d.cwd
-	cmd.Env = d.env
-	cmd.Stderr = &capped{buf: &d.stderr, max: codexMaxOutput}
-	configureProcessGroup(cmd)
-	stdin, err := cmd.StdinPipe()
+	run, err := startAgentRun(d.self, processSpec{argv: d.argv, dir: d.cwd, env: d.env})
 	if err != nil {
-		return fmt.Errorf("codex stdin: %w", err)
+		return err
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return fmt.Errorf("codex stdout: %w", err)
-	}
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start codex app-server: %w; check the codex installation", err)
-	}
-	d.cmd, d.stdin = cmd, stdin
-	go d.read(stdout)
+	d.run, d.peer = run, newRPCPeer("", run.proc.stdin, d.handle)
+	go d.peer.read(run.proc.stdout)
 
 	if _, err := d.call(ctx, codexInitialize, map[string]any{
 		"clientInfo":   map[string]any{"name": "nullify_daemon", "title": "Nullify daemon", "version": "1"},
@@ -249,13 +202,22 @@ func (d *codexDriver) Start(ctx context.Context, r Report) error {
 		_ = d.Stop(true)
 		return err
 	}
-	if err := d.notify(codexInitialized); err != nil {
+	if err := d.peer.notify(codexInitialized, nil); err != nil {
 		_ = d.Stop(true)
 		return err
 	}
 	params := map[string]any{"cwd": d.cwd, "approvalPolicy": codexApprovalPolicy, "sandbox": codexSandbox}
-	if d.browserURL != "" {
-		params["config"] = map[string]any{"mcp_servers": map[string]any{browserMCPName: map[string]string{"url": d.browserURL}}}
+	servers := map[string]any{}
+	for name, url := range map[string]string{browserMCPName: d.browserURL, gatewayMCPName: d.gatewayURL} {
+		if url != "" {
+			servers[name] = map[string]string{"url": url}
+		}
+	}
+	if len(servers) > 0 {
+		params["config"] = map[string]any{"mcp_servers": servers}
+	}
+	if d.instructions != "" {
+		params["developerInstructions"] = d.instructions
 	}
 	if d.skipPermissions {
 		params["approvalPolicy"] = "never"
@@ -284,176 +246,69 @@ func (d *codexDriver) Start(ctx context.Context, r Report) error {
 	return nil
 }
 
+// errCodexTurn means that a message asks for another model while a turn runs.
+const errCodexTurn = ModelRefused("Codex changes its model only between turns. Send the message again when this turn ends.")
+
 // Send starts a turn, or steers the turn that runs.
-func (d *codexDriver) Send(ctx context.Context, text string) error {
+func (d *codexDriver) Send(ctx context.Context, text, model string) error {
 	d.mu.Lock()
 	thread, turn := d.threadID, d.turnID
 	d.mu.Unlock()
-	input := []map[string]any{{"type": "text", "text": text, "text_elements": []any{}}}
-	if turn != "" {
-		_, err := d.call(ctx, codexTurnSteer, map[string]any{"threadId": thread, "input": input, "expectedTurnId": turn})
+	params := map[string]any{"threadId": thread, "input": []map[string]any{{"type": "text", "text": text, "text_elements": []any{}}}}
+	switch {
+	case turn != "" && model != "":
+		return errCodexTurn
+	case turn != "":
+		params["expectedTurnId"] = turn
+		_, err := d.call(ctx, codexTurnSteer, params)
 		return err
+	case model != "":
+		params["model"] = model
 	}
-	_, err := d.call(ctx, codexTurnStart, map[string]any{"threadId": thread, "input": input})
+	_, err := d.call(ctx, codexTurnStart, params)
 	return err
 }
 
-// PID is the pid of the app server while it runs, and 0 once Wait has
-// collected its exit, because the system can then give the pid to another
-// process.
-func (d *codexDriver) PID() int {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.exited || d.cmd == nil || d.cmd.Process == nil {
-		return 0
-	}
-	return d.cmd.Process.Pid
-}
+// PID is the pid of the app server, or 0 when it does not run.
+func (d *codexDriver) PID() int { return d.run.PID() }
 
+// Wait returns when the app server ended.
 func (d *codexDriver) Wait() error {
-	d.waitOnce.Do(func() {
-		<-d.readDone
-		err := d.cmd.Wait()
-		d.mu.Lock()
-		stopped := d.stopped
-		d.exited = true
-		d.mu.Unlock()
-		if err != nil && !stopped {
-			d.waitErr = fmt.Errorf("codex app-server exited: %w: %s", err, strings.TrimSpace(d.stderr.String()))
-		}
-	})
-	return d.waitErr
-}
-
-func (d *codexDriver) Stop(force bool) error {
-	d.mu.Lock()
-	d.stopped = true
-	d.mu.Unlock()
-	if d.stdin != nil {
-		_ = d.stdin.Close()
-	}
-	if d.cmd == nil || d.cmd.Process == nil {
-		return nil
-	}
-	if !force {
-		select {
-		case <-d.readDone:
-			return nil
-		case <-time.After(200 * time.Millisecond):
-		}
-	}
-	err := terminateProcessGroup(d.cmd.Process.Pid, force, defaultStopGrace)
-	if err != nil {
-		select {
-		case <-d.readDone:
-			return nil
-		default:
-		}
-	}
-	return err
-}
-
-func (d *codexDriver) write(m codexMessage) error {
-	line, err := json.Marshal(m)
-	if err != nil {
-		return fmt.Errorf("encode codex message: %w", err)
-	}
-	d.writeMu.Lock()
-	defer d.writeMu.Unlock()
-	if _, err := d.stdin.Write(append(line, '\n')); err != nil {
-		return fmt.Errorf("write to codex app-server: %w", err)
+	if err := d.run.Wait(); err != nil {
+		return fmt.Errorf("codex app-server: %w", err)
 	}
 	return nil
 }
 
-func (d *codexDriver) notify(method string) error {
-	return d.write(codexMessage{Method: method})
-}
+// Stop ends the app server.
+func (d *codexDriver) Stop(force bool) error { return d.run.Stop(force, d.peer.closed) }
 
 func (d *codexDriver) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	raw, err := json.Marshal(params)
-	if err != nil {
-		return nil, fmt.Errorf("encode %s: %w", method, err)
-	}
-	d.mu.Lock()
-	d.nextID++
-	id := strconv.FormatInt(d.nextID, 10)
-	reply := make(chan codexMessage, 1)
-	d.pending[id] = reply
-	d.mu.Unlock()
-	defer func() {
-		d.mu.Lock()
-		delete(d.pending, id)
-		d.mu.Unlock()
-	}()
-
-	if err := d.write(codexMessage{ID: json.RawMessage(id), Method: method, Params: raw}); err != nil {
-		return nil, err
-	}
-	timer := time.NewTimer(codexCallTimeout)
-	defer timer.Stop()
-	select {
-	case m := <-reply:
-		if m.Error != nil {
-			return nil, fmt.Errorf("%s: %w", method, m.Error)
-		}
-		return m.Result, nil
-	case <-d.readDone:
-		return nil, fmt.Errorf("%s: %w", method, errCodexClosed)
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-timer.C:
-		return nil, fmt.Errorf("%s: no reply from codex in %s", method, codexCallTimeout)
-	}
+	return d.peer.call(ctx, method, params, rpcCallTimeout)
 }
 
-func (d *codexDriver) read(stdout io.Reader) {
-	defer close(d.readDone)
-	br := bufio.NewReaderSize(stdout, 64<<10)
-	for {
-		line, err := br.ReadBytes('\n')
-		if line = bytes.TrimSpace(line); len(line) > 0 && len(line) <= codexMaxLine {
-			var m codexMessage
-			if json.Unmarshal(line, &m) == nil {
-				d.handle(m)
-			}
-		}
-		if err != nil {
-			return
-		}
-	}
-}
-
-func (d *codexDriver) handle(m codexMessage) {
-	switch {
-	case m.Method == "" && len(m.ID) > 0:
-		d.mu.Lock()
-		reply := d.pending[string(m.ID)]
-		d.mu.Unlock()
-		if reply != nil {
-			reply <- m
-		}
-	case len(m.ID) > 0:
+func (d *codexDriver) handle(m peerMessage) {
+	if len(m.ID) > 0 {
 		d.serverRequest(m)
-	default:
-		d.notification(m)
+		return
 	}
+	d.notification(m)
 }
 
-func (d *codexDriver) serverRequest(m codexMessage) {
+func (d *codexDriver) serverRequest(m peerMessage) {
 	switch m.Method {
 	case codexCommandApproval, codexFileApproval, codexPermApproval:
 		d.approval(m)
 	default:
 		d.r.Output(fmt.Sprintf("\n[codex asked %s, which the Nullify daemon cannot answer yet]\n", m.Method))
-		_ = d.write(codexMessage{ID: m.ID, Error: &codexRPCError{Code: codexMethodMissing, Message: "the Nullify daemon does not support " + m.Method}})
+		_ = d.peer.refuse(m.ID, "the Nullify daemon does not support "+m.Method)
 	}
 }
 
-func (d *codexDriver) approval(m codexMessage) {
+func (d *codexDriver) approval(m peerMessage) {
 	var p codexApproval
 	if err := json.Unmarshal(m.Params, &p); err != nil {
-		_ = d.write(codexMessage{ID: m.ID, Error: &codexRPCError{Code: codexMethodMissing, Message: "unreadable approval request"}})
+		_ = d.peer.refuse(m.ID, "unreadable approval request")
 		return
 	}
 	options, decisions := codexOptions(p.AvailableDecisions)
@@ -510,7 +365,7 @@ func (d *codexDriver) approval(m codexMessage) {
 		d.mu.Lock()
 		delete(d.open, requestID)
 		d.mu.Unlock()
-		return d.write(codexMessage{ID: m.ID, Result: mustJSON(map[string]json.RawMessage{"decision": decision})})
+		return d.peer.reply(m.ID, map[string]json.RawMessage{"decision": decision})
 	})
 }
 
@@ -620,7 +475,7 @@ func decisionName(raw json.RawMessage) string {
 	return name
 }
 
-func (d *codexDriver) notification(m codexMessage) {
+func (d *codexDriver) notification(m peerMessage) {
 	switch m.Method {
 	case codexTurnStarted:
 		var n struct {

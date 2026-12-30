@@ -53,6 +53,8 @@ var streamSpecs = []StreamSpec{
 	{Kind: StreamCDP, Input: InputController, Messages: true, FramesPerSec: MaxCDPFramesPerSec - 1, MaxFramesPerSec: MaxCDPFramesPerSec, checkTarget: checkPageTarget},
 	{Kind: StreamShell, Input: InputOpener, Endable: true, FramesPerSec: MaxPTYFramesPerSec, MaxFramesPerSec: MaxPTYFramesPerSec + 2, checkTarget: checkShellTarget},
 	{Kind: StreamFS, SandboxOnly: true, Input: InputDrivers, Messages: true, FramesPerSec: MaxPTYFramesPerSec, MaxFramesPerSec: MaxPTYFramesPerSec + 2, checkTarget: checkNoTarget},
+	{Kind: StreamBrowser, Input: InputOpener, Messages: true, Endable: true, FramesPerSec: MaxCDPFramesPerSec - 1, MaxFramesPerSec: MaxCDPFramesPerSec, checkTarget: checkTabTarget},
+	{Kind: StreamTabs, Input: InputOpener, Messages: true, FramesPerSec: MaxTabsFramesPerSec, MaxFramesPerSec: MaxTabsFramesPerSec + 2, checkTarget: checkNoTarget},
 }
 
 // StreamKinds lists every stream kind.
@@ -109,7 +111,10 @@ func (s StreamSpec) checkInteractive(interactive bool) error {
 // Capabilities lists what a host may offer for a session: each stream kind,
 // and the commands that not every session takes. Every host takes the other
 // commands.
-var Capabilities = append(streamKinds(), CommandPause, CommandTakeover)
+var Capabilities = append(streamKinds(), CommandPause, CommandTakeover, CapabilityModel)
+
+// CapabilityModel means that the session takes the Model of a message command.
+const CapabilityModel = "model"
 
 // OfferedCapabilities returns the capabilities in listed that a host of kind
 // hostKind may offer, sorted and each once. It leaves out a capability that
@@ -143,9 +148,17 @@ func checkPortTarget(target string) error {
 func checkPageTarget(target string) error { return requireField("target", target) }
 
 func checkShellTarget(target string) error {
+	return checkNumberTarget(StreamShell, target, MaxShellsPerPerson)
+}
+
+func checkTabTarget(target string) error {
+	return checkNumberTarget(StreamBrowser, target, MaxTabsPerPerson)
+}
+
+func checkNumberTarget(kind, target string, limit int) error {
 	n, err := strconv.Atoi(target)
-	if err != nil || n < 1 || n > MaxShellsPerPerson || strconv.Itoa(n) != target {
-		return invalid("shell target %q must be a number from 1 to %d", target, MaxShellsPerPerson)
+	if err != nil || n < 1 || n > limit || strconv.Itoa(n) != target {
+		return invalid("%s target %q must be a number from 1 to %d", kind, target, limit)
 	}
 	return nil
 }

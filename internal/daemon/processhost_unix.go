@@ -411,23 +411,18 @@ func requestFiles(oob []byte) ([]*os.File, error) {
 	return files, nil
 }
 
-func closeFiles(files []*os.File) {
-	for _, f := range files {
-		_ = f.Close()
-	}
-}
-
 // startInProcessHost asks the process host at sock to start a command with
 // files as its stdin, stdout and stderr. The command ends when the connection
-// closes. The decoder gives the processReply of its end.
-func startInProcessHost(sock string, req processRequest, files ...int) (*net.UnixConn, *json.Decoder, error) {
+// closes. It returns the pid of the command, and the decoder gives the
+// processReply of its end.
+func startInProcessHost(sock string, req processRequest, files ...int) (*net.UnixConn, *json.Decoder, int, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
-		return nil, nil, fmt.Errorf("encode the command: %w", err)
+		return nil, nil, 0, fmt.Errorf("encode the command: %w", err)
 	}
 	conn, err := net.Dial("unix", sock)
 	if err != nil {
-		return nil, nil, fmt.Errorf("reach the process host of this session: %w", err)
+		return nil, nil, 0, fmt.Errorf("reach the process host of this session: %w", err)
 	}
 	uc := conn.(*net.UnixConn)
 	head := binary.BigEndian.AppendUint32(nil, uint32(len(body)))
@@ -437,20 +432,20 @@ func startInProcessHost(sock string, req processRequest, files ...int) (*net.Uni
 	}
 	if err != nil {
 		_ = uc.Close()
-		return nil, nil, fmt.Errorf("send the command to the process host: %w", err)
+		return nil, nil, 0, fmt.Errorf("send the command to the process host: %w", err)
 	}
 
 	dec := json.NewDecoder(uc)
 	var started processReply
 	if err := dec.Decode(&started); err != nil {
 		_ = uc.Close()
-		return nil, nil, fmt.Errorf("%w: %w", errCommandNotStarted, err)
+		return nil, nil, 0, fmt.Errorf("%w: %w", errCommandNotStarted, err)
 	}
 	if started.Error != "" {
 		_ = uc.Close()
-		return nil, nil, fmt.Errorf("%w: %s", errCommandNotStarted, started.Error)
+		return nil, nil, 0, fmt.Errorf("%w: %s", errCommandNotStarted, started.Error)
 	}
-	return uc, dec, nil
+	return uc, dec, started.PID, nil
 }
 
 // RunInProcessHost asks the process host at sock to run argv with the
@@ -463,7 +458,7 @@ func RunInProcessHost(sock string, argv []string) int {
 		fmt.Fprintf(os.Stderr, "nullify: find the command folder: %v\n", err)
 		return 126
 	}
-	uc, dec, err := startInProcessHost(sock, processRequest{Argv: argv, Dir: dir, Env: os.Environ()}, 0, 1, 2)
+	uc, dec, _, err := startInProcessHost(sock, processRequest{Argv: argv, Dir: dir, Env: os.Environ()}, 0, 1, 2)
 	if errors.Is(err, errCommandNotStarted) {
 		fmt.Fprintf(os.Stderr, "nullify: %v\n", err)
 		return 127

@@ -101,6 +101,7 @@ type AgentStatusResponse struct {
 	Enrolled   bool              `json:"enrolled"`
 	Enrolments []EnrolmentView   `json:"enrolments"`
 	Links      []agentlink.State `json:"links"`
+	Host       HostStatus        `json:"host"`
 }
 
 // EnrolmentView is an enrolment without its token.

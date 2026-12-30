@@ -3,6 +3,7 @@ package commands
 // Decisions records the changes that the command surface check accepts.
 var Decisions = SurfaceDecisions{
 	Arguments: []ChangedArguments{
+		{Command: "nullify agent roots add", From: "<dir>", To: "[dir...]"},
 		{
 			Command: "nullify integrate",
 			From:    "<claude-code|codex|cursor|vscode|windsurf|jetbrains>",

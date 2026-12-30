@@ -1,5 +1,7 @@
 // Wire types shared with the Nullify service. Do not edit; run make fetch-agentwire.
 
+// Wire types shared with the Nullify service. Do not edit; run make fetch-agentwire.
+
 // Package agentwire holds the wire types of the Nullify agent link: the
 // messages a host (a CLI daemon on a laptop or server, or a sandbox relay)
 // and Nullify send over the Nullify WebSocket, the ACP session updates the
@@ -43,7 +45,8 @@ const (
 // message in, one message out per viewer and one call of the Nullify
 // service. A host runs at most MaxStreamsPerSession streams of a session at
 // once, of which one person has MaxStreamsPerPerson. It runs at most
-// MaxShellsPerSession shells, of which one person has MaxShellsPerPerson.
+// MaxShellsPerSession shells, of which one person has MaxShellsPerPerson. One
+// person has MaxTabsPerPerson browser tabs of their own.
 const (
 	MaxMessageBytes        = 96 * 1024
 	MaxFrameBytes          = 32 * 1024
@@ -52,17 +55,18 @@ const (
 	MaxUnackedBytes        = 1 << 20
 	MaxUpdateBytes         = 32 * 1024
 	MaxStreamDataBytes     = 22 * 1024
-	MaxStreamsPerSession   = 16
-	MaxStreamsPerPerson    = 8
-	MaxShellsPerPerson     = 4
-	MaxShellsPerSession    = 8
+	MaxStreamsPerSession   = 24
+	MaxStreamsPerPerson    = 12
+	MaxShellsPerPerson     = 8
+	MaxShellsPerSession    = 16
+	MaxTabsPerPerson       = 8
 	MaxStreamBytesPerSec   = 256 * 1024
 	MaxCDPFrameBytes       = MaxStreamDataBytes
 	MaxCDPFramesPerSec     = 5
 	MaxPTYFramesPerSec     = 10
 	CDPJPEGQuality         = 60
 	HeartbeatInterval      = 20 * time.Second
-	StreamIdleTimeout      = 2 * time.Minute
+	StreamIdleTimeout      = 10 * time.Minute
 	CommandExpiry          = 10 * time.Minute
 	HostOnlineWindow       = 90 * time.Second
 	LinkTokenLifetime      = 10 * time.Minute
@@ -72,6 +76,9 @@ const (
 	// StreamGrantRenewal is how often a viewer sends stream.join again while
 	// it views a stream.
 	StreamGrantRenewal = 30 * time.Second
+	// StreamReorderWait is how long a receiver holds the frames after a
+	// missing seq. Nullify can deliver frames out of order.
+	StreamReorderWait = 250 * time.Millisecond
 	// PresenceTTL is how long a viewer's ephemeral presence entry stays live
 	// without a refresh.
 	PresenceTTL = 60 * time.Second
@@ -276,13 +283,21 @@ var OptionKinds = []string{OptionAllowOnce, OptionAllowAlways, OptionRejectOnce,
 // terminal of the agent. A shell stream is a person's own shell in the working
 // directory of the session: its target is a number from 1 to
 // MaxShellsPerPerson. An fs stream carries an FSRequest in each input frame and
-// an FSReply in each data frame. StreamSpec holds the rules of each kind.
+// an FSReply in each data frame. A cdp stream shows the tab of the agent, or the
+// tab whose id is its target. A browser stream is a person's own tab in the
+// browser of the session: its target is a number from 1 to MaxTabsPerPerson, and
+// it carries what a cdp stream carries. A tabs stream lists the shells of the person
+// who opened it and the tabs of the session's browser: a TabsState in each data
+// frame and a TabsRequest in each input frame. StreamSpec holds the rules of
+// each kind.
 const (
 	StreamPTY      = "pty"
 	StreamPort     = "port"
 	StreamCDP      = "cdp"
 	StreamShell    = "shell"
 	StreamFS       = "fs"
+	StreamTabs     = "tabs"
+	StreamBrowser  = "browser"
 	StreamPresence = "presence"
 )
 

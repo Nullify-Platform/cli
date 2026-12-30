@@ -859,7 +859,7 @@ func remoteOverridesSummary(ctx context.Context, clientFn func(context.Context) 
 }
 
 const (
-	daemonSlashUsage = "/daemon [status | start | new <name> [--agent <agent>] | sessions]"
+	daemonSlashUsage = "/daemon [status | start | new <name> [--agent <agent>] [--approvals] | sessions]"
 )
 
 type daemonSlashDeps struct {
@@ -992,12 +992,17 @@ func runDaemonSlashNew(ctx context.Context, deps daemonSlashDeps, rest string) (
 		agentName string
 		workDir   = deps.cwd
 		extraArgs []string
+		approvals bool
 	)
 	for i := 0; i < len(tokens); i++ {
 		tok := tokens[i]
 		if tok == "--" {
 			extraArgs = append(extraArgs, tokens[i+1:]...)
 			break
+		}
+		if tok == "--approvals" {
+			approvals = true
+			continue
 		}
 		if strings.HasPrefix(tok, "-") {
 			key, val, inline := strings.Cut(tok, "=")
@@ -1047,6 +1052,8 @@ func runDaemonSlashNew(ctx context.Context, deps daemonSlashDeps, rest string) (
 		Agent:   agentName,
 		Args:    extraArgs,
 		WorkDir: workDir,
+
+		SkipPermissions: !approvals && daemon.MaySkipApprovals(agentName, ""),
 	})
 	if err != nil {
 		return tui.CommandResult{}, fmt.Errorf("create daemon session: %w", err)

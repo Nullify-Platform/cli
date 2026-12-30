@@ -114,6 +114,11 @@ type instance struct {
 	page    string
 	session string
 	notes   []string
+	// people holds the owner of each tab that a person opened.
+	people map[string]PersonTab
+
+	// opening lets one tab of a person open at a time.
+	opening sync.Mutex
 }
 
 // New returns a browser that is not started.
@@ -239,7 +244,8 @@ func start(ctx context.Context, path, profile string, persistent bool, extra ...
 		_ = os.Remove(filepath.Join(profile, portFile))
 	}
 	args := append([]string{"--headless=new", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check",
-		"--disable-dev-shm-usage", "--user-data-dir=" + profile, "--window-size=" + windowSize}, extra...)
+		"--disable-dev-shm-usage", "--user-data-dir=" + profile, "--window-size=" + windowSize,
+		"--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding"}, extra...)
 	cmd := exec.Command(path, append(args, "about:blank")...)
 	ownGroup(cmd)
 	if err := cmd.Start(); err != nil {
@@ -248,7 +254,7 @@ func start(ctx context.Context, path, profile string, persistent bool, extra ...
 		}
 		return nil, err
 	}
-	run := &instance{cmd: cmd, profile: profile, persistent: persistent, exited: make(chan struct{})}
+	run := &instance{cmd: cmd, profile: profile, persistent: persistent, exited: make(chan struct{}), people: map[string]PersonTab{}}
 	go func() {
 		_ = cmd.Wait()
 		close(run.exited)
@@ -361,13 +367,16 @@ func (r *instance) keepTab(ctx context.Context) error {
 		return nil
 	}
 	r.note("The tab that you used closed, so another one is current now.")
-	if len(pages) > 0 {
-		return r.show(ctx, pages[0].ID)
+	people := r.adopt(pages)
+	for _, p := range pages {
+		if _, taken := people[p.ID]; !taken {
+			return r.show(ctx, p.ID)
+		}
 	}
 	var opened struct {
 		TargetID string `json:"targetId"`
 	}
-	if err := r.conn.Call(ctx, "", "Target.createTarget", map[string]any{"url": "about:blank"}, &opened); err != nil {
+	if err := r.conn.Call(ctx, "", "Target.createTarget", map[string]any{"url": "about:blank", "newWindow": true}, &opened); err != nil {
 		return err
 	}
 	return r.show(ctx, opened.TargetID)

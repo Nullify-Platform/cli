@@ -55,6 +55,7 @@ const (
 	MethodSessionResize  = "session.resize"
 	MethodSessionSignal  = "session.signal"
 	MethodAgentStatus    = "agent.status"
+	MethodDaemonRestart  = "daemon.restart"
 
 	TypeSessionResize = MethodSessionResize
 	TypeSessionSignal = MethodSessionSignal

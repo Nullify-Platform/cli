@@ -438,9 +438,9 @@ type claudeObserver struct {
 	// screen, with no hook.
 	shown    claudeScreen
 	prompted bool
-	// waitSeen is set while the screen shows a question that no hook call
-	// carries.
-	waitSeen bool
+	// waiting names the question on the screen that no hook call carries, and is
+	// empty while there is none.
+	waiting string
 	// readyAt is when Claude called its first hook, or later when its question
 	// left the screen. changedAt is when the terminal last changed.
 	readyAt, changedAt time.Time
@@ -456,8 +456,8 @@ type claudeObserver struct {
 	// waitMu keeps the calls that open and close waitRequest in order.
 	waitMu sync.Mutex
 	// waitRequest is the open request that tells that Claude waits at its
-	// terminal.
-	waitRequest string
+	// terminal, and waitFor the question that it is about.
+	waitRequest, waitFor string
 
 	// newID returns the id of a new request. A session that starts again on
 	// another machine must not use an id twice.
@@ -743,13 +743,26 @@ func (o *claudeObserver) watchQuestionsLocked() {
 		o.settling = nil
 	}
 
-	seen := o.waitSeen
-	o.waitSeen = o.waitsLocked()
-	if o.waitSeen && !seen {
+	seen := o.waiting
+	o.waiting = o.waitingLocked()
+	if now := o.waiting; now != "" && now != seen {
 		time.AfterFunc(claudeShows, func() {
-			o.askWait("Claude Code asks a question in its terminal, and messages wait for the answer. Open the terminal of the session and answer it.", o.waitsLocked)
+			o.askWait("Claude Code asks a question in its terminal, and messages wait for the answer. Open the terminal of the session and answer it.",
+				func() bool { return o.waiting == now && o.waitsLocked() })
 		})
 	}
+}
+
+// waitingLocked names the question on the screen that no hook call carries. A
+// question whose answers Nullify cannot read has the name of its state alone.
+func (o *claudeObserver) waitingLocked() string {
+	if !o.waitsLocked() {
+		return ""
+	}
+	if d, ok := o.shown.dialog(); ok && !o.prompted {
+		return d.key()
+	}
+	return claudeWaitsTitle
 }
 
 // checkAnswers closes the requests of the questions that the terminal answered.
@@ -1210,6 +1223,15 @@ const claudeShows = 2 * time.Second
 // startAnswered is the only option of a request that only the terminal answers.
 const startAnswered = "answered"
 
+// startDialogLocked returns the question that Claude shows before it takes its
+// first message, when Nullify can give its answers to a person.
+func (o *claudeObserver) startDialogLocked() (claudeDialog, bool) {
+	if o.prompted || !o.waitsLocked() {
+		return claudeDialog{}, false
+	}
+	return o.shown.dialog()
+}
+
 // checkStarted opens a start request when Claude still waits at a question of
 // its own, or does not call the hooks.
 func (o *claudeObserver) checkStarted() {
@@ -1224,8 +1246,10 @@ func startAnsweredOptions() []agentwire.RequestOption {
 }
 
 // askWait opens a request that says that Claude waits for a person at its
-// terminal, when waits reports so with the lock held. The answer to it only
-// closes the request: it presses no key.
+// terminal, when waits reports so with the lock held. When the screen shows a
+// start question with a list of answers, the request offers these and the
+// answer goes to the terminal. Else the answer only closes the request: it
+// presses no key.
 func (o *claudeObserver) askWait(question string, waits func() bool) {
 	o.waitMu.Lock()
 	defer o.waitMu.Unlock()
@@ -1235,19 +1259,47 @@ func (o *claudeObserver) askWait(question string, waits func() bool) {
 		o.mu.Unlock()
 		return
 	}
-	id := o.newID("claude_wait")
-	o.waitRequest = id
+	dialog, answers := o.startDialogLocked()
+	kind := "claude_wait"
+	if answers && dialog.asksConsent() {
+		kind = claudeConsentID
+	}
+	id := o.newID(kind)
+	o.waitRequest, o.waitFor = id, o.waiting
+	if o.waiting == "" && o.asksLocked() {
+		o.waitFor = claudeWaitsTitle
+	}
 	o.mu.Unlock()
 
+	closed := func() {
+		if o.waitRequest == id {
+			o.waitRequest = ""
+		}
+	}
+	if answers {
+		r.Ask(dialogRequest(id, dialog, o.s.sessionOwner(o.id)), func(ctx context.Context, v agentlink.AnswerValue) error {
+			if err := o.answerDialog(ctx, dialog, v); err != nil {
+				return err
+			}
+			o.mu.Lock()
+			closed()
+			o.waiting = ""
+			o.mu.Unlock()
+			if dialog.asksConsent() {
+				o.s.rememberConsent(v.OptionID == fmt.Sprintf("option_%d", dialog.accepts()+1))
+			}
+			time.AfterFunc(claudeStarts, o.checkStarted)
+			return nil
+		})
+		return
+	}
 	r.Ask(agentwire.Request{
 		RequestID: id, Kind: agentwire.RequestQuestion, Title: claudeWaitsTitle, Question: question,
 		AnswerType: agentwire.AnswerSingleChoice, Options: startAnsweredOptions(),
 	}, func(context.Context, agentlink.AnswerValue) error {
 		o.mu.Lock()
 		defer o.mu.Unlock()
-		if o.waitRequest == id {
-			o.waitRequest = ""
-		}
+		closed()
 		return nil
 	})
 }
@@ -1258,7 +1310,8 @@ func (o *claudeObserver) closeWait() {
 	defer o.waitMu.Unlock()
 	o.mu.Lock()
 	r, id := o.r, o.waitRequest
-	if id == "" || !o.done && (!o.started || o.waitsLocked()) {
+	same := o.waitFor == o.waiting && (!o.started || o.waitsLocked())
+	if id == "" || !o.done && same {
 		o.mu.Unlock()
 		return
 	}
@@ -1301,7 +1354,7 @@ const maxClaudeScreen = 16 << 10
 // channels, until the agent can write to the terminal.
 func (o *claudeObserver) output(p []byte) {
 	o.mu.Lock()
-	waited, asked := o.waitSeen, o.startAsksLocked()
+	asked := o.startAsksLocked()
 	o.shown.write(p)
 	o.changedAt = time.Now()
 	o.watchQuestionsLocked()
@@ -1309,7 +1362,7 @@ func (o *claudeObserver) output(p []byte) {
 	if len(o.queue) > 0 && o.idle && o.prompted {
 		o.flushAfterLocked(claudeSettles)
 	}
-	answered := waited && !o.waitSeen
+	answered := o.waitRequest != "" && o.waiting != o.waitFor
 	if asked && !o.startAsksLocked() {
 		o.readyAt = o.changedAt
 	}
@@ -1372,7 +1425,7 @@ func addScreen(screen *strings.Builder, output []byte) string {
 
 // claudeAsks matches the keys that a question of Claude Code shows, without
 // the spaces, in the last claudeAsksLines lines of the screen.
-var claudeAsks = regexp.MustCompile(`(?i)entertoconfirm|esctodecline|esctocancel`)
+var claudeAsks = regexp.MustCompile(`(?i)enterto(?:confirm|continue)|esctodecline|esctocancel`)
 
 // claudeAsksLines leaves out the input box, which can hold the same words.
 const claudeAsksLines = 2

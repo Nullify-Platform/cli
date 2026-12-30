@@ -7,8 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nullify-platform/cli/internal/agentbrowser"
@@ -117,4 +120,129 @@ func TestSessionBrowserTabs(t *testing.T) {
 	last := call("Target.closeTarget", map[string]string{"targetId": second.Active})
 	require.NotEmpty(t, last.Active)
 	require.NotEqual(t, second.Active, last.Active)
+}
+
+// listedBrowser is a browser with tabs that runs no Chrome.
+type listedBrowser struct {
+	SessionBrowser
+	mu   sync.Mutex
+	tabs []agentbrowser.Tab
+}
+
+func (b *listedBrowser) Tabs(context.Context) ([]agentbrowser.Tab, string, bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.tabs), "agent", true, nil
+}
+
+func (b *listedBrowser) ClosePersonTab(_ context.Context, tab agentbrowser.PersonTab) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.tabs = slices.DeleteFunc(b.tabs, func(t agentbrowser.Tab) bool { return t.Person == tab })
+	return nil
+}
+
+type localWithBrowser struct {
+	*fakeLocal
+	browser SessionBrowser
+}
+
+func (l localWithBrowser) SessionBrowser(string) (SessionBrowser, error) { return l.browser, nil }
+
+func TestTabsStreamListsWhatAPersonMayUse(t *testing.T) {
+	const agentTab = "agent"
+	tests := []struct {
+		name       string
+		ask        string
+		wantShells []string
+		wantTabs   []agentwire.BrowserTab
+		wantReply  *agentwire.TabsReply
+	}{
+		{name: "the list at the start", wantShells: []string{"1", "2"},
+			wantTabs: []agentwire.BrowserTab{{TargetID: agentTab, Title: "Docs"}, {Target: "1", TargetID: "mine"}, {TargetID: "theirs"}}},
+		{name: "a person closes a shell", ask: `{"id":"a","op":"shell.close","target":"1"}`, wantShells: []string{"2"}, wantReply: &agentwire.TabsReply{ID: "a"},
+			wantTabs: []agentwire.BrowserTab{{TargetID: agentTab, Title: "Docs"}, {Target: "1", TargetID: "mine"}, {TargetID: "theirs"}}},
+		{name: "a person closes the tab with that number, not the one of another person", ask: `{"id":"b","op":"tab.close","target":"1"}`,
+			wantShells: []string{"1", "2"}, wantReply: &agentwire.TabsReply{ID: "b"},
+			wantTabs: []agentwire.BrowserTab{{TargetID: agentTab, Title: "Docs"}, {TargetID: "theirs"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				local := newFakeLocal(nil, nil)
+				local.shells = map[string][]agentwire.ShellTab{"me": {{Target: "1"}, {Target: "2"}}, "other": {{Target: "3"}}}
+				browser := &listedBrowser{tabs: []agentbrowser.Tab{
+					{Page: cdp.Page{ID: "theirs"}, Person: agentbrowser.PersonTab{UserID: "other", N: "1"}},
+					{Page: cdp.Page{ID: agentTab, Title: "Docs"}},
+					{Page: cdp.Page{ID: "mine"}, Person: agentbrowser.PersonTab{UserID: "me", N: "1"}},
+				}}
+				frames := make(chan []byte, 64)
+				link := New(Options{Creds: Guest{SessionID: "remote-1"}, Local: localWithBrowser{fakeLocal: local, browser: browser}})
+				src := link.openTabs("work-1", "me", func(p []byte) { frames <- p })
+				defer src.Close()
+				for _, ask := range slices.DeleteFunc([]string{tt.ask}, func(s string) bool { return s == "" }) {
+					require.ErrorIs(t, src.Input(agentwire.Actor{UserID: "me"}, []byte(ask)), nil)
+				}
+
+				var state agentwire.TabsState
+				require.ErrorIs(t, json.Unmarshal(<-frames, &state), nil)
+
+				shells := []string{}
+				for _, sh := range state.Shells {
+					shells = append(shells, sh.Target)
+				}
+				require.Equal(t, tt.wantShells, shells)
+				require.ElementsMatch(t, tt.wantTabs, state.Browser.Tabs)
+				require.Equal(t, tt.wantReply, state.Reply)
+				require.Equal(t, agentTab, state.Browser.AgentTab)
+			})
+		})
+	}
+}
+
+// A person has tabs of their own beside the agent: their input never moves the
+// agent, and the tab closes with End.
+func TestPersonTabsLeaveTheAgentAlone(t *testing.T) {
+	path := os.Getenv("NULLIFY_CHROME")
+	if path == "" {
+		t.Skip("set NULLIFY_CHROME to run the browser integration test")
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 25*time.Second)
+	defer stop()
+	svc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprintln(w, "<title>mine</title><h1>page of a person</h1>")
+	}))
+	defer svc.Close()
+	browser := agentbrowser.New(agentbrowser.Options{Path: path, Held: func() bool { return false }, Logf: func(msg string) { t.Log(msg) }})
+	defer browser.Close()
+	_, err := browser.Port(ctx)
+	require.NoError(t, err)
+	agent := browser.Page()
+
+	frames, ended := make(chan bool, 64), make(chan struct{})
+	tab := agentbrowser.PersonTab{UserID: "me", N: "1"}
+	src, err := openPersonTab(ctx, browser, tab, func([]byte) {
+		select {
+		case frames <- true:
+		default:
+		}
+	}, func() { close(ended) }, func() {}, t.Logf)
+	require.NoError(t, err)
+	defer src.Close()
+	require.NoError(t, src.Input(agentwire.Actor{}, mustRaw(map[string]any{"method": "Page.navigate", "params": map[string]string{"url": svc.URL}})))
+
+	require.Eventually(t, func() bool {
+		tabs, now, running, err := browser.Tabs(ctx)
+		return err == nil && running && now == agent && slices.ContainsFunc(tabs, func(open agentbrowser.Tab) bool { return open.Person == tab && open.Title == "mine" })
+	}, 10*time.Second, 100*time.Millisecond)
+	require.True(t, <-frames)
+	require.Equal(t, agent, browser.Page())
+
+	src.(EndableSource).End()
+	<-ended
+	require.Eventually(t, func() bool {
+		tabs, _, _, err := browser.Tabs(ctx)
+		return err == nil && len(tabs) == 1 && tabs[0].ID == agent
+	}, 5*time.Second, 100*time.Millisecond)
 }

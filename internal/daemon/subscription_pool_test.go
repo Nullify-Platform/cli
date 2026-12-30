@@ -49,7 +49,7 @@ func TestSubscriptionPoolLinkedSessions(t *testing.T) {
 		if backend == "codex" {
 			env = sess.drv.(*codexDriver).env
 		} else {
-			env = sess.cmd.Env
+			env = sess.proc.spec.env
 		}
 		require.Contains(t, env, want)
 		require.NotContains(t, env, "OPENAI_API_KEY=ambient")
@@ -63,7 +63,7 @@ func TestSubscriptionPoolLinkedSessions(t *testing.T) {
 	start("S3", "codex", "CODEX_HOME="+filepath.Join(base, "codex", "c"))
 	require.NoError(t, srv.StopSession(second.journal.Info().ID, true))
 	start("S4", "claude-code", b)
-	require.Contains(t, first.cmd.Env, a)
+	require.Contains(t, first.proc.spec.env, a)
 
 	require.NoError(t, os.WriteFile(filepath.Join(srv.baseDir, "sessions", "nl-blocked"), nil, 0600))
 	_, failed := launch("BLOCKED", "claude-code")
@@ -84,7 +84,7 @@ func TestSubscriptionPoolLinkedSessions(t *testing.T) {
 	require.NoError(t, err)
 	sess, err := srv.lookupSession(local.ID)
 	require.NoError(t, err)
-	require.Contains(t, sess.cmd.Env, "CLAUDE_CONFIG_DIR=/unrelated")
+	require.Contains(t, sess.proc.spec.env, "CLAUDE_CONFIG_DIR=/unrelated")
 }
 
 func TestSubscriptionPoolScope(t *testing.T) {

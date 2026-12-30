@@ -68,7 +68,8 @@ func TestGuestBrowserToolsReachClaudeCode(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Empty(t, host.Command(t.Context(), "work-1", agentwire.Command{Kind: tt.command, Actor: owner}))
+			code, _ := host.Command(t.Context(), "work-1", agentwire.Command{Kind: tt.command, Actor: owner})
+			require.Empty(t, code)
 
 			res, err := c.CallTool(t.Context(), mcp.CallToolRequest{Params: mcp.CallToolParams{Name: "browser_open_app", Arguments: map[string]any{"port": 3000}}})
 

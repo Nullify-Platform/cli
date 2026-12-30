@@ -135,7 +135,7 @@ func TestNullifyDriverMapsRecordedFrames(t *testing.T) {
 			r := &recordedReport{answer: tt.answer}
 
 			require.ErrorIs(t, drv.Start(context.Background(), r), nil)
-			require.ErrorIs(t, drv.Send(context.Background(), "hello"), nil)
+			require.ErrorIs(t, drv.Send(context.Background(), "hello", ""), nil)
 			for _, name := range tt.frames {
 				agent.events <- chatFrame(t, name)
 			}
@@ -216,7 +216,7 @@ func TestNullifyDriverShowsItsSetupAndRunsPromptHooks(t *testing.T) {
 			r := &recordedReport{}
 
 			require.ErrorIs(t, drv.Start(context.Background(), r), nil)
-			require.ErrorIs(t, drv.Send(context.Background(), "hello"), tt.wantSend)
+			require.ErrorIs(t, drv.Send(context.Background(), "hello", ""), tt.wantSend)
 			for _, name := range tt.frames {
 				agent.events <- chatFrame(t, name)
 			}

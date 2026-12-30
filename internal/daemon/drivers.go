@@ -86,7 +86,7 @@ const ReasonNotice = "notice"
 type ProcessHost func(path string, args []string) (string, []string, error)
 
 // driverFor returns the driver of a headless backend, or nil for a terminal
-// process. Codex, Cursor and Antigravity run headless unless the caller asks
+// process. Codex, Cursor, Antigravity and Devin run headless unless the caller asks
 // for a terminal; the Nullify agent always runs in process.
 func (s *Server) driverFor(req CreateSessionRequest, id string) (Driver, error) {
 	if strings.TrimSpace(req.Command) != "" {
@@ -104,7 +104,7 @@ func (s *Server) driverFor(req CreateSessionRequest, id string) (Driver, error) 
 		if req.PTY {
 			return nil, nil
 		}
-		return s.newPrintDriver(req, id)
+		return s.newACPDriver(req, id)
 	default:
 		return nil, nil
 	}

@@ -54,7 +54,7 @@ func replayCodex(path string) int {
 		if !in.Scan() {
 			return 4
 		}
-		var want, got codexMessage
+		var want, got peerMessage
 		_ = json.Unmarshal(rec.Msg, &want)
 		_ = json.Unmarshal(in.Bytes(), &got)
 		if got.Method == codexThreadStart {
@@ -190,11 +190,11 @@ func TestCodexDriverReplaysRecordedTurn(t *testing.T) {
 			fixture, err := filepath.Abs(tt.fixture)
 			require.ErrorIs(t, err, nil)
 			t.Setenv(codexReplayEnv, fixture)
-			drv := newCodexAppServer([]string{os.Args[0], "-test.run=^TestCodexReplayProcess$"}, t.TempDir(), "", os.Environ())
+			drv := newCodexAppServer([]string{os.Args[0], "daemon"}, []string{os.Args[0], "-test.run=^TestCodexReplayProcess$"}, t.TempDir(), "", os.Environ())
 			r := &recordedReport{answer: tt.answer}
 
 			require.ErrorIs(t, drv.Start(context.Background(), r), nil)
-			require.ErrorIs(t, drv.Send(context.Background(), tt.prompt), nil)
+			require.ErrorIs(t, drv.Send(context.Background(), tt.prompt, ""), nil)
 			require.Eventually(t, func() bool {
 				r.mu.Lock()
 				defer r.mu.Unlock()

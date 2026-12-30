@@ -128,13 +128,14 @@ func TestDesktopIPCServesAgentRoutes(t *testing.T) {
 		Requests:  []PendingRequest{{Request: agentwire.Request{RequestID: "r1", Kind: agentwire.RequestPermission, Title: "Bash", AnswerType: agentwire.AnswerSingleChoice}, CreatedAt: created}},
 		CreatedAt: created, UpdatedAt: created,
 	}}
-	status := AgentStatusResponse{Enrolled: true, Enrolments: []EnrolmentView{{Instance: "acme.nullify.ai", HostID: "host-1", Kind: "laptop", ExpiresAt: created}}, Links: []agentlink.State{{Phase: agentlink.PhaseConnected, Instance: "acme.nullify.ai", HostID: "host-1", Kind: "laptop"}}}
+	status := AgentStatusResponse{Enrolled: true, Enrolments: []EnrolmentView{{Instance: "acme.nullify.ai", HostID: "host-1", Kind: "laptop", ExpiresAt: created}}, Links: []agentlink.State{{Phase: agentlink.PhaseConnected, Instance: "acme.nullify.ai", HostID: "host-1", Kind: "laptop"}},
+		Host: HostStatus{Version: "3.2.0", Backends: []string{"nullify"}, RequiresApprovals: true, AllowedRoots: []string{"/work"}, Running: []string{"work-1"}, Restart: restartBinary}}
 	tests := []struct {
 		path string
 		want string
 	}{
 		{path: "/v1/agent/sessions", want: `{"sessions":[{"id":"work-1","name":"work-1","agent":"claude-code","status":"waiting_approval","waiting":true,"workDir":"/work/app","remoteId":"remote-1","originKind":"cli","requests":[{"id":"r1","kind":"permission","title":"Bash","answerType":"single_choice","createdAt":"2026-12-20T01:02:03Z"}],"createdAt":"2026-12-20T01:02:03Z","updatedAt":"2026-12-20T01:02:03Z"}]}`},
-		{path: "/v1/agent/status", want: `{"enrolled":true,"enrolments":[{"instance":"acme.nullify.ai","hostId":"host-1","kind":"laptop","expiresAt":"2026-12-20T01:02:03Z"}],"links":[{"phase":"connected","instance":"acme.nullify.ai","hostId":"host-1","kind":"laptop"}]}`},
+		{path: "/v1/agent/status", want: `{"enrolled":true,"enrolments":[{"instance":"acme.nullify.ai","hostId":"host-1","kind":"laptop","expiresAt":"2026-12-20T01:02:03Z"}],"links":[{"phase":"connected","instance":"acme.nullify.ai","hostId":"host-1","kind":"laptop"}],"host":{"version":"3.2.0","backends":["nullify"],"requiresApprovals":true,"allowedRoots":["/work"],"running":["work-1"],"restart":"a new version is installed"}}`},
 	}
 	srv, err := NewDesktopIPCServer(DesktopIPCPathsInDir(t.TempDir()), DesktopIPCOptions{
 		AgentSessions: func() []SessionInfo { return infos },

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -42,6 +43,7 @@ type nullifyDriver struct {
 	done  chan struct{}
 
 	mu      sync.Mutex
+	model   string
 	texts   map[string]string
 	actions map[string]bool
 	stopped bool
@@ -70,6 +72,7 @@ func newNullifyChat(open NullifyAgentFactory, start NullifyStart, host *processH
 	return &nullifyDriver{
 		open:    open,
 		start:   start,
+		model:   start.Model,
 		host:    host,
 		ctx:     ctx,
 		cancel:  cancel,
@@ -111,7 +114,11 @@ func (d *nullifyDriver) notices(texts []string) {
 
 // Send sends text to the agent after the UserPromptSubmit hooks. A hook can
 // add to the text or block it.
-func (d *nullifyDriver) Send(ctx context.Context, text string) error {
+func (d *nullifyDriver) Send(ctx context.Context, text, model string) error {
+	d.mu.Lock()
+	d.model = cmp.Or(model, d.model)
+	model = d.model
+	d.mu.Unlock()
 	d.r.Update(agentwire.SessionUpdate{SessionUpdate: agentwire.UpdateUserMessage, Content: &agentwire.ContentBlock{Type: "text", Text: text}})
 	d.r.Output("\n> " + text + "\n")
 	if d.hooks != nil {
@@ -123,7 +130,7 @@ func (d *nullifyDriver) Send(ctx context.Context, text string) error {
 		}
 		text = sent
 	}
-	return d.agent.SendMessage(ctx, chat.Message{RequestID: ulid.Make().String(), Text: text, ModelID: d.start.Model})
+	return d.agent.SendMessage(ctx, chat.Message{RequestID: ulid.Make().String(), Text: text, ModelID: model})
 }
 
 // PID is the pid of the process host that runs the agent's commands, or 0

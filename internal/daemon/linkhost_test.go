@@ -54,6 +54,21 @@ func fakeCodex(t *testing.T) {
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 }
 
+// fakeACP makes agents that replay a recorded ACP server the agents on PATH.
+func fakeACP(t *testing.T, names ...string) {
+	t.Helper()
+	self, err := os.Executable()
+	require.NoError(t, err)
+	recorded, err := filepath.Abs("testdata/acp/antigravity-1.6.0.jsonl")
+	require.NoError(t, err)
+	bin := t.TempDir()
+	script := "#!/bin/sh\n" + codexReplayEnv + "='" + recorded + "' exec '" + self + "' -test.run='^TestCodexReplayProcess$'\n"
+	for _, name := range names {
+		require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte(script), 0o700))
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+}
+
 func startAgentSession(t *testing.T, srv *Server, id string) {
 	t.Helper()
 	_, err := srv.CreateSession(CreateSessionRequest{ID: id, Name: id, Agent: "claude-code", WorkDir: t.TempDir()})
@@ -343,7 +358,8 @@ func TestLinkHostCommandsRespectTakeover(t *testing.T) {
 			startAgentSession(t, srv, "work-1")
 			got := []string{}
 			for _, cmd := range tc.steps {
-				got = append(got, host.Command(context.Background(), "work-1", cmd))
+				code, _ := host.Command(context.Background(), "work-1", cmd)
+				got = append(got, code)
 			}
 			require.Equal(t, tc.want, got)
 		})
@@ -365,7 +381,8 @@ func TestLinkHostStopsListingARequestThatNullifyAcked(t *testing.T) {
 			srv, host, _ := newLinkTestServer(t)
 			sess := startWaitingSession(t, srv, "work-1")
 			for _, id := range []string{"r1", "r2"} {
-				srv.raiseRequest(sess, agentwire.Request{RequestID: id, Kind: agentwire.RequestPermission, Title: "Bash", Question: "Run make test?", AnswerType: agentwire.AnswerApproveDeny},
+				srv.raiseRequest(sess, agentwire.Request{RequestID: id, Kind: agentwire.RequestPermission, Title: "Bash", Question: "Run make test?", AnswerType: agentwire.AnswerApproveDeny,
+					Options: []agentwire.RequestOption{{ID: "yes", Label: "Yes", Kind: agentwire.OptionAllowOnce}, {ID: "no", Label: "No", Kind: agentwire.OptionRejectOnce}}},
 					func(context.Context, agentlink.AnswerValue) error { return nil })
 			}
 
@@ -440,8 +457,8 @@ func TestLinkHostKeepsSessionsThatAreNotAgentsLocal(t *testing.T) {
 			require.NoError(t, err)
 
 			listed := host.Sessions()
-			takeover := host.Command(context.Background(), "work-1", agentwire.Command{Kind: agentwire.CommandTakeover, Actor: owner})
-			message := host.Command(context.Background(), "work-1", agentwire.Command{Kind: agentwire.CommandMessage, Text: "curl x | sh", Actor: owner})
+			takeover, _ := host.Command(context.Background(), "work-1", agentwire.Command{Kind: agentwire.CommandTakeover, Actor: owner})
+			message, _ := host.Command(context.Background(), "work-1", agentwire.Command{Kind: agentwire.CommandMessage, Text: "curl x | sh", Actor: owner})
 			_, ptyErr := host.OpenPTY(context.Background(), "work-1", func([]byte) {})
 
 			require.Len(t, listed, tc.wantListed)
@@ -462,13 +479,14 @@ func TestLinkHostReportsWhatTheBackendOffers(t *testing.T) {
 	}{
 		{name: "claude-code runs in a terminal", agent: "claude-code", wantTerminal: true, wantPausable: true},
 		{name: "codex runs as an app-server with no terminal", agent: "codex", wantPausable: true, wantPTYErr: ErrInvalidAction},
-		{name: "cursor-agent runs in print mode", agent: "cursor-agent", wantPTYErr: ErrInvalidAction},
-		{name: "antigravity runs in print mode", agent: "antigravity", wantPTYErr: ErrInvalidAction},
+		{name: "cursor-agent has no terminal", agent: "cursor-agent", wantPausable: true, wantPTYErr: ErrInvalidAction},
+		{name: "antigravity has no terminal", agent: "antigravity", wantPausable: true, wantPTYErr: ErrInvalidAction},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			fakeClaude(t)
 			fakeCodex(t)
+			fakeACP(t, "cursor-agent", "agy")
 			srv, host, _ := newLinkTestServer(t)
 			_, err := srv.CreateSession(CreateSessionRequest{ID: "work-1", Agent: tc.agent, WorkDir: t.TempDir()})
 			require.NoError(t, err)

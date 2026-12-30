@@ -92,6 +92,7 @@ func (h *LinkHost) HostInfo() agentwire.HostInfo {
 			info.AllowedRoots = slices.Clone(cfg.AllowedRoots)
 		}
 	}
+	info.RequiresApprovals = h.s.RequiresApprovals()
 	return info
 }
 
@@ -159,6 +160,7 @@ func (h *LinkHost) Sessions() []agentlink.Session {
 				requests = append(requests, r.Request)
 			}
 		}
+		owner := h.shellOwner(info)
 		out = append(out, agentlink.Session{
 			LocalID:         info.ID,
 			SkipPermissions: info.SkipPermissions,
@@ -173,10 +175,11 @@ func (h *LinkHost) Sessions() []agentlink.Session {
 			Pausable:        sess.pausable(),
 			Terminal:        sess.hasTerminal(),
 			Processes:       procports.Supported(),
-			Browser:         h.s.sessionBrowser(info.ID) != nil || (!usesSessionBrowser(info.Agent) && procports.Supported()),
+			Browser:         h.s.sessionBrowser(info.ID) != nil,
+			Model:           sess.takesModel(),
 			Workspace:       h.workspace && shellsSupported,
-			ShellOwner:      info.ShellOwner,
-			MachineShell:    !h.workspace && shellsSupported && info.ShellOwner != "",
+			ShellOwner:      owner,
+			MachineShell:    !h.workspace && shellsSupported && owner != "",
 		})
 	}
 	slices.SortFunc(out, func(a, b agentlink.Session) int { return strings.Compare(a.LocalID, b.LocalID) })
@@ -303,19 +306,20 @@ func (h *LinkHost) CancelSent(localID, requestID string) error {
 }
 
 // Command runs a command that the link authorized. A taken-over session
-// refuses a message or a release from anyone but its controller.
-func (h *LinkHost) Command(_ context.Context, localID string, cmd agentwire.Command) string {
+// refuses a message or a release from anyone but its controller. It returns the
+// error code of the ack, or "", and a reason that a person can read.
+func (h *LinkHost) Command(_ context.Context, localID string, cmd agentwire.Command) (code, reason string) {
 	sess, err := h.own(localID)
 	if err != nil {
-		return agentlink.AckNotFound
+		return agentlink.AckNotFound, ""
 	}
 	info := sess.journal.Info()
 	switch cmd.Kind {
 	case agentwire.CommandMessage:
 		if info.Controller != "" && info.Controller != cmd.Actor.UserID {
-			return agentlink.AckTakenOver
+			return agentlink.AckTakenOver, ""
 		}
-		err = h.s.SendInput(localID, cmd.Text)
+		err = h.s.sendMessage(localID, cmd.Text, cmd.Model)
 	case agentwire.CommandPause:
 		err = h.s.PauseSession(localID)
 	case agentwire.CommandResume:
@@ -326,17 +330,21 @@ func (h *LinkHost) Command(_ context.Context, localID string, cmd agentwire.Comm
 		err = h.setController(sess, cmd.Actor.UserID, "taken over by "+cmd.Actor.UserID)
 	case agentwire.CommandRelease:
 		if info.Controller != "" && info.Controller != cmd.Actor.UserID {
-			return agentlink.AckTakenOver
+			return agentlink.AckTakenOver, ""
 		}
 		err = h.setController(sess, "", "released to the agent")
 	default:
-		return agentlink.AckUnsupported
+		return agentlink.AckUnsupported, ""
 	}
-	if err != nil {
+	var refused ModelRefused
+	switch {
+	case errors.As(err, &refused):
+		return agentlink.AckUnsupported, refused.Error()
+	case err != nil:
 		h.s.logf("command %s on %s: %v", cmd.Kind, localID, err)
-		return agentlink.AckFailed
+		return agentlink.AckFailed, ""
 	}
-	return ""
+	return "", ""
 }
 
 func (h *LinkHost) setController(sess *managedSession, userID, note string) error {
@@ -353,8 +361,13 @@ func (h *LinkHost) Answer(ctx context.Context, localID string, a agentwire.Answe
 	if err != nil {
 		return err
 	}
-	if _, err := h.own(localID); err != nil {
+	sess, err := h.own(localID)
+	if err != nil {
 		return err
+	}
+	owner := h.shellOwner(sess.journal.Info())
+	if strings.HasPrefix(a.RequestID, claudeConsentID) && owner != "" && a.By != owner {
+		return fmt.Errorf("%w: only the owner of this machine lets Claude Code run without approvals", ErrInvalidAction)
 	}
 	return h.s.AnswerRequest(ctx, localID, a.RequestID, value, a.Via, a.By)
 }
@@ -510,7 +523,7 @@ func (h *LinkHost) OpenShell(_ context.Context, localID, userID, n string, emit 
 		return nil, err
 	}
 	info := sess.journal.Info()
-	if !h.workspace && (userID == "" || userID != info.ShellOwner) {
+	if !h.workspace && (userID == "" || userID != h.shellOwner(info)) {
 		return nil, ErrNoWorkspace
 	}
 	if !isActiveStatus(info.Status) {
@@ -528,6 +541,42 @@ func (h *LinkHost) OpenShell(_ context.Context, localID, userID, n string, emit 
 	opened := sess.shells
 	sess.mu.Unlock()
 	return opened.Open(shellKey{userID: userID, n: n}, emit, ended)
+}
+
+// shellOwner returns the person who may open shells in a session of a machine:
+// the one who started it from Nullify, or the owner of the laptop for a session
+// that started on it.
+func (h *LinkHost) shellOwner(info SessionInfo) string {
+	return machineOwner(h.store, h.instance, info)
+}
+
+// Shells returns the running shells of a person in a session.
+func (h *LinkHost) Shells(localID, userID string) []agentwire.ShellTab {
+	if opened := h.openedShells(localID); opened != nil {
+		return opened.List(userID)
+	}
+	return nil
+}
+
+// EndShell ends shell n of a person and all that it started.
+func (h *LinkHost) EndShell(localID, userID, n string) error {
+	if _, err := h.own(localID); err != nil {
+		return err
+	}
+	if opened := h.openedShells(localID); opened != nil {
+		opened.End(shellKey{userID: userID, n: n})
+	}
+	return nil
+}
+
+func (h *LinkHost) openedShells(localID string) *shells {
+	sess, err := h.own(localID)
+	if err != nil {
+		return nil
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	return sess.shells
 }
 
 // OpenFiles serves the files of the working directory of a session until the
@@ -557,6 +606,9 @@ func (s *managedSession) pausable() bool {
 	defer s.mu.Unlock()
 	return pauseSupported && s.pid > 0
 }
+
+// takesModel reports whether a message can change the model of the agent.
+func (s *managedSession) takesModel() bool { return s.drv != nil }
 
 func (s *managedSession) hasTerminal() bool {
 	s.mu.Lock()

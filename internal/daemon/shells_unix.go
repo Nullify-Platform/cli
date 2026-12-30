@@ -9,7 +9,10 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -106,6 +109,33 @@ func (s *shells) Open(key shellKey, emit func([]byte), ended func()) (agentlink.
 	return source, nil
 }
 
+// List returns the running shells of a person, by number.
+func (s *shells) List(userID string) []agentwire.ShellTab {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tabs := []agentwire.ShellTab{}
+	for key, sh := range s.running {
+		if key.userID == userID {
+			sh.mu.Lock()
+			tabs = append(tabs, agentwire.ShellTab{Target: key.n, Title: sh.title, StartedAt: sh.started})
+			sh.mu.Unlock()
+		}
+	}
+	slices.SortFunc(tabs, func(a, b agentwire.ShellTab) int { return strings.Compare(a.Target, b.Target) })
+	return tabs
+}
+
+// End ends a shell and all that it started. It does nothing when the shell does
+// not run.
+func (s *shells) End(key shellKey) {
+	s.mu.Lock()
+	sh := s.running[key]
+	s.mu.Unlock()
+	if sh != nil {
+		sh.end()
+	}
+}
+
 // Close stops every shell and all that they started, and refuses new ones.
 func (s *shells) Close() {
 	s.mu.Lock()
@@ -126,12 +156,12 @@ func (s *shells) start() (*shell, error) {
 	defer func() { _ = slave.Close() }()
 
 	fd := int(slave.Fd())
-	conn, exit, err := startInProcessHost(sock, processRequest{Argv: []string{shellPath()}, Dir: s.dir, Env: s.env, Terminal: true}, fd, fd, fd)
+	conn, exit, _, err := startInProcessHost(sock, processRequest{Argv: []string{shellPath()}, Dir: s.dir, Env: s.env, Terminal: true}, fd, fd, fd)
 	if err != nil {
 		_ = master.Close()
 		return nil, err
 	}
-	return &shell{master: master, conn: conn, exit: exit, input: make(chan []byte, shellInputQueue), drained: make(chan struct{}), done: make(chan struct{}), views: map[*shellView]struct{}{}}, nil
+	return &shell{title: filepath.Base(shellPath()), started: time.Now().UTC(), master: master, conn: conn, exit: exit, input: make(chan []byte, shellInputQueue), drained: make(chan struct{}), done: make(chan struct{}), views: map[*shellView]struct{}{}}, nil
 }
 
 func shellPath() string {
@@ -156,7 +186,10 @@ type shell struct {
 	drained chan struct{}
 	done    chan struct{}
 
+	started time.Time
+
 	mu     sync.Mutex
+	title  string
 	recent []byte
 	views  map[*shellView]struct{}
 	// seen is true once a view showed the output.
@@ -178,6 +211,22 @@ var terminalQueries = regexp.MustCompile(`\x1b\[[?>=]?[0-9;]*(?:[cnx]|\$p)|\x1b\
 
 var _ agentlink.EndableSource = (*shellView)(nil)
 
+// maxTitleSequence is the longest title sequence that lastTitle finds when it
+// comes in more than one read.
+const maxTitleSequence = 512
+
+// titleSequence is the sequence with which a program names its terminal.
+var titleSequence = regexp.MustCompile(`\x1b\][02];([^\x07\x1b]*)(?:\x07|\x1b\\)`)
+
+// lastTitle returns the last title that the output sets, or "".
+func lastTitle(out []byte) string {
+	all := titleSequence.FindAllSubmatch(out, -1)
+	if len(all) == 0 {
+		return ""
+	}
+	return strings.ToValidUTF8(string(all[len(all)-1][1]), "")
+}
+
 func (sh *shell) attach(emit func([]byte), ended func()) *shellView {
 	v := &shellView{sh: sh, emit: emit, ended: ended}
 	sh.mu.Lock()
@@ -185,7 +234,7 @@ func (sh *shell) attach(emit func([]byte), ended func()) *shellView {
 	sh.views[v] = struct{}{}
 	select {
 	case <-sh.done:
-		sh.end(v)
+		sh.finishView(v)
 	default:
 		time.AfterFunc(shellFirstFrame, v.show)
 	}
@@ -214,8 +263,8 @@ func (sh *shell) show(v *shellView) {
 	}
 }
 
-// end tells a view that the shell is over, after the last output.
-func (sh *shell) end(v *shellView) {
+// finishView tells a view that the shell is over, after the last output.
+func (sh *shell) finishView(v *shellView) {
 	sh.show(v)
 	delete(sh.views, v)
 	v.ended()
@@ -242,6 +291,9 @@ func (sh *shell) read() {
 			sh.mu.Lock()
 			sh.recent = append(sh.recent, buf[:n]...)
 			sh.recent = sh.recent[max(0, len(sh.recent)-shellScrollback):]
+			if title := lastTitle(sh.recent[max(0, len(sh.recent)-n-maxTitleSequence):]); title != "" {
+				sh.title = title
+			}
 			for v := range sh.views {
 				if v.shown {
 					v.emit(buf[:n])
@@ -264,7 +316,7 @@ func (sh *shell) finish() {
 	_ = sh.master.Close()
 	_ = sh.conn.Close()
 	for v := range sh.views {
-		sh.end(v)
+		sh.finishView(v)
 	}
 }
 
@@ -315,15 +367,18 @@ func (v *shellView) Close() {
 	delete(v.sh.views, v)
 }
 
-// End hangs the shell up, and kills it when it does not exit in shellHangup.
-func (v *shellView) End() {
-	v.sh.hangup.Do(func() {
-		_ = json.NewEncoder(v.sh.conn).Encode(processSignal{Signal: int(syscall.SIGHUP)})
+// End ends the shell.
+func (v *shellView) End() { v.sh.end() }
+
+// end hangs the shell up, and kills it when it does not exit in shellHangup.
+func (sh *shell) end() {
+	sh.hangup.Do(func() {
+		_ = json.NewEncoder(sh.conn).Encode(processSignal{Signal: int(syscall.SIGHUP)})
 		go func() {
 			select {
-			case <-v.sh.done:
+			case <-sh.done:
 			case <-time.After(shellHangup):
-				_ = v.sh.conn.Close()
+				_ = sh.conn.Close()
 			}
 		}()
 	})

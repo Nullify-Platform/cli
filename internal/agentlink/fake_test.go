@@ -46,7 +46,7 @@ type fakeNullify struct {
 }
 
 func newFakeNullify(t *testing.T) *fakeNullify {
-	f := &fakeNullify{t: t, linkStatus: http.StatusOK, autoAck: true, connCh: make(chan struct{}, 4), received: make(chan agentwire.Envelope, 4096), streams: make(chan agentwire.StreamFrame, 256)}
+	f := &fakeNullify{t: t, linkStatus: http.StatusOK, autoAck: true, connCh: make(chan struct{}, 64), received: make(chan agentwire.Envelope, 4096), streams: make(chan agentwire.StreamFrame, 256)}
 	f.helloOK = func(h agentwire.Hello) agentwire.HelloOK {
 		return agentwire.HelloOK{HostID: "host-1", Sessions: acceptAll(h), ServerTime: time.Unix(0, 0).UTC(), Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncMetadata}}
 	}
@@ -298,6 +298,8 @@ type fakeLocal struct {
 	pty      *fakeSource
 	// ports are the loopback ports the session listens on.
 	ports []int
+	// shells are the running shells by person.
+	shells map[string][]agentwire.ShellTab
 
 	cancelsSent   []string
 	requestsAcked []string
@@ -392,6 +394,19 @@ func (l *fakeLocal) OpenShell(_ context.Context, _, userID, n string, emit func(
 	return l.pty.open(emit, "shell "+n+" of "+userID)
 }
 
+func (l *fakeLocal) Shells(_, userID string) []agentwire.ShellTab {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.shells[userID])
+}
+
+func (l *fakeLocal) EndShell(_, userID, n string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.shells[userID] = slices.DeleteFunc(l.shells[userID], func(s agentwire.ShellTab) bool { return s.Target == n })
+	return nil
+}
+
 func (l *fakeLocal) OpenFiles(_ context.Context, _ string, emit func(to string, p []byte), _ func()) (StreamSource, error) {
 	l.pty.mu.Lock()
 	l.pty.reply = emit
@@ -469,11 +484,11 @@ func (l *fakeLocal) RequestAcked(localID, requestID string) error {
 	return nil
 }
 
-func (l *fakeLocal) Command(_ context.Context, _ string, cmd agentwire.Command) string {
+func (l *fakeLocal) Command(_ context.Context, _ string, cmd agentwire.Command) (string, string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.commands = append(l.commands, cmd)
-	return ""
+	return "", ""
 }
 
 func (l *fakeLocal) Answer(_ context.Context, _ string, a agentwire.Answer) error {

@@ -30,6 +30,10 @@ func newDaemonCmd() *cobra.Command {
 		Long:  "Run and manage the zero-tmux Nullify agent daemon so coding agents keep running across SSH disconnects and resume with zero lost events.",
 	}
 	root.PersistentFlags().StringVar(&baseDir, "dir", "", "daemon state directory (default ~/.nullify/daemon)")
+	var requireApprovals bool
+	addApprovalsFlag := func(cmd *cobra.Command) {
+		cmd.Flags().BoolVar(&requireApprovals, "require-approvals", false, "make each agent on this machine ask before it acts, and keep that setting (see 'nullify daemon approvals')")
+	}
 	root.PersistentFlags().StringVar(&chromeProfile, "chrome-profile", "", "persistent Chrome profile name under ~/.nullify/agent/chrome-profiles/<name> (default $NULLIFY_CHROME_PROFILE or config.json)")
 
 	var foreground bool
@@ -41,6 +45,9 @@ func newDaemonCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if foreground && background {
 				return errors.New("--foreground and --background cannot be set together")
+			}
+			if err := keepRequiredApprovals(requireApprovals); err != nil {
+				return err
 			}
 			if foreground {
 				return runDaemonForeground(cmd, baseDir, chromeProfile)
@@ -59,6 +66,8 @@ func newDaemonCmd() *cobra.Command {
 	startCmd.Flags().BoolVar(&foreground, "foreground", false, "run the daemon in the foreground instead of detaching")
 	startCmd.Flags().BoolVar(&background, "background", false, "detach the daemon into the background (default)")
 
+	addApprovalsFlag(startCmd)
+
 	stopCmd := &cobra.Command{
 		Use:   "stop",
 		Short: "Stop the running Nullify agent daemon",
@@ -75,23 +84,10 @@ func newDaemonCmd() *cobra.Command {
 	var statusJSON bool
 	statusCmd := &cobra.Command{
 		Use:   "status",
-		Short: "Show daemon liveness, PID, socket path, and active session count",
+		Short: "Show whether the daemon runs, its links, its settings and what it waits for",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			status, err := daemon.CheckStatus(cmd.Context(), baseDir)
-			if err != nil {
-				return err
-			}
-			if format := resolvedOutputFormat(cmd, statusJSON); format != "table" {
-				return printStructuredData(cmd, format, status)
-			}
-			if status.Running {
-				fmt.Fprintf(cmd.OutOrStdout(), "Status:   running\nPID:      %d\nEpoch:    %s\nSocket:   %s\nSessions: %d\n",
-					status.PID, status.Epoch, status.SocketPath, status.Sessions)
-			} else {
-				fmt.Fprintf(cmd.OutOrStdout(), "Status:   stopped\nSocket:   %s\n", status.SocketPath)
-			}
-			return nil
+			return runDaemonStatus(cmd, baseDir, statusJSON)
 		},
 	}
 	statusCmd.Flags().BoolVar(&statusJSON, "json", false, "output daemon status as JSON")
@@ -118,9 +114,13 @@ func newDaemonCmd() *cobra.Command {
 					AutoStart: autoStart,
 				}, cmd.InOrStdin(), cmd.OutOrStdout())
 			}
+			if err := keepRequiredApprovals(requireApprovals); err != nil {
+				return err
+			}
 			return runDaemonForeground(cmd, baseDir, chromeProfile)
 		},
 	}
+	addApprovalsFlag(serveCmd)
 	serveCmd.Flags().BoolVar(&stdioMode, "stdio", false, "bridge NDJSON over stdin/stdout to daemon.sock (for ssh -T)")
 	serveCmd.Flags().BoolVar(&autoStart, "auto-start", true, "automatically start the daemon if not running in --stdio mode")
 	serveCmd.Flags().BoolVar(&guestMode, "guest", false, "run the session of a sandbox guest from the NULLIFY_AGENT_* environment, with no login or host token")
@@ -131,6 +131,9 @@ func newDaemonCmd() *cobra.Command {
 		Short: "Install a systemd user unit (Linux) or launchd agent (macOS) for the daemon",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := keepRequiredApprovals(requireApprovals && !dryRun); err != nil {
+				return err
+			}
 			res, err := daemon.InstallService(cmd.Context(), daemon.ServiceInstallOptions{
 				BaseDir: baseDir,
 				DryRun:  dryRun,
@@ -156,6 +159,7 @@ func newDaemonCmd() *cobra.Command {
 			return nil
 		},
 	}
+	addApprovalsFlag(installCmd)
 	installCmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the generated service file without writing or enabling it")
 	installCmd.Flags().BoolVar(&noEnable, "no-enable", false, "write the service file without calling systemctl/launchctl")
 
@@ -221,7 +225,7 @@ func newDaemonCmd() *cobra.Command {
 		},
 	}
 
-	root.AddCommand(newDaemonSubscriptionsCmd(), newDaemonLoginCmd())
+	root.AddCommand(newDaemonSubscriptionsCmd(), newDaemonLoginCmd(), newDaemonApprovalsCmd(), newDaemonRestartCmd(&baseDir), newDaemonDoctorCmd(&baseDir))
 	root.AddCommand(startCmd, stopCmd, statusCmd, serveCmd, installCmd, sessionsCmd, processHostCmd, processRunCmd)
 	return root
 }
@@ -305,11 +309,26 @@ func daemonGatewayUpstream(ctx context.Context, store agentlink.Store) *daemon.G
 	return up
 }
 
+// runDaemonForeground runs the daemon until a signal stops it. When a restart
+// is due, the new binary takes the place of this process.
 func runDaemonForeground(cmd *cobra.Command, baseDir, chromeProfileFlag string) error {
+	exe, err := daemonBinary()
+	if err != nil {
+		return err
+	}
+	restart, err := serveDaemon(cmd, baseDir, chromeProfileFlag, exe)
+	if err != nil || !restart {
+		return err
+	}
+	daemonLogf("the daemon starts again from " + exe)
+	return daemon.Reexec(exe)
+}
+
+func serveDaemon(cmd *cobra.Command, baseDir, chromeProfileFlag, exe string) (restart bool, err error) {
 	logf := daemonLogf
 	store, err := agentlink.DefaultStore()
 	if err != nil {
-		return err
+		return false, err
 	}
 	cfg, _ := store.LoadConfig()
 	profile := cmp.Or(strings.TrimSpace(chromeProfileFlag), strings.TrimSpace(os.Getenv("NULLIFY_CHROME_PROFILE")), strings.TrimSpace(cfg.ChromeProfile))
@@ -318,11 +337,12 @@ func runDaemonForeground(cmd *cobra.Command, baseDir, chromeProfileFlag string) 
 		BaseDir:         baseDir,
 		NullifyAgent:    daemonNullifyAgent(),
 		Logf:            logf,
+		Agents:          &store,
 		ChromeProfile:   profile,
 		GatewayUpstream: daemonGatewayUpstream(cmd.Context(), store),
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
 	ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -359,5 +379,14 @@ func runDaemonForeground(cmd *cobra.Command, baseDir, chromeProfileFlag string) 
 		}
 	}
 
-	return srv.Serve(ctx)
+	due := make(chan bool, 1)
+	go func() {
+		due <- srv.AwaitRestart(ctx, exe)
+		cancel()
+	}()
+	go keepDaemonUpdated(ctx)
+
+	err = srv.Serve(ctx)
+	cancel()
+	return <-due, err
 }

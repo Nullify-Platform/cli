@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nullify-platform/cli/internal/agentbrowser"
 	"github.com/nullify-platform/cli/internal/agentwire"
 	"github.com/nullify-platform/cli/internal/cdp"
 )
@@ -236,7 +237,16 @@ type SessionBrowser interface {
 	Port(context.Context) (int, error)
 	Page() string
 	SelectPage(context.Context, string) error
+	// OpenPersonTab returns the DevTools port and the page of a tab of a
+	// person, which it opens when it is not open.
+	OpenPersonTab(ctx context.Context, tab agentbrowser.PersonTab) (port int, page string, err error)
+	ClosePersonTab(ctx context.Context, tab agentbrowser.PersonTab) error
+	// Tabs lists the open tabs and does not start the browser.
+	Tabs(ctx context.Context) (tabs []agentbrowser.Tab, agent string, running bool, err error)
 }
+
+// agentPage is the target of a cdp stream that follows the tab of the agent.
+const agentPage = "page"
 
 func attachSessionBrowser(ctx context.Context, b SessionBrowser, interactive bool, emit func([]byte), ended func()) (StreamSource, error) {
 	port, err := b.Port(ctx)
@@ -288,8 +298,10 @@ type screencast struct {
 	emit        func([]byte)
 	now         func() time.Time
 	interactive bool
-	cleanup     func()
-	frames      chan cdp.Message
+	// pinned means that the cast stays on its page.
+	pinned  bool
+	cleanup func()
+	frames  chan cdp.Message
 	// inputs holds the viewer input until the page takes it: a page that
 	// hangs takes none, and must not hold up the agent link.
 	inputs chan browserInput
@@ -303,6 +315,7 @@ type screencast struct {
 	page    string
 	browser SessionBrowser
 	last    time.Time
+	picture []byte
 	quality int
 	width   int
 }
@@ -431,6 +444,10 @@ func (sc *screencast) restart(ctx context.Context) {
 // event takes a frame off the read loop, and drops one that the cast has no
 // time for.
 func (sc *screencast) event(m cdp.Message) {
+	if m.Method == "Page.javascriptDialogOpening" && sc.pinned {
+		sc.dialog(m)
+		return
+	}
 	if m.Method != "Page.screencastFrame" {
 		return
 	}
@@ -441,16 +458,71 @@ func (sc *screencast) event(m cdp.Message) {
 	}
 }
 
+// frameLoop passes the newest picture on at the pace of the cap. It repeats the
+// first pictures for firstOutput: a page that does not change draws once.
 func (sc *screencast) frameLoop(ended func()) {
+	repeat := time.NewTicker(tabsLook)
+	defer repeat.Stop()
+	started := sc.now()
 	for {
 		select {
 		case <-sc.conn.Closed():
 			ended()
 			return
+		case <-repeat.C:
+			sc.mu.Lock()
+			picture, idle := sc.picture, sc.now().Sub(sc.last) >= tabsLook
+			sc.mu.Unlock()
+			if idle && len(picture) > 0 {
+				sc.emit(picture)
+			}
+			if sc.now().Sub(started) > firstOutput {
+				repeat.Stop()
+			}
 		case m := <-sc.frames:
-			sc.frame(m)
+			sc.frame(sc.newest(m))
 		}
 	}
+}
+
+// newest waits until the pace allows a picture, and returns the last one that
+// came by then.
+func (sc *screencast) newest(m cdp.Message) cdp.Message {
+	sc.mu.Lock()
+	wait := frameInterval - sc.now().Sub(sc.last)
+	sc.mu.Unlock()
+	due := time.NewTimer(max(0, wait))
+	defer due.Stop()
+	for {
+		select {
+		case <-sc.conn.Closed():
+			return m
+		case <-due.C:
+			return m
+		case later := <-sc.frames:
+			sc.ack(m)
+			m = later
+		}
+	}
+}
+
+// dialog closes a dialog of the page, because a dialog stops the page, and
+// tells the viewer what it said.
+func (sc *screencast) dialog(m cdp.Message) {
+	var dialog struct {
+		Type    string `json:"type"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(m.Params, &dialog) != nil {
+		return
+	}
+	accept := dialog.Type == "alert" || dialog.Type == "beforeunload"
+	sc.emitResult(m.Method, map[string]any{"type": dialog.Type, "message": clipLabel(dialog.Message, 1024), "accepted": accept})
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), cdpCallTimeout)
+		defer cancel()
+		_ = sc.conn.Call(ctx, m.SessionID, "Page.handleJavaScriptDialog", map[string]any{"accept": accept}, nil)
+	}()
 }
 
 func (sc *screencast) ack(m cdp.Message) {
@@ -493,6 +565,7 @@ func (sc *screencast) frame(m cdp.Message) {
 	}
 	if !tooSoon && !tooBig {
 		sc.last = now
+		sc.picture = jpeg
 	}
 	sc.mu.Unlock()
 
@@ -683,6 +756,9 @@ func (sc *screencast) Input(_ agentwire.Actor, p []byte) error {
 	}
 	if !slices.Contains(browserInputs, in.Method) {
 		return fmt.Errorf("%w: %q", errBrowserInputRefused, in.Method)
+	}
+	if sc.pinned && strings.HasPrefix(in.Method, "Target.") && in.Method != "Target.getTargets" {
+		return fmt.Errorf("%w: %q on a stream that stays on its tab", errBrowserInputRefused, in.Method)
 	}
 	var params any
 	if in.Method == "Target.createTarget" {
