@@ -27,9 +27,11 @@ var AgentBackends = []string{AgentNullify, "claude-code", "codex", "cursor-agent
 // reports the sessions of that instance and runs the commands, answers,
 // starts and streams that it sends.
 type LinkHost struct {
-	s      *Server
-	config func() (agentlink.Config, error)
-	info   func() agentwire.HostInfo
+	capacity subscriptionCache
+	s        *Server
+	store    agentlink.Store
+	config   func() (agentlink.Config, error)
+	info     func() agentwire.HostInfo
 	// instance is the enrolled instance of the link.
 	instance string
 	// defaultInstance returns the instance that gets the sessions the user
@@ -41,10 +43,10 @@ type LinkHost struct {
 }
 
 // NewLinkHost returns the link host of s for the agent link of instance.
-// config returns the owner's allowed roots on each use. defaultInstance
+// The store supplies current settings on each launch. defaultInstance
 // returns the instance that the user chose for local sessions.
-func NewLinkHost(s *Server, config func() (agentlink.Config, error), instance string, defaultInstance func() string) *LinkHost {
-	return &LinkHost{s: s, config: config, info: LocalHostInfo, instance: instance, defaultInstance: defaultInstance}
+func NewLinkHost(s *Server, store agentlink.Store, instance string, defaultInstance func() string) *LinkHost {
+	return &LinkHost{s: s, store: store, config: store.LoadConfig, info: LocalHostInfo, instance: instance, defaultInstance: defaultInstance}
 }
 
 // belongs reports whether a session is for this link: an agent session
@@ -421,21 +423,36 @@ func (h *LinkHost) Start(_ context.Context, st agentwire.SessionStart) (string, 
 
 func (h *LinkHost) subscriptionPool(cfg agentlink.Config, st agentwire.SessionStart) ([]string, error) {
 	if h.s.guest != nil || st.TokenSource != agentwire.TokenSourceCustomer || (st.Backend != "codex" && st.Backend != "claude-code") {
-		return nil, nil
-	}
-	pools, configured := cfg.SubscriptionPools[h.instance]
-	if !configured {
-		return nil, nil
-	}
-	if len(pools) == 0 {
-		return nil, errors.New("empty subscription pools for this instance")
-	}
-	for backend, names := range pools {
-		if (backend != "claude-code" && backend != "codex") || len(names) == 0 {
-			return nil, errors.New("subscription pool requires a supported backend and named profiles")
+		if st.SubscriptionProfile != "" {
+			return nil, errors.New("unsupported subscription target")
 		}
+		return nil, nil
 	}
-	return pools[st.Backend], nil
+	selection, err := h.store.SubscriptionSelection(cfg, h.instance, st.Backend)
+	if err != nil {
+		return nil, err
+	}
+	chosen := st.SubscriptionProfile
+	if chosen != "" && (cfg.SubscriptionUsageCLI == "" || len(selection.Profiles) == 0) {
+		return nil, errors.New("subscription capacity is unavailable")
+	}
+	if chosen == "" {
+		if selection.Stale {
+			return nil, errors.New("pinned subscription is no longer in the pool; select another profile or return to automatic selection")
+		}
+		chosen = selection.Selected
+	}
+	names := selection.Profiles
+	if chosen != "" && chosen != "auto" {
+		if !slices.Contains(names, chosen) {
+			return nil, errors.New("subscription is not configured")
+		}
+		names = []string{chosen}
+	}
+	if len(names) == 0 || cfg.SubscriptionUsageCLI == "" {
+		return names, nil
+	}
+	return h.availableProfiles(st.Backend, names)
 }
 
 // SessionPorts returns the loopback ports that the process tree of a

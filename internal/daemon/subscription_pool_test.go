@@ -103,7 +103,7 @@ func TestSubscriptionPoolScope(t *testing.T) {
 		{"guest", testInstance, "codex", agentwire.TokenSourceCustomer, true, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			h := LinkHost{s: &Server{}, instance: tt.instance}
+			h := LinkHost{s: &Server{}, instance: tt.instance, store: agentlink.Store{Dir: t.TempDir()}}
 			if tt.guest {
 				h.s.guest = &guestSlot{}
 			}
@@ -112,4 +112,41 @@ func TestSubscriptionPoolScope(t *testing.T) {
 			require.Equal(t, tt.want, names)
 		})
 	}
+}
+
+func TestSubscriptionPoolLivePin(t *testing.T) {
+	store := agentlink.Store{Dir: t.TempDir()}
+	cfg := agentlink.Config{SubscriptionPools: map[string]map[string][]string{
+		testInstance:       {"codex": {"one", "two"}, "claude-code": {"team"}},
+		"other.nullify.ai": {"codex": {"three"}},
+	}}
+	require.NoError(t, store.SaveConfig(cfg))
+	h := LinkHost{s: &Server{}, instance: testInstance, store: store}
+	start := agentwire.SessionStart{TokenSource: agentwire.TokenSourceCustomer, Backend: "codex"}
+	require.NoError(t, store.SetSubscriptionPin(testInstance, "codex", "two"))
+	require.NoError(t, store.SetSubscriptionPin(testInstance, "claude-code", "team"))
+	names, err := h.subscriptionPool(cfg, start)
+	require.NoError(t, err)
+	require.Equal(t, []string{"two"}, names)
+	h.instance = "other.nullify.ai"
+	names, err = h.subscriptionPool(cfg, start)
+	require.NoError(t, err)
+	require.Equal(t, []string{"three"}, names)
+	h.instance = testInstance
+	cfg.SubscriptionPools[testInstance]["codex"] = []string{"one"}
+	_, err = h.subscriptionPool(cfg, start)
+	require.Error(t, err)
+	delete(cfg.SubscriptionPools, testInstance)
+	_, err = h.subscriptionPool(cfg, start)
+	require.Error(t, err)
+	require.NoError(t, store.SetSubscriptionPin(testInstance, "codex", ""))
+	names, err = h.subscriptionPool(cfg, start)
+	require.NoError(t, err)
+	require.Nil(t, names)
+	require.NoError(t, os.WriteFile(filepath.Join(store.Dir, "subscription-pins.json"), []byte("null"), 0600))
+	_, err = h.subscriptionPool(cfg, start)
+	require.Error(t, err)
+	start.TokenSource = agentwire.TokenSourceNullify
+	_, err = h.subscriptionPool(cfg, start)
+	require.NoError(t, err)
 }
