@@ -1195,6 +1195,10 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 		}
 	}
 
+	if req.Cols == 0 || req.Rows == 0 {
+		req.Cols, req.Rows = terminalCols, terminalRows
+	}
+	s.claudeResized(id, req.Cols, req.Rows)
 	proc, err := startAgentProcess(s.self, processSpec{
 		argv: append([]string{program}, args...), dir: workDir, env: buildSessionEnv(baseEnv, req.Env),
 		terminal: req.PTY, cols: req.Cols, rows: req.Rows,
@@ -1922,6 +1926,7 @@ func (s *Server) ResizeSession(id string, cols, rows uint16) error {
 	if master == nil {
 		return fmt.Errorf("%w: session %s is not attached to a PTY", ErrInvalidAction, id)
 	}
+	s.claudeResized(id, cols, rows)
 	return resizePTY(master, cols, rows)
 }
 

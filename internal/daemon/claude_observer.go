@@ -1347,6 +1347,12 @@ func cleanTyped(text string) string {
 
 const maxClaudeScreen = 16 << 10
 
+func (o *claudeObserver) resize(cols, rows int) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.shown.resize(cols, rows)
+}
+
 // output watches the terminal for the development channels warning and
 // presses Enter once when it lists only the Nullify channel. Claude shows the
 // warning before it calls a hook: later, the same text can come from the agent

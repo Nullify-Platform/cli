@@ -389,6 +389,16 @@ func (s *Server) claudeDeliver(id, text string) (bool, error) {
 	return true, obs.deliver(text)
 }
 
+// claudeResized tells the observer of a claude-code session the size of its
+// terminal.
+func (s *Server) claudeResized(id string, cols, rows uint16) {
+	if v, ok := hookSockets.Load(s); ok {
+		if obs := v.(*hookSocket).observer(id); obs != nil {
+			obs.resize(int(cols), int(rows))
+		}
+	}
+}
+
 // typeKeys writes the keys of a person to the terminal of a session. The
 // observer of a claude-code session follows them.
 func (s *Server) typeKeys(id string, keys []byte) error {

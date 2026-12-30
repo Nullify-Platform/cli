@@ -41,6 +41,9 @@ const (
 	codexApprovalPolicy = "untrusted"
 	codexSandbox        = "workspace-write"
 	codexMaxOutput      = 16 << 10
+
+	// codexRelay is the model provider of a sandbox in the settings of codex.
+	codexRelay = "nullify_relay"
 )
 
 type codexItem struct {
@@ -123,8 +126,11 @@ type codexOpen struct {
 
 // codexDriver runs `codex app-server` for one session.
 type codexDriver struct {
-	browserURL      string
-	gatewayURL      string
+	browserURL string
+	gatewayURL string
+	// modelURL is the model relay of a sandbox. Codex reads no address from its
+	// environment.
+	modelURL        string
 	instructions    string
 	skipPermissions bool
 	argv            []string
@@ -169,6 +175,9 @@ func (s *Server) newCodexDriver(req CreateSessionRequest, id string) (Driver, er
 		driver.browserURL = browser.url
 	}
 	driver.gatewayURL, driver.instructions = s.guestGateway()
+	if s.guest != nil {
+		driver.modelURL = req.Env["OPENAI_BASE_URL"]
+	}
 	return driver, nil
 }
 
@@ -206,27 +215,7 @@ func (d *codexDriver) Start(ctx context.Context, r Report) error {
 		_ = d.Stop(true)
 		return err
 	}
-	params := map[string]any{"cwd": d.cwd, "approvalPolicy": codexApprovalPolicy, "sandbox": codexSandbox}
-	servers := map[string]any{}
-	for name, url := range map[string]string{browserMCPName: d.browserURL, gatewayMCPName: d.gatewayURL} {
-		if url != "" {
-			servers[name] = map[string]string{"url": url}
-		}
-	}
-	if len(servers) > 0 {
-		params["config"] = map[string]any{"mcp_servers": servers}
-	}
-	if d.instructions != "" {
-		params["developerInstructions"] = d.instructions
-	}
-	if d.skipPermissions {
-		params["approvalPolicy"] = "never"
-		params["sandbox"] = "danger-full-access"
-	}
-	if d.model != "" {
-		params["model"] = d.model
-	}
-	raw, err := d.call(ctx, codexThreadStart, params)
+	raw, err := d.call(ctx, codexThreadStart, d.threadParams())
 	if err != nil {
 		_ = d.Stop(true)
 		return err
@@ -244,6 +233,40 @@ func (d *codexDriver) Start(ctx context.Context, r Report) error {
 	d.threadID = started.Thread.ID
 	d.mu.Unlock()
 	return nil
+}
+
+func (d *codexDriver) threadParams() map[string]any {
+	params := map[string]any{"cwd": d.cwd, "approvalPolicy": codexApprovalPolicy, "sandbox": codexSandbox}
+	servers := map[string]any{}
+	for name, url := range map[string]string{browserMCPName: d.browserURL, gatewayMCPName: d.gatewayURL} {
+		if url != "" {
+			servers[name] = map[string]string{"url": url}
+		}
+	}
+	config := map[string]any{}
+	if len(servers) > 0 {
+		config["mcp_servers"] = servers
+	}
+	if d.modelURL != "" {
+		config["model_provider"] = codexRelay
+		config["model_providers"] = map[string]any{codexRelay: map[string]any{
+			"name": "Nullify", "base_url": d.modelURL, "env_key": "OPENAI_API_KEY", "wire_api": "responses",
+		}}
+	}
+	if len(config) > 0 {
+		params["config"] = config
+	}
+	if d.instructions != "" {
+		params["developerInstructions"] = d.instructions
+	}
+	if d.skipPermissions {
+		params["approvalPolicy"] = "never"
+		params["sandbox"] = "danger-full-access"
+	}
+	if d.model != "" {
+		params["model"] = d.model
+	}
+	return params
 }
 
 // errCodexTurn means that a message asks for another model while a turn runs.

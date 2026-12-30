@@ -227,6 +227,33 @@ func TestCodexDriverReplaysRecordedTurn(t *testing.T) {
 	}
 }
 
+func TestCodexUsesTheModelRelayOnlyInASandbox(t *testing.T) {
+	request := CreateSessionRequest{WorkDir: "/work", Env: map[string]string{"OPENAI_BASE_URL": "http://127.0.0.1:4102/v1"}}
+	tests := []struct {
+		name  string
+		guest *guestSlot
+		want  any
+	}{
+		{name: "a sandbox", guest: &guestSlot{id: "s1"}, want: map[string]any{
+			"model_provider": "nullify_relay",
+			"model_providers": map[string]any{"nullify_relay": map[string]any{
+				"name": "Nullify", "base_url": "http://127.0.0.1:4102/v1", "env_key": "OPENAI_API_KEY", "wire_api": "responses",
+			}},
+		}},
+		{name: "the machine of a person"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+
+			driver, err := (&Server{guest: tt.guest}).newCodexDriver(request, "s1")
+
+			require.ErrorIs(t, err, nil)
+			require.Equal(t, tt.want, driver.(*codexDriver).threadParams()["config"])
+		})
+	}
+}
+
 func TestCodexOptions(t *testing.T) {
 	tests := []struct {
 		name          string

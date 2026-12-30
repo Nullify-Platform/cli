@@ -15,6 +15,12 @@ const outputDrain = 5 * time.Second
 // errAgentExit means that the program of a session ended with an error.
 var errAgentExit = errors.New("the agent process failed")
 
+// The size of a terminal until a person opens it.
+const (
+	terminalCols = 80
+	terminalRows = 24
+)
+
 // processSpec is the program of a session.
 type processSpec struct {
 	argv []string

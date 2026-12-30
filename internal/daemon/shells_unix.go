@@ -24,8 +24,6 @@ import (
 const (
 	shellsSupported = true
 
-	shellCols       = 80
-	shellRows       = 24
 	shellReadBytes  = 16 << 10
 	shellInputQueue = 64
 	// shellScrollback is the output that a person sees who opens a running
@@ -150,7 +148,7 @@ func (s *shells) start() (*shell, error) {
 	if err != nil {
 		return nil, err
 	}
-	master, slave, err := openPTY(shellCols, shellRows)
+	master, slave, err := openPTY(terminalCols, terminalRows)
 	if err != nil {
 		return nil, fmt.Errorf("open a terminal for the shell: %w", err)
 	}
