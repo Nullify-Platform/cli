@@ -86,6 +86,8 @@ var (
 	yarnModern = regexp.MustCompile(`^yarn@(?:[2-9]|[1-9]\d+)\.`)
 	// yarnIgnorePath matches the setting that makes Yarn 1 ignore yarnPath.
 	yarnIgnorePath = regexp.MustCompile(`(?i)yarn[-_]ignore[-_]path`)
+	// corepackNoSpec matches the variable that makes Corepack ignore packageManager and run Yarn 1.
+	corepackNoSpec = regexp.MustCompile(`(?i)COREPACK_ENABLE_PROJECT_SPEC`)
 )
 
 const yarnHeader = "# yarn lockfile v1"
@@ -122,7 +124,7 @@ func (p npmProject) thawed(in install, data []byte, config string) string {
 func (p npmProject) modernYarn(config string) bool {
 	classic := classicYarn()
 	return p.workspace.YarnPath != "" && !yarnIgnorePath.MatchString(config) && (classic == "" || MatchesNPMVersion(">=1.22.0", classic)) ||
-		yarnModern.MatchString(p.root.PackageManager) && (classic == "" || MatchesNPMVersion(">=1.22.20", classic))
+		yarnModern.MatchString(p.root.PackageManager) && !corepackNoSpec.MatchString(config) && (classic == "" || MatchesNPMVersion(">=1.22.20", classic))
 }
 
 // classicYarn returns the version of the Yarn 1 that the command yarn runs, or "" when it is another program.
@@ -248,6 +250,11 @@ type npmLocked struct {
 	linked []npmEdge
 	// folders are the local packages of the lockfile.
 	folders []string
+	// readsFolders is set for Yarn 1, which reads package.json of each local folder and not the lockfile for its
+	// dependencies.
+	readsFolders bool
+	// locals are the dependencies on a local folder that the lockfile and the resolutions add, for Yarn 1.
+	locals []npmEdge
 	// holds reports whether one of pins is the package that the manager installs for the dependency of a folder.
 	holds func(folder, name, spec string) bool
 }
@@ -329,6 +336,13 @@ func (s *scan) npmInputs(root *os.Root, rel string, in install, script string) [
 		siblings[m.Name] = m.Version
 	}
 	out := append(slices.Clone(locked.pins), locked.gaps...)
+	if locked.readsFolders {
+		unread, ok := s.localManifests(root, rel, manifests, locked.locals)
+		if !ok {
+			return unknown
+		}
+		out = append(out, unread...)
+	}
 	for _, d := range locked.linked {
 		version, sibling := siblings[d.name]
 		dep, registry := npmDependency(d.name, d.spec)
@@ -578,6 +592,73 @@ func (s *scan) workspaceManifests(root *os.Root, rel string, p npmProject, folde
 		return nil
 	})
 	return out, err == nil
+}
+
+// localSpec returns the path of a dependency on a local folder or archive.
+func localSpec(spec string) (location string, ok bool) {
+	for _, protocol := range []string{"file:", "link:"} {
+		if location, ok = strings.CutPrefix(spec, protocol); ok {
+			return location, true
+		}
+	}
+	return spec, localPath(spec)
+}
+
+// localManifests adds the manifests of the local folders that Yarn 1 installs, also the ones that another folder needs.
+// Such a manifest has no name, because it does not answer a dependency on a version, and only the dependencies that Yarn
+// installs. unread are the dependencies whose package.json is outside the project or in an archive.
+func (s *scan) localManifests(root *os.Root, rel string, manifests map[string]npmManifest, locals []npmEdge) (unread []Package, ok bool) {
+	type need struct {
+		folder string
+		npmEdge
+	}
+	var queue []need
+	add := func(folder string, deps map[string]string) {
+		for name, spec := range deps {
+			if _, local := localSpec(spec); local {
+				queue = append(queue, need{folder, npmEdge{name, spec}})
+			}
+		}
+	}
+	for folder, m := range manifests {
+		add(folder, m.specs())
+	}
+	for _, d := range locals {
+		queue = append(queue, need{"", d})
+	}
+
+	base := filepath.ToSlash(rel)
+	for len(queue) > 0 {
+		next := queue[0]
+		queue = queue[1:]
+		location, _ := localSpec(next.spec)
+		folder := path.Join(next.folder, location)
+		if folder == "." {
+			folder = ""
+		}
+		absolute := strings.HasPrefix(location, "/") || strings.HasPrefix(location, "~") || strings.ContainsAny(location, `\:`)
+		if _, seen := manifests[folder]; seen && !absolute {
+			continue
+		}
+
+		file := path.Join(base, folder)
+		info, err := root.Stat(filepath.FromSlash(file))
+		if absolute || err != nil && !os.IsNotExist(err) || err == nil && !info.IsDir() {
+			unread = append(unread, Package{Ecosystem: EcosystemNPM, Name: next.name, Spec: next.spec, Problem: problemLocal})
+			continue
+		}
+		var m npmManifest
+		if _, err := root.Lstat(filepath.FromSlash(path.Join(file, "package.json"))); os.IsNotExist(err) {
+			continue
+		}
+		if !s.readJSON(root, path.Join(file, "package.json"), &m) {
+			return nil, false
+		}
+		m = npmManifest{Dependencies: m.Dependencies, OptionalDependencies: m.OptionalDependencies}
+		manifests[folder] = m
+		add(folder, m.specs())
+	}
+	return unread, true
 }
 
 func (p npmProject) readLock(tool string, data []byte) (npmLocked, error) {
@@ -909,17 +990,12 @@ func (p npmProject) pnpmLock(data []byte) (npmLocked, error) {
 func (p npmProject) yarnLock(data []byte) (npmLocked, error) {
 	text := strings.ReplaceAll(string(data), "\r\n", "\n")
 	berry := yarnBerry(text)
-	var entries []yarnEntry
-	if berry {
-		var err error
-		if entries, err = yarnBerryEntries(data); err != nil {
-			return npmLocked{}, err
-		}
-	} else {
-		entries = yarnClassicEntries(text)
+	entries, err := yarnEntries(text)
+	if err != nil {
+		return npmLocked{}, err
 	}
 
-	out := npmLocked{noPeers: true, links: alwaysLinks}
+	out := npmLocked{noPeers: true, links: alwaysLinks, readsFolders: !berry}
 	answered, linked, resolutions := map[npmEdge]bool{}, map[npmEdge]bool{}, map[string]bool{}
 	for _, e := range entries {
 		resolutions[e.resolution] = true
@@ -953,6 +1029,9 @@ func (p npmProject) yarnLock(data []byte) (npmLocked, error) {
 			overridden[override{parent, name}] = spec
 		}
 		out.stale = out.stale || !answered[descriptor(name, spec)]
+		if _, local := localSpec(spec); local {
+			out.locals = append(out.locals, npmEdge{name, spec})
+		}
 	}
 	out.stale = (out.stale || !readable) && !berry
 	out.holds = func(_, name, spec string) bool {
@@ -969,6 +1048,9 @@ func (p npmProject) yarnLock(data []byte) (npmLocked, error) {
 		parent, _ := splitDescriptor(cmp.Or(e.resolution, e.descriptors[0]))
 		for name, spec := range e.dependencies {
 			spec = cmp.Or(overridden[override{e.resolution, name}], overridden[override{parent, name}], overridden[override{"", name}], spec)
+			if _, local := localSpec(spec); local {
+				out.locals = append(out.locals, npmEdge{name, spec})
+			}
 			d := descriptor(name, spec)
 			if answered[d] {
 				continue

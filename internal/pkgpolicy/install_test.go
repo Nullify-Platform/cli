@@ -291,7 +291,15 @@ func TestInstallChecksWhatTheManagerResolvesItself(t *testing.T) {
 		gemfile   = "source \"https://rubygems.org\"\ngem \"rack\"\ngem \"rake\"\n"
 		rack      = "GEM\n  remote: https://rubygems.org/\n  specs:\n    rack (2.2.8)\n"
 		bunRoot   = `{"lockfileVersion":1,"workspaces":{"":{"name":"x","dependencies":{"is-number":"^7.0.0","is-odd":"^3.0.0"}}},"packages":{"is-number":["is-number@7.0.0","",{},"sha512-a"]`
+		yarnRoot  = `{"dependencies":{"ms":"^2.0.0"}}`
+		yarnLocal = `{"dependencies":{"ms":"^2.0.0","lib":"file:./lib"}}`
+		yarnMS    = "# yarn lockfile v1\nms@^2.0.0:\n  version \"2.0.0\"\n  resolved \"https://registry.yarnpkg.com/ms/-/ms-2.0.0.tgz\"\n"
+		isNumber  = "https://registry.yarnpkg.com/is-number/-/is-number-7.0.0.tgz"
 	)
+	unreadable := []string{manifestName + " : " + problemInputs}
+	yarnWith := func(lines string) map[string]string {
+		return map[string]string{"package.json": yarnRoot, "yarn.lock": yarnMS + lines}
+	}
 	for _, tc := range []struct {
 		name, command string
 		files         map[string]string
@@ -318,6 +326,42 @@ func TestInstallChecksWhatTheManagerResolvesItself(t *testing.T) {
 		{name: "yarn 1, the entry of another package", command: "yarn install --frozen-lockfile",
 			files: map[string]string{"package.json": packageJSON, "yarn.lock": "# yarn lockfile v1\nis-number@^7.0.0, is-odd@^3.0.0:\n  version \"7.0.0\"\n  resolved \"https://registry.yarnpkg.com/is-number/-/is-number-7.0.0.tgz\"\n"},
 			want:  []string{"is-number 7.0.0", "is-odd ^3.0.0"}},
+		{name: "yarn 1, a folder whose package.json is newer than the lockfile", command: "yarn install --frozen-lockfile",
+			files: map[string]string{"package.json": yarnLocal, "yarn.lock": yarnMS + "\"lib@file:./lib\":\n  version \"1.0.0\"\n",
+				"lib/package.json": `{"name":"lib","version":"1.0.0","dependencies":{"is-number":"^7.0.0"},"devDependencies":{"is-odd":"^3.0.0"}}`},
+			want: []string{"ms 2.0.0", "is-number ^7.0.0"}},
+		{name: "yarn 1, folders that other folders need", command: "yarn install --frozen-lockfile",
+			files: map[string]string{"package.json": yarnLocal, "yarn.lock": yarnMS,
+				"lib/package.json": `{"dependencies":{"two":"file:../two"},"optionalDependencies":{"three":"link:./three"}}`,
+				"two/package.json": `{"dependencies":{"is-number":"^7.0.0","lib":"../lib"}}`, "lib/three/package.json": `{"dependencies":{"is-odd":"^3.0.0"}}`},
+			want: []string{"ms 2.0.0", "is-number ^7.0.0", "is-odd ^3.0.0"}},
+		{name: "yarn 1, a folder that only the lockfile names", command: "yarn install --frozen-lockfile",
+			files: map[string]string{"package.json": yarnRoot, "yarn.lock": yarnMS + "  dependencies:\n    lib \"file:./lib\"\n", "lib/package.json": `{"dependencies":{"is-number":"^7.0.0"}}`},
+			want:  []string{"ms 2.0.0", "is-number ^7.0.0"}},
+		{name: "yarn 1, a resolution to a folder", command: "yarn install --frozen-lockfile",
+			files: map[string]string{"package.json": `{"dependencies":{"ms":"^2.0.0"},"resolutions":{"ms":"file:./lib"}}`, "yarn.lock": "# yarn lockfile v1\n\"ms@file:./lib\", ms@^2.0.0:\n  version \"2.0.0\"\n", "lib/package.json": `{"dependencies":{"is-number":"^7.0.0"}}`},
+			want:  []string{"is-number ^7.0.0"}},
+		{name: "yarn 1, a folder with the name of a registry package", command: "yarn install --frozen-lockfile",
+			files: map[string]string{"package.json": yarnLocal, "yarn.lock": yarnMS, "lib/package.json": `{"name":"is-odd","version":"3.0.1","dependencies":{"is-odd":"^3.0.0"}}`},
+			want:  []string{"ms 2.0.0", "is-odd ^3.0.0"}},
+		{name: "yarn 1, a folder outside the project", command: "yarn install --frozen-lockfile",
+			files: map[string]string{"package.json": strings.Replace(yarnLocal, "./lib", "../lib", 1), "yarn.lock": yarnMS}, want: []string{"ms 2.0.0", "lib file:../lib: " + problemLocal}},
+		{name: "yarn 1, a folder with a full path", command: "yarn install --frozen-lockfile",
+			files: map[string]string{"package.json": strings.Replace(yarnLocal, "./lib", "/srv/lib", 1), "yarn.lock": yarnMS}, want: []string{"ms 2.0.0", "lib file:/srv/lib: " + problemLocal}},
+		{name: "yarn 1, a colon after a field", command: "yarn install --frozen-lockfile", files: yarnWith("  resolved: \"" + isNumber + "\"\n"), want: unreadable},
+		{name: "yarn 1, two names for a field", command: "yarn install --frozen-lockfile", files: yarnWith("  resolved, zz \"" + isNumber + "\"\n"), want: unreadable},
+		{name: "yarn 1, a second address", command: "yarn install --frozen-lockfile", files: yarnWith("  resolved \"" + isNumber + "\"\n"), want: unreadable},
+		{name: "yarn 1, an address with an escaped name", command: "yarn install --frozen-lockfile", files: yarnWith("  \"r\\u0065solved\" \"" + isNumber + "\"\n"), want: unreadable},
+		{name: "yarn 1, two fields on a line", command: "yarn install --frozen-lockfile", files: yarnWith("  uid x resolved \"" + isNumber + "\"\n"), want: unreadable},
+		{name: "yarn 1, a line end that only Yarn sees", command: "yarn install --frozen-lockfile", files: yarnWith("  uid x\r  resolved \"" + isNumber + "\"\n"), want: unreadable},
+		{name: "yarn 1, a field after an empty line", command: "yarn install --frozen-lockfile", files: yarnWith("\n  uid x\n"), want: unreadable},
+		{name: "yarn 1, a value on the line of an entry", command: "yarn install --frozen-lockfile", files: yarnWith("is-odd@^3.0.0: version \"3.0.1\"\n"), want: unreadable},
+		{name: "yarn 1, each line that Yarn writes", command: "yarn install --frozen-lockfile",
+			files: yarnWith("  uid x\r\n  integrity sha512-a+/b==\r\n  optionalDependencies:\r\n    \"@a/b\" latest\r\n\r\n\"@a/b@latest\", \"@a/b@>=1 <3\":\r\n  version \"2.0.0\"\r\n  resolved \"https://registry.yarnpkg.com/@a/b/-/b-2.0.0.tgz#0a\"\r\n"),
+			want:  []string{"ms 2.0.0", "@a/b 2.0.0"}},
+		{name: "yarn berry, Corepack told to run Yarn 1", command: "COREPACK_ENABLE_PROJECT_SPEC=0 yarn install --immutable",
+			files: map[string]string{"package.json": `{"packageManager":"yarn@4.5.0","dependencies":{"ms":"^2.0.0"}}`, "yarn.lock": "__metadata:\n  version: 8\n\"ms@npm:^2.0.0\":\n  version: 2.0.0\n  resolution: \"ms@npm:2.0.0\"\n"},
+			want:  []string{"ms ^2.0.0", unfrozen("yarn.lock", "yarn install --frozen-lockfile")}},
 		{name: "yarn berry, the entry of another package", command: "yarn install --immutable",
 			files: map[string]string{".yarnrc.yml": "yarnPath: yarn.cjs\n", "package.json": packageJSON, "yarn.lock": "__metadata:\n  version: 8\n\"is-number@npm:^7.0.0, is-odd@npm:^3.0.0\":\n  version: 7.0.0\n  resolution: \"is-number@npm:7.0.0\"\n"},
 			want:  []string{"is-number 7.0.0", "is-odd ^3.0.0"}},
@@ -353,6 +397,7 @@ func TestInstallChecksWhatTheManagerResolvesItself(t *testing.T) {
 			t.Setenv("PATH", "")
 			dir := t.TempDir()
 			for name, body := range tc.files {
+				require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o700))
 				require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600))
 			}
 

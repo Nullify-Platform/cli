@@ -1,6 +1,8 @@
 package pkgpolicy
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -336,12 +338,9 @@ func parsePNPMLockKey(key, fallbackName, fallbackVersion string) (name, version 
 
 func parseYarnLock(data []byte) ([]Package, error) {
 	text := strings.ReplaceAll(string(data), "\r\n", "\n")
-	entries := yarnClassicEntries(text)
-	if yarnBerry(text) {
-		var err error
-		if entries, err = yarnBerryEntries(data); err != nil {
-			return nil, err
-		}
+	entries, err := yarnEntries(text)
+	if err != nil {
+		return nil, err
 	}
 	resolutions := map[string]bool{}
 	for _, e := range entries {
@@ -453,9 +452,16 @@ func (e yarnEntry) pin(resolutions map[string]bool) (p Package, ok bool) {
 	return Package{Ecosystem: EcosystemNPM, Name: name, Problem: problemNotRegistry}, true
 }
 
-func yarnBerryEntries(data []byte) ([]yarnEntry, error) {
+func yarnEntries(text string) ([]yarnEntry, error) {
+	if yarnBerry(text) {
+		return yarnBerryEntries(text)
+	}
+	return yarnClassicEntries(text)
+}
+
+func yarnBerryEntries(text string) ([]yarnEntry, error) {
 	var raw map[string]yaml.Node
-	if err := yaml.Unmarshal(data, &raw); err != nil {
+	if err := yaml.Unmarshal([]byte(text), &raw); err != nil {
 		return nil, err
 	}
 	var out []yarnEntry
@@ -479,43 +485,77 @@ func yarnBerryEntries(data []byte) ([]yarnEntry, error) {
 	return out, nil
 }
 
-func yarnClassicEntries(text string) []yarnEntry {
-	var out []yarnEntry
-	section := ""
-	for raw := range strings.SplitSeq(text, "\n") {
-		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if raw[0] != ' ' && raw[0] != '\t' {
-			var e yarnEntry
-			for d := range strings.SplitSeq(strings.TrimSuffix(line, ":"), ", ") {
-				e.descriptors = append(e.descriptors, strings.Trim(d, `"`))
-			}
-			e.dependencies = map[string]string{}
-			out, section = append(out, e), ""
-			continue
-		}
-		if len(out) == 0 {
-			continue
-		}
-		e := &out[len(out)-1]
-		key, value, _ := strings.Cut(line, " ")
-		key, value = strings.Trim(key, `"`), strings.Trim(strings.TrimSpace(value), `"`)
+// yarnWord matches a name or a value in the form in which Yarn 1 writes it.
+const yarnWord = `(?:"(?:[^"\\\x00-\x1f]|\\.)*"|[a-zA-Z/.-][^\s:,"]*)`
+
+var (
+	yarnWords  = regexp.MustCompile(yarnWord)
+	yarnKeys   = regexp.MustCompile(`^` + yarnWord + `(?:, ` + yarnWord + `)*:$`)
+	yarnGroup  = regexp.MustCompile(`^  (?:dependencies|optionalDependencies):$`)
+	yarnField  = regexp.MustCompile(`^  ` + yarnWord + ` ` + yarnWord + `$`)
+	yarnMember = regexp.MustCompile(`^    ` + yarnWord + ` ` + yarnWord + `$`)
+	// yarnFields are the fields of an entry that have a value.
+	yarnFields = map[string]bool{"name": true, "version": true, "uid": true, "resolved": true, "integrity": true, "registry": true}
+)
+
+// yarnValues returns the names and values of a line of a Yarn 1 lockfile.
+func yarnValues(line string) ([]string, error) {
+	words := yarnWords.FindAllString(line, -1)
+	for i, word := range words {
 		switch {
-		case !strings.HasPrefix(raw, "    "):
-			section = strings.TrimSuffix(key, ":")
-			switch key {
-			case "version":
-				e.version = value
-			case "resolved":
-				e.resolved = value
+		case word[0] == '"':
+			if err := json.Unmarshal([]byte(word), &words[i]); err != nil {
+				return nil, err
 			}
-		case section == "dependencies" || section == "optionalDependencies":
-			e.dependencies[key] = value
+		case strings.HasPrefix(word, "true") || strings.HasPrefix(word, "false"):
+			return nil, errYarnLine
 		}
 	}
-	return out
+	return words, nil
+}
+
+// errYarnLine means that a line of a Yarn 1 lockfile is not one that Yarn writes.
+var errYarnLine = errors.New("a line that Yarn does not write")
+
+// yarnClassicEntries reads a Yarn 1 lockfile. The parser of Yarn accepts more than Yarn writes, such as a colon after the
+// name of a field, and the last value of a field wins. So this one refuses each line that Yarn does not write, and a
+// field that is there twice.
+func yarnClassicEntries(text string) ([]yarnEntry, error) {
+	var out []yarnEntry
+	var fields map[string]bool
+	group := false
+	for i, line := range strings.Split(strings.TrimPrefix(text, "\ufeff"), "\n") {
+		words, err := yarnValues(line)
+		refused := fmt.Errorf("line %d: %w", i+1, errYarnLine)
+		switch {
+		case line == "" || line[0] == '#':
+			fields, group = nil, false
+		case err != nil:
+			return nil, refused
+		case yarnKeys.MatchString(line):
+			out = append(out, yarnEntry{descriptors: words, dependencies: map[string]string{}})
+			fields, group = map[string]bool{}, false
+		case fields != nil && yarnGroup.MatchString(line) && !fields[words[0]]:
+			fields[words[0]], group = true, true
+		case fields != nil && yarnField.MatchString(line) && yarnFields[words[0]] && !fields[words[0]]:
+			fields[words[0]], group = true, false
+			switch e := &out[len(out)-1]; words[0] {
+			case "version":
+				e.version = words[1]
+			case "resolved":
+				e.resolved = words[1]
+			}
+		case group && yarnMember.MatchString(line):
+			dependencies := out[len(out)-1].dependencies
+			if spec, seen := dependencies[words[0]]; seen && spec != words[1] {
+				return nil, refused
+			}
+			dependencies[words[0]] = words[1]
+		default:
+			return nil, refused
+		}
+	}
+	return out, nil
 }
 
 func normalizeLockPyPIName(name string) string {
