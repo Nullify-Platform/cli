@@ -176,6 +176,11 @@ func (s *settings) failed(cmd *cobra.Command, args []string, err error) error {
 		f.next, f.err = s.cliUpdate(err, outdated.Version)
 		return f
 	}
+	var tooNew *release.TooNewCLIError
+	if errors.As(err, &tooNew) {
+		f.next, f.err = s.cliUpdate(err, tooNew.Version)
+		return f
+	}
 	switch class.err {
 	case ErrNotConfirmable, ErrNotConfirmed:
 		f.next = s.sameCommand(cmd, args, "apply", "yes")

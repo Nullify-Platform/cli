@@ -114,7 +114,7 @@ func (s *settings) kube(cmd *cobra.Command) (*kube, error) {
 	return k, nil
 }
 
-// checkInstalledRelease refuses to change a release that this CLI is too old to
+// checkInstalledRelease refuses to change a release that this CLI cannot
 // operate, or that serves another API address than --host. A release without
 // its facts ConfigMap is not installed yet and passes. Facts that cannot be
 // read refuse the command, because they can be those of such a release.

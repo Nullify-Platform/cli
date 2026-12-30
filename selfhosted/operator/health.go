@@ -107,7 +107,7 @@ func releaseChecks(ctx context.Context, k *kube, values *chartValues, o releaseC
 	now := time.Now()
 
 	if err := values.facts.checkCLI(k.opts.CLIVersion); err != nil {
-		r.add(checkResult{check: "cli version", status: statusWarn, detail: err.Error(), fix: "nullify selfhosted version shows how to get a newer CLI"})
+		r.add(checkResult{check: "cli version", status: statusWarn, detail: err.Error(), fix: "nullify selfhosted version shows which CLI to install"})
 	}
 	if !o.upgrading {
 		checkLastUpgrade(ctx, k, r)
