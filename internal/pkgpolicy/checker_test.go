@@ -176,6 +176,29 @@ func TestCheckManifestDenial(t *testing.T) {
 		rep.Denial())
 }
 
+func TestCheckLockfileAliasDenial(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, lock string
+	}{
+		{"Yarn Classic", "yarn.lock", "\"alias@npm:evil-pkg@^1\":\n  version \"1.0.0\"\n"},
+		{"Yarn Berry", "yarn.lock", "__metadata:\n  version: 8\n'alias@npm:evil-pkg@^1':\n  resolution: 'alias@npm:evil-pkg@1.0.0'\n"},
+		{"pnpm", "pnpm-lock.yaml", "packages:\n  'alias@npm:evil-pkg@1.0.0': {}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			fw := newFirewall(t, map[string]string{
+				"evil-pkg@1.0.0": `{"action":"block","rule":"tenant_deny","requestable":false}`,
+			}, nil, &calls)
+			checker := NewChecker(Config{Explainer: explainerFor(fw)})
+			report, ok := checker.CheckManifest(t.Context(), tc.path, nil, []byte(tc.lock))
+			require.True(t, ok)
+			require.Equal(t, OutcomeBlocked, report.Outcome())
+			require.Contains(t, report.Denial(), "npm evil-pkg 1.0.0")
+			require.Contains(t, report.Denial(), "tenant_deny")
+		})
+	}
+}
+
 func TestCheckNoPolicyCoversUncheckablePackages(t *testing.T) {
 	const note = "No package policy for this organisation, so packages are not checked.\n"
 	tests := []struct {
