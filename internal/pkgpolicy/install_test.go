@@ -178,6 +178,16 @@ func TestInstallChecksTheLockedVersions(t *testing.T) {
 			files: map[string]string{"package.json": manifest + `"dependencies":{"lodash":"^5.0.0"}}`}, want: with("lodash ^5.0.0")},
 		{name: "a dependency that the lockfile does not have", project: "npm", command: "npm install",
 			files: map[string]string{"package.json": manifest + `"dependencies":{"lodash":"^4.17.20","left-pad":"^1.3.0"}}`}, want: with("left-pad ^1.3.0")},
+		{name: "tilde ranges, an override of one parent and a patched package", project: "pnpm", command: "pnpm install",
+			files: map[string]string{
+				"package.json":        `{"name":"app","dependencies":{"@babel/code-frame":"~7.10.4","semver":"^7.0.0"}}`,
+				"pnpm-workspace.yaml": "overrides:\n  '@babel/code-frame@7.10.4>semver': 7.8.6\npatchedDependencies:\n  semver@7.7.0: patches/semver@7.7.0.patch\n",
+				"pnpm-lock.yaml": "lockfileVersion: '9.0'\noverrides:\n  '@babel/code-frame@7.10.4>semver': 7.8.6\npatchedDependencies:\n  semver@7.7.0: 66ccbe7e\n" +
+					"importers:\n  .:\n    dependencies:\n      '@babel/code-frame':\n        specifier: ~7.10.4\n        version: 7.10.4\n" +
+					"      semver:\n        specifier: ^7.0.0\n        version: 7.7.0(patch_hash=66ccbe7e)\n" +
+					"packages:\n  '@babel/code-frame@7.10.4':\n    resolution: {integrity: sha512-a}\n  semver@7.7.0:\n    resolution: {integrity: sha512-b}\n  semver@7.8.6:\n    resolution: {integrity: sha512-c}\n" +
+					"snapshots:\n  '@babel/code-frame@7.10.4':\n    dependencies:\n      semver: 7.8.6\n  semver@7.7.0(patch_hash=66ccbe7e): {}\n  semver@7.8.6: {}\n",
+			}, want: []string{"@babel/code-frame 7.10.4", "semver 7.7.0", "semver 7.8.6"}},
 		{name: "a new workspace folder", project: "pnpm", command: "pnpm install",
 			files: map[string]string{"pnpm-workspace.yaml": "packages:\n  - '*'\n", "b/package.json": `{"name":"b","dependencies":{"left-pad":"^1.3.0"}}`}, want: with("left-pad ^1.3.0")},
 		{name: "a git dependency", project: "bun", command: "bun install",
