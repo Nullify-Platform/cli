@@ -40,6 +40,7 @@ nullify_get_cloud_exposures	read-only	all,sec
 nullify_get_cloud_iam_posture	read-only	all,sec
 nullify_get_cloud_scan_status	read-only	all,default,default-write,sec
 nullify_get_execution_recipe	read-only	all,dev,sec
+nullify_get_external_scanner_counts	read-only	all,sec
 nullify_get_file_context	read-only	all,default,default-write,dev,sec
 nullify_get_finding	read-only	all,default,default-write,dev,findings,findings-write,sec
 nullify_get_finding_events	read-only	all,default,default-write,dev,findings,findings-write,sec
@@ -57,16 +58,15 @@ nullify_grep_memories	read-only	all,dev,sec
 nullify_list_artifact_deployments	read-only	all,dev,sec
 nullify_list_external_scanner_findings	read-only	all,sec
 nullify_list_integrations	read-only	admin,all,sec
+nullify_list_knowledge_sources	read-only	all,dev,sec
 nullify_list_linear_teams	read-only	admin,all,sec
 nullify_list_sandboxes	read-only	all,dev,sec
 nullify_list_scan_runs	read-only	all,default,default-write,sec
-nullify_list_security_alerts	read-only	all,sec
 nullify_list_security_platforms	read-only	all,sec
 nullify_list_slack_channels	read-only	admin,all,sec
 nullify_list_telemetry_sources	read-only	all,dev,sec
 nullify_list_threat_investigations	read-only	all,default,default-write,sec
 nullify_list_vault_documents	read-only	all,dev,sec
-nullify_lookup_security_host	read-only	all,sec
 nullify_mark_false_positive	destructive	all,default-write,findings-write
 nullify_read_vault_document	read-only	all,dev,sec
 nullify_recall_memories	read-only	all,dev,sec

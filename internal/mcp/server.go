@@ -162,7 +162,7 @@ func registerDevTools(s *server.MCPServer, c *api.Client, d Defaults) {
 	registerRepositoryContextTool(s, c, d)
 	registerRepositoryLookupTools(s, c)
 	registerVaultAndRecipeTools(s, c, d)
-	registerKnowledgeSearchTool(s, c)
+	registerKnowledgeTools(s, c)
 	registerMemoryReadTools(s, c, d)
 	registerGroundRulesTool(s, c)
 	registerAppAndDeploymentTools(s, c, d)
@@ -191,7 +191,7 @@ func registerSecTools(s *server.MCPServer, c *api.Client, d Defaults) {
 	registerOrgContextTools(s, c, d)
 	registerAssetGraphTools(s, c)
 	registerVaultAndRecipeTools(s, c, d)
-	registerKnowledgeSearchTool(s, c)
+	registerKnowledgeTools(s, c)
 	registerReplacedTool(s, "nullify_list_sandboxes", "nullify agent list --json")
 	registerReplacedTool(s, "nullify_get_sandbox_diff", "nullify agent diff")
 }

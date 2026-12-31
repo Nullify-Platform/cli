@@ -2,16 +2,11 @@ package mcp
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/url"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -22,8 +17,6 @@ import (
 )
 
 const (
-	defaultSecurityAlertsLimit  = 50
-	maxSecurityAlertsLimit      = 200
 	defaultKnowledgeSearchLimit = 10
 	maxKnowledgeSearchLimit     = 50
 	defaultExternalScannerLimit = 50
@@ -31,12 +24,6 @@ const (
 )
 
 var (
-	securityAlertSeverities = []string{
-		"critical", "high", "medium", "low", "informational", "unknown",
-	}
-	securityAlertStatuses = []string{
-		"new", "in_progress", "resolved", "unknown",
-	}
 	externalScannerComparisons = []string{
 		"possible_match", "candidate_gap", "inconclusive", "inactive", "not_compared",
 	}
@@ -54,49 +41,39 @@ var (
 func registerSecurityPlatformTools(s *server.MCPServer, c *api.Client) {
 	s.AddTool(
 		readOnlyTool("nullify_list_security_platforms",
-			mcp.WithDescription("List connected security platforms (CrowdStrike, SentinelOne, Microsoft Defender, Microsoft Sentinel, Cortex XDR, Check Point, Fortinet, Cisco XDR, Splunk ES, AWS/GCP/Cloudflare/Datadog SIEM) and whether Nullify receives alerts from each one."),
+			mcp.WithDescription("List connected security platforms (CrowdStrike, SentinelOne, Microsoft Defender, Microsoft Sentinel, Cortex XDR, Check Point, Fortinet, Cisco XDR, Splunk ES, AWS/GCP/Cloudflare/Datadog SIEM) and their connection status."),
 		),
 		func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			data, err := doAPIGet(ctx, c, "/admin/security-platforms/status", nil)
-			return wrapRaw(data, err)
-		},
-	)
-
-	s.AddTool(
-		readOnlyTool("nullify_list_security_alerts",
-			mcp.WithDescription("List and search stored security alerts across connected security platforms, newest first. Returns alerts, nextCursor for pagination, and sources showing alert-ingestion status."),
-			mcp.WithString("connection_id", mcp.Description("Security platform connection ID from nullify_list_security_platforms")),
-			mcp.WithString("severity", mcp.Description("Filter by alert severity"), mcp.Enum(securityAlertSeverities...)),
-			mcp.WithString("status", mcp.Description("Filter by alert status"), mcp.Enum(securityAlertStatuses...)),
-			mcp.WithString("query", mcp.Description("Optional case-insensitive text filter matched against alert title, host, user, provider, vendor alert ID, or cloud asset IDs")),
-			mcp.WithString("since", mcp.Description("Only alerts occurring at or after this RFC 3339 timestamp (e.g. 2026-01-01T00:00:00Z)")),
-			mcp.WithNumber("limit", mcp.Description("Max alerts per page (default 50, max 200)")),
-			mcp.WithString("cursor", mcp.Description("Pagination cursor (nextCursor) from a previous response")),
-		),
-		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return handleListSecurityAlerts(ctx, c, req.GetArguments())
-		},
-	)
-
-	s.AddTool(
-		readOnlyTool("nullify_lookup_security_host",
-			mcp.WithDescription("Look up a host or endpoint by hostname, IP address, host ID, or device identifier across connected security platforms."),
-			mcp.WithString("query", mcp.Required(), mcp.Description("Hostname, IP address, host ID, or device identifier to look up")),
-			mcp.WithString("connection_id", mcp.Description("Optional security platform connection ID from nullify_list_security_platforms")),
-		),
-		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return handleLookupSecurityHost(ctx, c, req.GetArguments())
+			if c == nil {
+				return toolError(errors.New("API client is not configured")), nil
+			}
+			return wrapTyped(c.ListAdminIntegrationsConnections(ctx, api.ListAdminIntegrationsConnectionsInput{
+				Capability: optionalString("security_platform"),
+			}))
 		},
 	)
 }
 
-func registerKnowledgeSearchTool(s *server.MCPServer, c *api.Client) {
+func registerKnowledgeTools(s *server.MCPServer, c *api.Client) {
+	s.AddTool(
+		readOnlyTool("nullify_list_knowledge_sources",
+			mcp.WithDescription("List connected knowledge base and document sources (Confluence, Notion, SharePoint, Google Drive) configured for the organization."),
+		),
+		func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			if c == nil {
+				return toolError(errors.New("API client is not configured")), nil
+			}
+			return wrapTyped(c.ListAdminIntegrationsConnections(ctx, api.ListAdminIntegrationsConnectionsInput{
+				Capability: optionalString("knowledgebase"),
+			}))
+		},
+	)
+
 	s.AddTool(
 		readOnlyTool("nullify_search_knowledge",
-			mcp.WithDescription("Search connected knowledge base and indexed document sources (Confluence, Notion, SharePoint, Google Drive, and Vault documents). Omit connection_id to run hybrid semantic and lexical search across indexed knowledge base documents."),
+			mcp.WithDescription("Run hybrid semantic and lexical search across indexed knowledge base and Vault documents (runbooks, policies, architecture docs, and synced Confluence pages)."),
 			mcp.WithString("query", mcp.Required(), mcp.Description("Search query describing the document, policy, runbook, or topic to find")),
-			mcp.WithString("connection_id", mcp.Description("Optional knowledge source connection ID to search a specific connected provider directly")),
-			mcp.WithNumber("limit", mcp.Description("Max matching chunks or documents to return (default 10, max 50)")),
+			mcp.WithNumber("limit", mcp.Description("Max matching chunks to return (default 10, max 50)")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			return handleSearchKnowledge(ctx, c, req.GetArguments())
@@ -119,6 +96,21 @@ func registerExternalScannerTools(s *server.MCPServer, c *api.Client) {
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			return handleListExternalScannerFindings(ctx, c, req.GetArguments())
+		},
+	)
+
+	s.AddTool(
+		readOnlyTool("nullify_get_external_scanner_counts",
+			mcp.WithDescription("Get finding counts and facet breakdowns (by severity, comparison status, and review state) for connected external scanners (Wiz, Orca, Snyk, Tenable). Omit provider to aggregate across all connected external scanner integrations."),
+			mcp.WithString("provider", mcp.Description("External scanner provider (e.g. Wiz, Orca, Snyk, Tenable). Omit to aggregate across all connected external scanners.")),
+			mcp.WithString("severity", mcp.Description("Filter by vendor severity (e.g. CRITICAL, HIGH; comma-separated for multiple)")),
+			mcp.WithString("status", mcp.Description("Filter by review state (unreviewed, confirmed_gap, equivalent, noise, scope_difference; comma-separated for multiple)")),
+			mcp.WithString("comparison", mcp.Description("Filter by Nullify comparison status (possible_match, candidate_gap, inconclusive, inactive, not_compared; comma-separated for multiple)")),
+			mcp.WithString("cve", mcp.Description("Filter by exact advisory ID (e.g. CVE-2024-1234)")),
+			mcp.WithBoolean("current_only", mcp.Description("When true, count only findings from the latest import of the current connection and scope")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return handleGetExternalScannerCounts(ctx, c, req.GetArguments())
 		},
 	)
 }
@@ -155,314 +147,22 @@ func boundLimit(raw, defaultVal, maxVal int) (int, error) {
 	return raw, nil
 }
 
-type securityAlertFields struct {
-	ID              string `json:"id"`
-	ConnectionID    string `json:"connectionId"`
-	Provider        string `json:"provider"`
-	VendorAlertID   string `json:"vendorAlertId"`
-	Title           string `json:"title"`
-	Severity        string `json:"severity"`
-	Status          string `json:"status"`
-	OccurredAt      string `json:"occurredAt"`
-	HostID          string `json:"hostId"`
-	HostName        string `json:"hostName"`
-	HostSerial      string `json:"hostSerial"`
-	EntraDeviceID   string `json:"entraDeviceId"`
-	User            string `json:"user"`
-	CloudProvider   string `json:"cloudProvider"`
-	CloudAccountID  string `json:"cloudAccountId"`
-	CloudInstanceID string `json:"cloudInstanceId"`
-	CloudResourceID string `json:"cloudResourceId"`
-	CloudAssetID    string `json:"cloudAssetId"`
-}
-
-type securityAlertsEnvelope struct {
-	Alerts     []json.RawMessage `json:"alerts"`
-	NextCursor string            `json:"nextCursor,omitempty"`
-	Sources    json.RawMessage   `json:"sources,omitempty"`
-}
-
-func handleListSecurityAlerts(ctx context.Context, c *api.Client, args map[string]any) (*mcp.CallToolResult, error) {
-	connID := strings.TrimSpace(getStringArg(args, "connection_id"))
-	severity := strings.ToLower(strings.TrimSpace(getStringArg(args, "severity")))
-	status := strings.ToLower(strings.TrimSpace(getStringArg(args, "status")))
-	query := strings.TrimSpace(getStringArg(args, "query"))
-	since := strings.TrimSpace(getStringArg(args, "since"))
-	cursor := strings.TrimSpace(getStringArg(args, "cursor"))
-
-	if err := checkSecretInputs(
-		namedInput{"query", query},
-		namedInput{"connection_id", connID},
-		namedInput{"severity", severity},
-		namedInput{"status", status},
-		namedInput{"since", since},
-		namedInput{"cursor", cursor},
-	); err != nil {
-		return toolError(err), nil
-	}
-	if severity != "" && !slices.Contains(securityAlertSeverities, severity) {
-		return toolError(fmt.Errorf("severity must be one of %s", strings.Join(securityAlertSeverities, ", "))), nil
-	}
-	if status != "" && !slices.Contains(securityAlertStatuses, status) {
-		return toolError(fmt.Errorf("status must be one of %s", strings.Join(securityAlertStatuses, ", "))), nil
-	}
-
-	var startParam string
-	if since != "" {
-		parsed, err := time.Parse(time.RFC3339Nano, since)
-		if err != nil {
-			return toolError(errors.New("since must be an RFC 3339 timestamp (e.g. 2026-01-01T00:00:00Z)")), nil
-		}
-		startParam = parsed.UTC().Format(time.RFC3339Nano)
-	}
-
-	limit, err := boundLimit(getIntArg(args, "limit", 0), defaultSecurityAlertsLimit, maxSecurityAlertsLimit)
-	if err != nil {
-		return toolError(err), nil
-	}
-
-	params := url.Values{"limit": {strconv.Itoa(limit)}}
-	if connID != "" {
-		params.Set("connectionId", connID)
-	}
-	if severity != "" {
-		params.Set("severity", severity)
-	}
-	if startParam != "" {
-		params.Set("start", startParam)
-	}
-	if cursor != "" {
-		params.Set("cursor", cursor)
-	}
-
-	data, err := doAPIGet(ctx, c, "/admin/security-platforms/alerts", params)
-	if err != nil {
-		return toolError(err), nil
-	}
-	if status == "" && query == "" {
-		return wrapRaw(data, nil)
-	}
-
-	filtered, err := filterSecurityAlerts(data, status, query)
-	if err != nil {
-		return wrapRaw(data, nil)
-	}
-	return wrapRaw(filtered, nil)
-}
-
-func filterSecurityAlerts(data []byte, status, query string) ([]byte, error) {
-	var env securityAlertsEnvelope
-	if err := json.Unmarshal(data, &env); err != nil {
-		return nil, err
-	}
-
-	qLower := strings.ToLower(query)
-	matched := make([]json.RawMessage, 0, len(env.Alerts))
-	for _, raw := range env.Alerts {
-		var a securityAlertFields
-		if err := json.Unmarshal(raw, &a); err != nil {
-			continue
-		}
-		if status != "" && !strings.EqualFold(a.Status, status) {
-			continue
-		}
-		if qLower != "" && !alertMatchesQuery(a, qLower) {
-			continue
-		}
-		matched = append(matched, raw)
-	}
-
-	env.Alerts = matched
-	return json.Marshal(env)
-}
-
-func alertMatchesQuery(a securityAlertFields, qLower string) bool {
-	fields := []string{
-		a.Title, a.HostName, a.HostID, a.HostSerial, a.EntraDeviceID,
-		a.User, a.Provider, a.VendorAlertID,
-		a.CloudInstanceID, a.CloudResourceID, a.CloudAssetID,
-	}
-	for _, f := range fields {
-		if f != "" && strings.Contains(strings.ToLower(f), qLower) {
-			return true
-		}
-	}
-	return false
-}
-
-type correlatedSecurityHost struct {
-	ConnectionID    string `json:"connectionId,omitempty"`
-	Provider        string `json:"provider,omitempty"`
-	HostID          string `json:"hostId,omitempty"`
-	HostName        string `json:"hostName,omitempty"`
-	HostSerial      string `json:"hostSerial,omitempty"`
-	EntraDeviceID   string `json:"entraDeviceId,omitempty"`
-	User            string `json:"user,omitempty"`
-	CloudProvider   string `json:"cloudProvider,omitempty"`
-	CloudAccountID  string `json:"cloudAccountId,omitempty"`
-	CloudInstanceID string `json:"cloudInstanceId,omitempty"`
-	CloudAssetID    string `json:"cloudAssetId,omitempty"`
-	AlertCount      int    `json:"alertCount"`
-	LatestAlertAt   string `json:"latestAlertAt,omitempty"`
-}
-
-func handleLookupSecurityHost(ctx context.Context, c *api.Client, args map[string]any) (*mcp.CallToolResult, error) {
-	query := strings.TrimSpace(getStringArg(args, "query"))
-	connID := strings.TrimSpace(getStringArg(args, "connection_id"))
-
-	if query == "" {
-		return toolError(errors.New("query is required")), nil
-	}
-	if err := checkSecretInputs(
-		namedInput{"query", query},
-		namedInput{"connection_id", connID},
-	); err != nil {
-		return toolError(err), nil
-	}
-
-	params := url.Values{"query": {query}}
-	if connID != "" {
-		params.Set("connectionId", connID)
-	}
-
-	data, err := doAPIGet(ctx, c, "/admin/security-platforms/hosts", params)
-	if err == nil {
-		return wrapRaw(data, nil)
-	}
-	if !isRouteMissing(err) {
-		return toolError(err), nil
-	}
-
-	alertParams := url.Values{"limit": {strconv.Itoa(maxSecurityAlertsLimit)}}
-	if connID != "" {
-		alertParams.Set("connectionId", connID)
-	}
-	alertData, alertErr := doAPIGet(ctx, c, "/admin/security-platforms/alerts", alertParams)
-	if alertErr != nil {
-		return toolError(alertErr), nil
-	}
-
-	out, corrErr := correlateHostsFromAlerts(alertData, query)
-	if corrErr != nil {
-		return toolError(corrErr), nil
-	}
-	return wrapTyped(out, nil)
-}
-
-type hostLookupFallbackOutput struct {
-	Query          string                   `json:"query"`
-	Hosts          []correlatedSecurityHost `json:"hosts"`
-	MatchingAlerts []json.RawMessage        `json:"matchingAlerts"`
-	Sources        json.RawMessage          `json:"sources,omitempty"`
-	Note           string                   `json:"note"`
-}
-
-func correlateHostsFromAlerts(alertData []byte, query string) (*hostLookupFallbackOutput, error) {
-	var env securityAlertsEnvelope
-	if err := json.Unmarshal(alertData, &env); err != nil {
-		return nil, fmt.Errorf("decode security platform alerts: %w", err)
-	}
-
-	qLower := strings.ToLower(query)
-	byKey := map[string]*correlatedSecurityHost{}
-	var order []string
-	matchingAlerts := make([]json.RawMessage, 0)
-
-	for _, raw := range env.Alerts {
-		var a securityAlertFields
-		if err := json.Unmarshal(raw, &a); err != nil {
-			continue
-		}
-		if !alertMatchesQuery(a, qLower) {
-			continue
-		}
-		matchingAlerts = append(matchingAlerts, raw)
-
-		hostKey := hostCorrelationKey(a)
-		if hostKey == "" {
-			continue
-		}
-		h, exists := byKey[hostKey]
-		if !exists {
-			h = &correlatedSecurityHost{
-				ConnectionID:    a.ConnectionID,
-				Provider:        a.Provider,
-				HostID:          a.HostID,
-				HostName:        a.HostName,
-				HostSerial:      a.HostSerial,
-				EntraDeviceID:   a.EntraDeviceID,
-				User:            a.User,
-				CloudProvider:   a.CloudProvider,
-				CloudAccountID:  a.CloudAccountID,
-				CloudInstanceID: a.CloudInstanceID,
-				CloudAssetID:    a.CloudAssetID,
-				LatestAlertAt:   a.OccurredAt,
-			}
-			byKey[hostKey] = h
-			order = append(order, hostKey)
-		}
-		h.AlertCount++
-		if a.OccurredAt > h.LatestAlertAt {
-			h.LatestAlertAt = a.OccurredAt
-		}
-	}
-
-	hosts := make([]correlatedSecurityHost, 0, len(order))
-	for _, k := range order {
-		hosts = append(hosts, *byKey[k])
-	}
-
-	return &hostLookupFallbackOutput{
-		Query:          query,
-		Hosts:          hosts,
-		MatchingAlerts: matchingAlerts,
-		Sources:        env.Sources,
-		Note:           "Live host lookup is not exposed on this server; results are correlated from stored security-platform alerts.",
-	}, nil
-}
-
-func hostCorrelationKey(a securityAlertFields) string {
-	for _, id := range []string{a.HostID, strings.ToLower(a.HostName), a.HostSerial, a.EntraDeviceID, a.CloudInstanceID, a.CloudAssetID} {
-		if id != "" {
-			return a.ConnectionID + "|" + id
-		}
-	}
-	return ""
-}
-
 func handleSearchKnowledge(ctx context.Context, c *api.Client, args map[string]any) (*mcp.CallToolResult, error) {
 	if c == nil {
 		return toolError(errors.New("API client is not configured")), nil
 	}
 
 	query := strings.TrimSpace(getStringArg(args, "query"))
-	connID := strings.TrimSpace(getStringArg(args, "connection_id"))
-
 	if query == "" {
 		return toolError(errors.New("query is required")), nil
 	}
-	if err := checkSecretInputs(
-		namedInput{"query", query},
-		namedInput{"connection_id", connID},
-	); err != nil {
+	if err := checkSecretInput("query", query); err != nil {
 		return toolError(err), nil
 	}
 
 	limit, err := boundLimit(getIntArg(args, "limit", 0), defaultKnowledgeSearchLimit, maxKnowledgeSearchLimit)
 	if err != nil {
 		return toolError(err), nil
-	}
-
-	if connID != "" {
-		path := "/admin/knowledge/connections/" + url.PathEscape(connID) + "/search"
-		data, reqErr := doAPIRequest(ctx, c, http.MethodPost, path, nil, map[string]any{
-			"query": query,
-			"limit": limit,
-		})
-		if isRouteMissing(reqErr) {
-			return toolError(fmt.Errorf("direct search on knowledge connection %q is unavailable on this server (API error 404); omit connection_id to search indexed knowledge base documents", connID)), nil
-		}
-		return wrapRaw(data, reqErr)
 	}
 
 	return wrapTyped(c.CreateContextVaultSearch(ctx, api.CreateContextVaultSearchInput{
@@ -602,6 +302,127 @@ func handleListExternalScannerFindings(ctx context.Context, c *api.Client, args 
 	return wrapTyped(out, nil)
 }
 
+type externalScannerCountsOutput struct {
+	Providers  []string                              `json:"providers"`
+	Total      int64                                 `json:"total"`
+	Severity   map[string]int64                      `json:"severity,omitempty"`
+	Comparison map[string]int64                      `json:"comparison,omitempty"`
+	Review     map[string]int64                      `json:"review,omitempty"`
+	ByProvider map[string]models.ScannermirrorCounts `json:"byProvider,omitempty"`
+	Errors     map[string]string                     `json:"errors,omitempty"`
+	Note       string                                `json:"note,omitempty"`
+}
+
+func handleGetExternalScannerCounts(ctx context.Context, c *api.Client, args map[string]any) (*mcp.CallToolResult, error) {
+	if c == nil {
+		return toolError(errors.New("API client is not configured")), nil
+	}
+
+	providerArg := strings.TrimSpace(getStringArg(args, "provider"))
+	severityArg := strings.TrimSpace(getStringArg(args, "severity"))
+	statusArg := strings.TrimSpace(getStringArg(args, "status"))
+	comparisonArg := strings.TrimSpace(getStringArg(args, "comparison"))
+	cveArg := strings.TrimSpace(getStringArg(args, "cve"))
+
+	if err := checkSecretInputs(
+		namedInput{"provider", providerArg},
+		namedInput{"severity", severityArg},
+		namedInput{"status", statusArg},
+		namedInput{"comparison", comparisonArg},
+		namedInput{"cve", cveArg},
+	); err != nil {
+		return toolError(err), nil
+	}
+
+	severities := splitCSV(severityArg)
+	comparisons, err := normalizeScannerComparisons(splitCSV(comparisonArg))
+	if err != nil {
+		return toolError(err), nil
+	}
+	reviews, err := normalizeScannerReviews(splitCSV(statusArg))
+	if err != nil {
+		return toolError(err), nil
+	}
+
+	var currentOnly *bool
+	if cur, ok := getBoolArg(args, "current_only"); ok {
+		currentOnly = &cur
+	}
+
+	providers, note, err := resolveScannerProviders(ctx, c, providerArg, "")
+	if err != nil {
+		return toolError(err), nil
+	}
+	if len(providers) == 0 {
+		return wrapTyped(&externalScannerCountsOutput{
+			Providers: []string{},
+			Note:      note,
+		}, nil)
+	}
+
+	out := &externalScannerCountsOutput{
+		Providers:  providers,
+		Severity:   map[string]int64{},
+		Comparison: map[string]int64{},
+		Review:     map[string]int64{},
+		ByProvider: map[string]models.ScannermirrorCounts{},
+	}
+
+	var providerErrors map[string]string
+	var firstRouteMissing error
+	succeeded := 0
+
+	for _, prov := range providers {
+		counts, countErr := c.ListAdminScannersProviderFindingsCounts(ctx, api.ListAdminScannersProviderFindingsCountsInput{
+			Provider:   prov,
+			Severity:   severities,
+			Comparison: comparisons,
+			Review:     reviews,
+			Cve:        optionalString(cveArg),
+			Current:    currentOnly,
+		})
+		if countErr != nil {
+			if len(providers) == 1 {
+				return toolError(countErr), nil
+			}
+			if isRouteMissing(countErr) && firstRouteMissing == nil {
+				firstRouteMissing = countErr
+			}
+			if providerErrors == nil {
+				providerErrors = map[string]string{}
+			}
+			providerErrors[prov] = countErr.Error()
+			continue
+		}
+
+		succeeded++
+		if counts == nil {
+			continue
+		}
+		out.ByProvider[prov] = *counts
+		if counts.Total != nil {
+			out.Total += *counts.Total
+		}
+		for k, v := range counts.Severity {
+			out.Severity[k] += v
+		}
+		for k, v := range counts.Comparison {
+			out.Comparison[k] += v
+		}
+		for k, v := range counts.Review {
+			out.Review[k] += v
+		}
+	}
+
+	if succeeded == 0 && firstRouteMissing != nil {
+		return toolError(firstRouteMissing), nil
+	}
+	if len(providerErrors) > 0 {
+		out.Errors = providerErrors
+	}
+	return wrapTyped(out, nil)
+}
+
 func normalizeScannerProvider(provider string) string {
 	trimmed := strings.TrimSpace(provider)
 	if canonical, ok := canonicalScannerProviders[strings.ToLower(trimmed)]; ok {
@@ -619,6 +440,21 @@ func normalizeScannerComparisons(raw []string) ([]string, error) {
 		lower := strings.ToLower(v)
 		if !slices.Contains(externalScannerComparisons, lower) {
 			return nil, fmt.Errorf("comparison must be one of %s", strings.Join(externalScannerComparisons, ", "))
+		}
+		out = append(out, lower)
+	}
+	return out, nil
+}
+
+func normalizeScannerReviews(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, v := range raw {
+		lower := strings.ToLower(v)
+		if !slices.Contains(externalScannerReviews, lower) {
+			return nil, fmt.Errorf("status must be one of %s", strings.Join(externalScannerReviews, ", "))
 		}
 		out = append(out, lower)
 	}
