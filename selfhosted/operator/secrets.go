@@ -1143,11 +1143,14 @@ func secretsFix(ctx context.Context, k *kube, plan secretPlan, data map[string][
 		}
 	}
 	if preserved := plan.installedPreservedKeysMissing(data); len(preserved) > 0 {
-		installed, _, err := lostKeys(ctx, k, preserved)
+		installed, lost, err := lostKeys(ctx, k, preserved)
 		switch {
 		case err != nil:
 			return fmt.Sprintf("make no new keys yet: %v. Run the check again when the cluster answers", err), remedyNone
-		case installed:
+		case len(lost) > 0:
+			return lostKeysFix, remedyRestoreKeys
+		case installed && (slices.Contains(preserved, "install-id") || slices.Contains(preserved, usageSigningKeyName) ||
+			((strings.HasSuffix(plan.name, "-postgresql") || strings.HasSuffix(plan.name, "-minio")) && len(data) == 0)):
 			return lostKeysFix, remedyRestoreKeys
 		}
 	}

@@ -311,6 +311,28 @@ func TestDoctorRecipeSandboxAndInstalledKeysProtection(t *testing.T) {
 		require.Equal(t, remedyRestoreKeys, pgRem)
 	})
 
+	t.Run("secretsFix allows secrets init for a newly introduced signing key absent from the installed manifest", func(t *testing.T) {
+		fakeTools(t, []response{
+			{match: "helm*get manifest*", out: "kind: Deployment\nmetadata:\n  name: nullify-api\n  annotations:\n    key: service-auth-token\n"},
+		})
+		values := valuesFrom(t, `{"postgresql":{"mode":"internal"}}`)
+		var genPlan secretPlan
+		for _, p := range secretPlans(values, "nullify", "nullify") {
+			if p.name == "nullify-generated" {
+				genPlan = p
+				break
+			}
+		}
+		data := map[string][]byte{}
+		for _, k := range genPlan.keys() {
+			data[k] = []byte("present")
+		}
+		delete(data, "ai-gateway-jwt-secret")
+
+		_, rem := secretsFix(t.Context(), testKube(), genPlan, data)
+		require.Equal(t, remedySecretsInit, rem)
+	})
+
 	t.Run("doctorFixes refuses to run secrets-init when remedyRestoreKeys is present", func(t *testing.T) {
 		fakeTools(t, []response{
 			{match: "kubectl*get lease*", exit: 1, stderr: "NotFound"},
