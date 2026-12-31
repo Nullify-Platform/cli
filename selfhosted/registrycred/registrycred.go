@@ -100,7 +100,8 @@ func checkBaseURL(baseURL string) error {
 }
 
 type tokenRequest struct {
-	License json.RawMessage `json:"license"`
+	License         json.RawMessage `json:"license"`
+	RegistryReplica bool            `json:"registry_replica,omitempty"`
 }
 
 type tokenResponse struct {
@@ -149,7 +150,7 @@ func (c Client) Exchange(ctx context.Context, licenseFile []byte) (Credential, e
 	if !json.Valid(licenseFile) {
 		return Credential{}, ErrInvalidLicenseFile
 	}
-	body, err := json.Marshal(tokenRequest{License: licenseFile})
+	body, err := json.Marshal(tokenRequest{License: licenseFile, RegistryReplica: c.preferRegistryReplica()})
 	if err != nil {
 		return Credential{}, fmt.Errorf("encode the token request: %w", err)
 	}
@@ -226,6 +227,35 @@ func (c Client) credential(token tokenResponse) (Credential, error) {
 		return Credential{}, fmt.Errorf("%w: docker_config_json must hold a username and password for %s", ErrTokenService, token.Registry)
 	}
 	return Credential{Registry: token.Registry, ExpiresAt: token.ExpiresAt.UTC(), DockerConfigJSON: []byte(token.DockerConfigJSON), NewerLicenseID: token.NewerLicenseID}, nil
+}
+
+func (c Client) preferRegistryReplica() bool {
+	if strings.TrimSpace(c.ExpectedRegistry) != "" {
+		switch ecrRegion(c.ExpectedRegistry) {
+		case "eu-central-1", "us-east-1":
+			return true
+		default:
+			return false
+		}
+	}
+	u, err := url.Parse(c.BaseURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return strings.HasPrefix(host, "distribution.eu.") || strings.HasPrefix(host, "distribution.us.")
+}
+
+func ecrRegion(host string) string {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if h, _, ok := strings.Cut(host, ":"); ok {
+		host = h
+	}
+	parts := strings.Split(host, ".")
+	if len(parts) >= 6 && parts[1] == "dkr" && parts[2] == "ecr" {
+		return parts[3]
+	}
+	return ""
 }
 
 // SecretData returns the data and annotations of the image pull secret of

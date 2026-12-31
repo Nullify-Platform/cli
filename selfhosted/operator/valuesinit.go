@@ -244,18 +244,14 @@ type answers struct {
 	postgresStorageGuess bool
 	// objectStoreCIDRs are the CIDRs of an external object store that the
 	// sandbox guests reach when the release has no public egress.
-	objectStoreCIDRs  []string
-	imageRegistry     string
-	imagePullSecret   string
-	awsRoleARN        string
-	gcpServiceAccount string
-	azureClientID     string
-	azureTenantID     string
-	sbomImageMirror   string
-	// packageMirrors are the mirrors of packageMirrorKinds.
-	packageMirrors [len(packageMirrorKinds)]string
-	// publicGitHubSecret has the token for public data of github.com.
-	publicGitHubSecret  string
+	objectStoreCIDRs    []string
+	imageRegistry       string
+	imagePullSecret     string
+	awsRoleARN          string
+	gcpServiceAccount   string
+	azureClientID       string
+	azureTenantID       string
+	sbomImageMirror     string
 	vulndbBundleVersion string
 
 	// secretInputs are the customer's secret values by flag name: file:<path>,
@@ -364,18 +360,6 @@ func (a *answers) usesInternalPostgres() bool {
 
 func (a *answers) usesExternalPostgres() bool {
 	return PostgresMode(a.postgresMode) == PostgresModeExternal
-}
-
-// packageMirrorKinds are the keys of advanced.sbom.packageMirrors.
-var packageMirrorKinds = [...]struct{ key, name string }{
-	{"npm", "npm"}, {"pypi", "PyPI"}, {"maven", "Maven"}, {"go", "Go"}, {"nuget", "NuGet"}, {"cargo", "Cargo"}, {"rubygems", "RubyGems"}, {"composer", "Composer"},
-}
-
-var packageMirrorPattern = regexp.MustCompile(`^https://[^\s/@?#]+(/[^\s?#]*)?$`)
-
-// usesGitHubCom reports an install whose GitHub App is on github.com.
-func (a *answers) usesGitHubCom() bool {
-	return a.githubApp() && firstNonEmpty(strings.TrimSuffix(a.githubBaseURL, "/"), githubCom) == githubCom && a.scm != scmGitHubEnterprise
 }
 
 func (a *answers) externalStore() bool { return a.external(a.storeMode) }
@@ -807,17 +791,9 @@ func (a *answers) questions() []question {
 			question{field: &a.vulndbBundleVersion, flag: "vulndb-bundle-version", prompt: "Version of the offline vulnerability data bundle"},
 			question{field: &a.sbomImageMirror, flag: "sbom-image-mirror", prompt: "Registry mirror host[:port] for container image SBOMs (empty turns container scanning off)", optional: true,
 				usage: "registry mirror host[:port] for container image SBOMs (advanced.sbom.imageMirror.host); empty turns container scanning off on an air-gapped install"})
-		for i, kind := range packageMirrorKinds {
-			qs = append(qs, question{field: &a.packageMirrors[i], flag: "package-mirror-" + kind.key, optional: true,
-				prompt: kind.name + " package mirror as an https URL that needs no sign-in (empty: projects without a complete lock file have gaps)"})
-		}
 	} else {
 		qs = append(qs, question{field: &a.sbomImageMirror, flag: "sbom-image-mirror", optional: true,
 			prompt: "Registry mirror host[:port] for the images that container scans read (empty: Docker Hub and the other registries, which limit pulls without a login)"})
-		if !a.usesGitHubCom() {
-			qs = append(qs, question{field: &a.publicGitHubSecret, flag: "public-github-token-secret", optional: true,
-				prompt: "Secret with a github.com token for the public data of actions and packages (key token, no scopes; empty: GitHub allows 60 requests an hour)"})
-		}
 	}
 	if a.saasWebhooks() {
 		qs = append(qs, question{field: &a.webhookHost, flag: "webhook-host", prompt: "Public DNS name of the webhook ingress, the only address on the internet",
@@ -1711,11 +1687,6 @@ func (a *answers) validate() error {
 	if err := a.validateObjectStore(); err != nil {
 		return err
 	}
-	for i, kind := range packageMirrorKinds {
-		if mirror := a.packageMirrors[i]; mirror != "" && !packageMirrorPattern.MatchString(mirror) {
-			return invalid("--package-mirror-%s %q is not an https URL without a user, a query and a fragment", kind.key, withoutURLSecrets(mirror))
-		}
-	}
 	if err := a.refuseSaaSSourceControl(); err != nil {
 		return err
 	}
@@ -1989,14 +1960,6 @@ func (a *answers) values() map[string]any {
 	}
 	if a.sbomImageMirror != "" {
 		setPath(advanced, "sbom.imageMirror.host", a.sbomImageMirror)
-	}
-	for i, kind := range packageMirrorKinds {
-		if a.packageMirrors[i] != "" {
-			setPath(advanced, "sbom.packageMirrors."+kind.key, a.packageMirrors[i])
-		}
-	}
-	if a.publicGitHubSecret != "" {
-		setPath(advanced, "scpm.publicGitHubToken.existingSecret", a.publicGitHubSecret)
 	}
 	if exposure := a.exposureValues(); exposure != nil {
 		values["exposure"] = exposure

@@ -272,6 +272,10 @@ type chartValues struct {
 	// config is what the operator set on a planned release, and merged adds
 	// the defaults of its chart.
 	config, merged map[string]any
+
+	// published is true when values come from facts.json rather than Helm or -f
+	// files; secret-bearing fields such as identity.dex.connectors are omitted.
+	published bool
 }
 
 // tenantEntry is one entry of advanced.tenants.
@@ -334,14 +338,7 @@ type chartImages struct {
 }
 
 type advancedValues struct {
-	AirGapped bool `json:"airGapped"`
-	// PublicLookups is nil for a chart without the setting, which means on.
-	PublicLookups *bool `json:"publicLookups"`
-	SCPM          struct {
-		PublicGitHubToken struct {
-			ExistingSecret string `json:"existingSecret"`
-		} `json:"publicGitHubToken"`
-	} `json:"scpm"`
+	AirGapped  bool `json:"airGapped"`
 	Migrations struct {
 		Mode string `json:"mode"`
 	} `json:"migrations"`
@@ -426,8 +423,6 @@ type advancedValues struct {
 		Enabled bool   `json:"enabled"`
 		Bucket  string `json:"bucket"`
 		Blob    bool   `json:"blob"`
-		// VulnDatabase is true when the backups hold the vulnerability database.
-		VulnDatabase bool `json:"vulnDatabase"`
 		// Recipient is a certificate (PEM), or empty for the one of setup.
 		Recipient string `json:"recipient"`
 		Target    struct {
@@ -625,6 +620,9 @@ func publishedValues(ctx context.Context, k *kube) (*chartValues, map[string]any
 		return nil, nil, fmt.Errorf("%w: ConfigMap %s has facts schema %d, which holds no values. Update the chart of release %s", release.ErrUnsupportedSchema, name(k.release, "operator"), facts.FactsSchema, k.release)
 	}
 	values, err := decodeValues(facts.Values)
+	if err == nil {
+		values.published = true
+	}
 	return values, facts.Values, err
 }
 

@@ -287,7 +287,6 @@ func TestValuesInitRefuses(t *testing.T) {
 			a.aiProviders, a.ai[aiOpenAICompatible] = "anthropic,openai-compatible", aiAnswer{url: "https://llm.acme.example/v1", modelSpec: "sonnet-5.5:3:15"}
 		}},
 		{name: "Cloud Storage needs the identity of gke", profile: "production", change: func(a *answers) { a.storeProvider = "gcs" }, wantErr: ErrInvalidOption},
-		{name: "a package mirror without TLS", profile: "airgapped", change: func(a *answers) { a.packageMirrors[0] = "http://npm.acme.internal" }, wantErr: ErrInvalidOption},
 		{name: "a nullify gateway licence takes the nullify gateway", profile: "minimal", change: func(a *answers) {
 			a.aiProviders, a.licenseAIMode, a.modelSmall, a.modelStandard, a.modelLarge = aiProviderNullify, aiModeGateway, "", "", "sonnet-5.5"
 		}},

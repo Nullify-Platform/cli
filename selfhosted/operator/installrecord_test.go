@@ -82,7 +82,6 @@ func TestTheChartPublishesTheValuesThatTheCLIReads(t *testing.T) {
 	notPublished := map[string]string{
 		"exposure.webhooks.annotations":         credential,
 		"ingress.annotations":                   credential,
-		"identity.dex.connectors":               credential,
 		"observability.otlp.endpoint":           credential,
 		"advanced.proxy.httpsProxy":             credential,
 		"advanced.scm.bitbucket.baseURL":        removed,

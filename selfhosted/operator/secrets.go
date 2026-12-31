@@ -767,6 +767,15 @@ func checkLostKeys(ctx context.Context, k *kube, changes []secretChange, replace
 		if lost := source.lost(change.plan.name, preserved); len(lost) > 0 {
 			return true, lostKeysErrorFor(k, change.plan.name, lost)
 		}
+		var identityLost []string
+		for _, key := range []string{"install-id", usageSigningKeyName} {
+			if slices.Contains(preserved, key) {
+				identityLost = append(identityLost, key)
+			}
+		}
+		if len(identityLost) > 0 {
+			return true, lostKeysErrorFor(k, change.plan.name, identityLost)
+		}
 		if isBundledDatastoreSecret(change.plan.name) && change.empty {
 			return true, lostKeysErrorFor(k, change.plan.name, preserved)
 		}

@@ -1003,7 +1003,7 @@ func backupCommand(s *settings) *cobra.Command {
 		}
 		o.timeout, o.values = s.timeoutValue(), s.values
 		if o.skipVulnDatabase && (o.inCluster || o.skipDatabases) {
-			return fmt.Errorf("%w: --skip-vuln-database is for the database dumps of a local backup. For the scheduled backups, use advanced.backup.vulnDatabase in the values", ErrInvalidOption)
+			return fmt.Errorf("%w: --skip-vuln-database is for the database dumps of a local backup; it does not go with --in-cluster or --skip-databases", ErrInvalidOption)
 		}
 		if o.quiesce && (o.inCluster || o.skipDatabases) {
 			return fmt.Errorf("%w: --quiesce makes the database dumps of a local backup agree; it does not go with --in-cluster or --skip-databases", ErrInvalidOption)

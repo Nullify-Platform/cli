@@ -236,9 +236,6 @@ func checkBackupRecipient(ctx context.Context, k *kube, values *chartValues, cro
 	const check = "backup key Secrets"
 	const held = " and holds the key Secrets"
 	const separateBackupFix = "run nullify selfhosted backup --skip-databases --apply after install and after any key rotation, and keep the encrypted backup and its private key outside the cluster"
-	if values.Advanced.Backup.Recipient != "" {
-		return held
-	}
 	if !cronExportsKeys {
 		r.add(checkResult{
 			check:  check,
@@ -247,6 +244,9 @@ func checkBackupRecipient(ctx context.Context, k *kube, values *chartValues, cro
 			fix:    separateBackupFix,
 		})
 		return ""
+	}
+	if values.Advanced.Backup.Recipient != "" {
+		return held
 	}
 	_, data, _, err := readSecret(ctx, k, setupSecretName(k.release))
 	switch {

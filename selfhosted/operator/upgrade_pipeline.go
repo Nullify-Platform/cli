@@ -580,7 +580,7 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		if o.backupInCluster && !current.Advanced.Backup.Enabled {
 			return fmt.Errorf("%w: --backup-in-cluster runs the backup CronJob of the release, so it needs advanced.backup.enabled in the release values", ErrInvalidOption)
 		}
-		if o.backupInCluster && len(vulnMigrations) > 0 && !current.Advanced.Backup.VulnDatabase {
+		if o.backupInCluster && len(vulnMigrations) > 0 {
 			_, _ = fmt.Fprintf(k.stdout, "backup before the upgrade: %s. Release %s adds migrations to it\n", vulnDatabaseNote(current.Advanced.PostgreSQL.Databases.VulnDatabase), strings.Join(vulnMigrations, ", "))
 		}
 	}

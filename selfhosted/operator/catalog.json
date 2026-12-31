@@ -54,16 +54,21 @@
   "gatewayModels": [
     "glm-5.3",
     "glm-5.3-flash",
-    "opus-5.6",
-    "sonnet-5.6",
     "opus-5.5",
-    "sonnet-5.5"
+    "opus-5.6",
+    "sonnet-5.5",
+    "sonnet-5.6"
   ],
   "features": {
+    "agents": "agents",
+    "aiSast": "ai_sast",
     "autofix": "autofix",
+    "bughunt": "bughunt",
     "containers": "containers",
     "cspm": "cspm",
     "dast": "dast",
+    "gitFirewall": "git_firewall",
+    "hardenedImages": "hardened_images",
     "managerChat": "manager_chat",
     "notifications": "notifications",
     "packageFirewall": "package_firewall",
@@ -91,8 +96,8 @@
       }
     },
     "aks": {
-      "ingress": "",
-      "publicIngress": "",
+      "ingress": "nginx-internal",
+      "publicIngress": "nginx-public",
       "storage": "managed-csi",
       "sandbox": "kata-vm-isolation",
       "internal": {
@@ -204,6 +209,7 @@
     "identity.roleMapping",
     "identity.defaultRole",
     "identity.claims",
+    "identity.dex.connectors",
     "identity.dex.connectorSecret",
     "github.enabled",
     "github.baseURL",
@@ -257,6 +263,7 @@
     "advanced.backup.recipient",
     "advanced.backup.target.endpoint",
     "advanced.backup.vulnDatabase",
+    "advanced.dast.publicNameLookups",
     "advanced.dast.inboundMail.enabled",
     "advanced.email.mode",
     "advanced.email.smtp.host",
@@ -305,7 +312,6 @@
     "advanced.postgresql.roles",
     "advanced.proxy.credentialsSecret",
     "advanced.proxy.noProxy",
-    "advanced.publicLookups",
     "advanced.release.cliMinVersion",
     "advanced.sandbox.runtime",
     "advanced.sandbox.recipe.runtimeClassName",
@@ -318,7 +324,6 @@
     "advanced.scm.azureDevOps.existingSecret",
     "advanced.scm.bitbucketDataCenter",
     "advanced.scm.azureDevOpsServer",
-    "advanced.scpm.publicGitHubToken",
     "advanced.secretParams.existingSecrets",
     "advanced.secrets.existingSecrets",
     "advanced.secrets.generatedSecret",

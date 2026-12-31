@@ -38,13 +38,6 @@ func (o rollbackOptions) backupName() string { return firstNonEmpty(o.stamp, o.b
 func (o *rollbackOptions) readBackup(ctx context.Context, k *kube) (backupManifest, string, error) {
 	if o.stamp != "" {
 		o.backupDir = ""
-		installed, err := k.releaseInstalled(ctx)
-		if err != nil {
-			return backupManifest{}, "", err
-		}
-		if !installed {
-			return backupManifest{}, "", stampNeedsHelm(ctx, k, o.stamp)
-		}
 		manifest, err := checkStamp(ctx, k, o.chart, o.stamp, o.timeout)
 		return manifest, "", err
 	}
@@ -162,6 +155,54 @@ func scheduledRevision(history []helmRevision, manifest backupManifest, prior *j
 // and starts the workloads again. It is the one path that takes the chart
 // back below the installed one, because it takes the data back too.
 func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) error {
+	var prior *journal
+	var pending *pendingRevision
+	if o.stamp != "" {
+		o.backupDir = ""
+		installed, err := k.releaseInstalled(ctx)
+		if err != nil {
+			return err
+		}
+		if o.apply {
+			if err := refuseGitOpsRecovery(ctx, k, recoverRollback, false); err != nil {
+				return err
+			}
+		}
+		if !installed {
+			return stampNeedsHelm(ctx, k, o.stamp)
+		}
+		prior, err = readJournal(ctx, k)
+		if err != nil {
+			return err
+		}
+		if prior.unfinished() && !prior.continues(operationUpgrade, operationRollback) {
+			return refuseUnfinished(ctx, k)
+		}
+		pending, err = readPendingRevision(ctx, k)
+		if err != nil {
+			return err
+		}
+		if pending != nil {
+			if err := pending.checkAbandoned(ctx, k, prior, o.timeout, time.Now()); err != nil {
+				return err
+			}
+			if !o.apply {
+				_, _ = fmt.Fprintf(k.stdout, "dry run: %s. With --apply, the CLI marks that revision failed, checks backup %s, stops the workloads, replaces the databases and rolls helm back. Nothing changed\n",
+					pending.describe(k), o.stamp)
+				return k.printConfirmation(ctx, k.stdout)
+			}
+			if !o.confirmed {
+				warning := fmt.Sprintf("Rollback replaces the databases of release %s with backup %s: the data written since the backup is lost", k.release, o.stamp)
+				if err := refuseUnconfirmed(ctx, k, in, o.yes, o.confirmRelease, warning); err != nil {
+					return err
+				}
+			}
+			if err := freeStaleRevision(ctx, k, prior, o.timeout, time.Now()); err != nil {
+				return err
+			}
+			pending = nil
+		}
+	}
 	manifest, sum, err := o.readBackup(ctx, k)
 	if err != nil {
 		return err
@@ -169,21 +210,23 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	if manifest.Release != "" && (manifest.Release != k.release || manifest.Namespace != k.namespace) {
 		return fmt.Errorf("%w: the backup is of release %s in namespace %s, not %s in %s", ErrInvalidBackup, manifest.Release, manifest.Namespace, k.release, k.namespace)
 	}
-	installed, err := k.releaseInstalled(ctx)
-	if err != nil {
-		return err
-	}
-	if o.apply {
-		if err := refuseGitOpsRecovery(ctx, k, recoverRollback, false); err != nil {
+	if o.stamp == "" {
+		installed, err := k.releaseInstalled(ctx)
+		if err != nil {
 			return err
 		}
-	}
-	if !installed {
-		return fmt.Errorf("%w: %s in namespace %s; use nullify selfhosted restore --from", ErrReleaseMissing, k.release, k.namespace)
-	}
-	prior, err := readJournal(ctx, k)
-	if err != nil {
-		return err
+		if o.apply {
+			if err := refuseGitOpsRecovery(ctx, k, recoverRollback, false); err != nil {
+				return err
+			}
+		}
+		if !installed {
+			return fmt.Errorf("%w: %s in namespace %s; use nullify selfhosted restore --from", ErrReleaseMissing, k.release, k.namespace)
+		}
+		prior, err = readJournal(ctx, k)
+		if err != nil {
+			return err
+		}
 	}
 	if prior.madeTooLate(manifest.CreatedAt) {
 		prior.BackupTooLate = prior.BackupTooLate || o.backupName() == prior.backupName()
@@ -208,16 +251,18 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 			return fmt.Errorf("%w: the release has no database %s, only %s", ErrInvalidBackup, database, strings.Join(values.facts.Databases, ", "))
 		}
 	}
-	if prior.unfinished() && !prior.continues(operationUpgrade, operationRollback) {
-		return refuseUnfinished(ctx, k)
-	}
-	pending, err := readPendingRevision(ctx, k)
-	if err != nil {
-		return err
-	}
-	if pending != nil {
-		if err := pending.checkAbandoned(ctx, k, prior, o.timeout, time.Now()); err != nil {
+	if o.stamp == "" {
+		if prior.unfinished() && !prior.continues(operationUpgrade, operationRollback) {
+			return refuseUnfinished(ctx, k)
+		}
+		pending, err = readPendingRevision(ctx, k)
+		if err != nil {
 			return err
+		}
+		if pending != nil {
+			if err := pending.checkAbandoned(ctx, k, prior, o.timeout, time.Now()); err != nil {
+				return err
+			}
 		}
 	}
 	last, _, err := readHelmState(ctx, k)
