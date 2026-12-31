@@ -70,6 +70,24 @@ func TestConnectorSetupGuardrails(t *testing.T) {
 	f := &fakeAPI{routes: []route{ok("GET", "/admin/integrations/catalog", setupCatalog), {method: "POST", path: "/admin/integrations/Grafana/observability/connections", status: 400, body: `{"error":"sensitive"}`}}}
 	_, err := IntegrationSetup(t.Context(), f.client(), IntegrationSetupOptions{Provider: "Grafana", Capability: "observability", Fields: strings.NewReader(`{"token":"sensitive"}`)})
 	require.Error(t, err)
+	require.Contains(t, err.Error(), "HTTP 400")
 	require.NotContains(t, err.Error(), "sensitive")
 	require.Len(t, f.calls, 2)
+
+	for _, tc := range []struct {
+		name   string
+		status int
+		want   string
+	}{
+		{"forbidden", 403, "HTTP 403: check permissions"},
+		{"conflict", 409, "HTTP 409: connection already exists"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeAPI{routes: []route{ok("GET", "/admin/integrations/catalog", setupCatalog), {method: "POST", path: "/admin/integrations/Grafana/observability/connections", status: tc.status, body: `{"error":"sensitive"}`}}}
+			_, err := IntegrationSetup(t.Context(), f.client(), IntegrationSetupOptions{Provider: "Grafana", Capability: "observability", Fields: strings.NewReader(`{"token":"sensitive"}`)})
+			require.Error(t, err)
+			require.Contains(t, err.Error(), tc.want)
+			require.NotContains(t, err.Error(), "sensitive")
+		})
+	}
 }

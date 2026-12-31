@@ -11,6 +11,7 @@ import (
 
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/api/models"
+	"github.com/nullify-platform/cli/internal/apierror"
 	"github.com/nullify-platform/cli/internal/output"
 )
 
@@ -133,26 +134,47 @@ func applySetup(ctx context.Context, c *api.Client, plan setupPlan, opts Integra
 	transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	client.HTTPClient = &transport
 	var id, status string
+	var callErr error
 	switch {
 	case opts.Update:
 		result, e := client.UpdateAdminIntegrationsProviderIdCapabilityConfigure(ctx, api.UpdateAdminIntegrationsProviderIdCapabilityConfigureInput{ProviderID: plan.Provider, Capability: plan.Capability, Fields: fields})
+		callErr = e
 		if e == nil && result != nil && result.Connection != nil {
 			status = deref(result.Connection.Status)
 		}
 	case plan.Multi:
 		result, e := client.CreateAdminIntegrationsProviderIdCapabilityConnections(ctx, api.CreateAdminIntegrationsProviderIdCapabilityConnectionsInput{ProviderID: plan.Provider, Capability: plan.Capability, Fields: fields})
+		callErr = e
 		if e == nil && result != nil && result.Connection != nil {
 			status = deref(result.Connection.Status)
 			id = deref(result.Connection.ID)
 		}
 	default:
 		result, e := client.CreateAdminIntegrationsProviderIdCapabilityConnect(ctx, api.CreateAdminIntegrationsProviderIdCapabilityConnectInput{ProviderID: plan.Provider, Capability: plan.Capability, Fields: fields})
+		callErr = e
 		if e == nil && result != nil && result.Connection != nil {
 			status = deref(result.Connection.Status)
 		}
 	}
 	if status == "" {
-		return View{}, errors.New("could not confirm the connection. Check permissions, fields and Settings → Connectors before retrying")
+		return View{}, formatSetupError(callErr)
 	}
 	return newView(map[string]string{"providerId": plan.Provider, "capability": plan.Capability, "status": status, "id": id}, strings.TrimSpace(output.Cell(status, 40)+" "+output.Cell(id, 80)))
+}
+
+func formatSetupError(err error) error {
+	var apiErr *apierror.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.StatusCode {
+		case http.StatusUnauthorized, http.StatusForbidden:
+			return fmt.Errorf("could not confirm the connection (HTTP %d: check permissions and Settings → Connectors before retrying)", apiErr.StatusCode)
+		case http.StatusConflict:
+			return fmt.Errorf("could not confirm the connection (HTTP %d: connection already exists; check Settings → Connectors)", apiErr.StatusCode)
+		case http.StatusBadRequest, http.StatusUnprocessableEntity:
+			return fmt.Errorf("could not confirm the connection (HTTP %d: check required fields and Settings → Connectors before retrying)", apiErr.StatusCode)
+		default:
+			return fmt.Errorf("could not confirm the connection (HTTP %d: check permissions, fields and Settings → Connectors before retrying)", apiErr.StatusCode)
+		}
+	}
+	return errors.New("could not confirm the connection. Check permissions, fields and Settings → Connectors before retrying")
 }

@@ -61,6 +61,7 @@ type DoctorDeps struct {
 // mcpClientConfigs are the config files, under the home folder, of MCP clients that can start nullify mcp serve.
 var mcpClientConfigs = []struct{ client, path string }{
 	{"Claude Code", ".claude.json"},
+	{"Codex", ".codex/config.toml"},
 	{"Claude Desktop", "Library/Application Support/Claude/claude_desktop_config.json"},
 	{"Claude Desktop", ".config/Claude/claude_desktop_config.json"},
 	{"Cursor", ".cursor/mcp.json"},
@@ -70,7 +71,7 @@ var mcpClientConfigs = []struct{ client, path string }{
 	{"OpenCode", ".config/opencode/opencode.json"},
 	{"Kiro", ".kiro/settings/mcp.json"},
 	{"Devin", ".config/devin/mcp_config.json"},
-	{"Devin", ".codeium/windsurf/mcp_config.json"},
+	{"Windsurf", ".codeium/windsurf/mcp_config.json"},
 	{"Junie", ".junie/mcp/mcp.json"},
 	{"VS Code", "Library/Application Support/Code/User/mcp.json"},
 	{"VS Code", ".config/Code/User/mcp.json"},
