@@ -28,7 +28,7 @@ const (
 )
 
 // Architecture returns the architecture of the images of the imported bundle in dir, or "" when dir holds no
-// bundle, as after a download of the release.
+// single-architecture bundle (either a v1 multi-architecture bundle or a release download without a bundle).
 func Architecture(dir string) (string, error) {
 	raw, err := os.ReadFile(filepath.Join(dir, formatFile))
 	if errors.Is(err, os.ErrNotExist) {
@@ -54,13 +54,19 @@ func Architecture(dir string) (string, error) {
 	return content.Architecture, nil
 }
 
-// parseTop reads the release version and the architecture from the top directory name of a bundle:
-// nullify-<version>-offline-<architecture>.
+// parseTop reads the release version and the optional architecture from the top directory name of a bundle:
+// nullify-<version>-offline or nullify-<version>-offline-<architecture>.
 func parseTop(top string) (version, architecture string, err error) {
 	name, found := strings.CutPrefix(top, "nullify-")
+	if !found {
+		return "", "", fmt.Errorf("%w: top directory %q is not nullify-<version>-offline[-<architecture>]", ErrBadBundle, top)
+	}
+	if v, ok := strings.CutSuffix(name, "-offline"); ok && release.ValidVersion(v) {
+		return v, "", nil
+	}
 	version, architecture, hasOffline := strings.Cut(name, "-offline-")
-	if !found || !hasOffline || !release.ValidVersion(version) || release.CheckArchitecture(architecture) != nil {
-		return "", "", fmt.Errorf("%w: top directory %q is not nullify-<version>-offline-<architecture>", ErrBadBundle, top)
+	if !hasOffline || !release.ValidVersion(version) || release.CheckArchitecture(architecture) != nil {
+		return "", "", fmt.Errorf("%w: top directory %q is not nullify-<version>-offline[-<architecture>]", ErrBadBundle, top)
 	}
 	return version, architecture, nil
 }

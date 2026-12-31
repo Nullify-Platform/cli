@@ -125,6 +125,7 @@ func TestSlackApp(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "A1", form.Get("app_id"))
 	require.Contains(t, form.Get("manifest"), `"request_url":"https://hooks/events"`)
+	require.Contains(t, form.Get("manifest"), `"app_home":{"messages_tab_enabled":true,"messages_tab_read_only_enabled":false}`)
 	require.Equal(t, "Bearer xoxe-config-token", fake.headers[0].Get("Authorization"))
 }
 

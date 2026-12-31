@@ -174,21 +174,35 @@ func (c *Channel) FetchInfra(ctx context.Context, m *Manifest) ([]byte, error) {
 // DownloadBundle writes the offline bundle of version for architecture, its SHA-256 file and its signature to dir. It checks the
 // signature of the SHA-256 before the download and the SHA-256 of the whole file after it. It writes the two
 // small files first, so a bundle never lacks them. A download that stopped continues in the next call, and a
-// bundle that is there already is not downloaded again (FetchLargeFile). Use the bundle package to import the
-// bundle.
+// bundle that is there already is not downloaded again (FetchLargeFile). A release without per-architecture
+// bundles falls back to the multi-architecture v1 bundle. Use the bundle package to import the bundle.
 func (c *Channel) DownloadBundle(ctx context.Context, version, architecture, dir string) (string, error) {
 	if !ValidVersion(version) {
 		return "", fmt.Errorf("%w: version %q is not a release version", ErrInvalidManifest, version)
 	}
-	if err := CheckArchitecture(architecture); err != nil {
-		return "", err
+	if architecture != "" {
+		if err := CheckArchitecture(architecture); err != nil {
+			return "", err
+		}
 	}
 	downloads, err := c.Client.Downloads(ctx, version, ArtifactBundle)
 	if err != nil {
 		return "", err
 	}
 	links := byName(downloads)
-	name := "nullify-" + version + "-offline-" + architecture + ".tar"
+	v1Name := "nullify-" + version + "-offline.tar"
+	name := v1Name
+	if architecture != "" {
+		archName := "nullify-" + version + "-offline-" + architecture + ".tar"
+		if _, ok := links[archName]; ok {
+			name = archName
+		} else if _, ok := links[v1Name]; !ok {
+			name = archName
+		}
+	} else if _, ok := links[v1Name]; !ok {
+		return "", fmt.Errorf("%w: release %s has one bundle for each architecture; use %s, the architecture of the cluster nodes",
+			ErrArchitecture, version, strings.Join(Architectures, " or "))
+	}
 	for _, want := range []string{name, name + ".sha256", name + ".sig"} {
 		if _, ok := links[want]; !ok {
 			return "", fmt.Errorf("%w: %s", ErrNotPublished, want)

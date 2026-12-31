@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/http"
+	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -107,9 +110,10 @@ func checkMirrored(ctx context.Context, mirrored []Mirrored, to Target) error {
 }
 
 // MirrorBundle copies the images of the imported bundle in dir, with their signatures and attestations, to the
-// target. It copies exactly the images of the architecture of the bundle that m pins: it refuses an image that m
-// does not pin or whose digest differs, and fails when a first-party or third-party image of m is missing. The
-// chart image is optional, because the bundle also carries the chart archive. It leaves out the images whose
+// target. For v2 single-architecture bundles it copies the architecture's images from the shared OCI layout;
+// for v1 multi-architecture bundles it copies the per-repository OCI layouts under images/. It refuses an image
+// that m does not pin or whose digest differs, and fails when a first-party or third-party image of m is missing.
+// The chart image is optional, because the bundle also carries the chart archive. It leaves out the images whose
 // repository paths skip names, such as the images that the values override.
 func MirrorBundle(ctx context.Context, dir string, m *release.Manifest, skip map[string]bool, to Target) ([]Mirrored, error) {
 	architecture, err := Architecture(dir)
@@ -117,7 +121,7 @@ func MirrorBundle(ctx context.Context, dir string, m *release.Manifest, skip map
 		return nil, err
 	}
 	if architecture == "" {
-		return nil, fmt.Errorf("%w: %s has no %s", ErrBadBundle, dir, formatFile)
+		return mirrorLegacyBundle(ctx, dir, m, skip, to)
 	}
 	digests, err := platformDigests(dir, m, architecture)
 	if err != nil {
@@ -175,6 +179,100 @@ func MirrorBundle(ctx context.Context, dir string, m *release.Manifest, skip map
 	}
 	return out, checkMirrored(ctx, out, to)
 }
+
+func mirrorLegacyBundle(ctx context.Context, dir string, m *release.Manifest, skip map[string]bool, to Target) ([]Mirrored, error) {
+	pins := map[string][]release.ImageRef{}
+	for _, ref := range m.ImageList() {
+		pins[ref.Path] = append(pins[ref.Path], ref)
+	}
+	found := map[string]bool{}
+	images := filepath.Join(dir, "images")
+
+	var out []Mirrored
+	err := filepath.WalkDir(images, func(p string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !entry.IsDir() {
+			return nil
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(p), "oci-layout")); err == nil && entry.Name() == "blobs" {
+			return filepath.SkipDir
+		}
+		if _, err := os.Stat(filepath.Join(p, "oci-layout")); err != nil {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		rel, err := filepath.Rel(images, p)
+		if err != nil || !filepath.IsLocal(rel) {
+			return fmt.Errorf("%w: image directory %s", ErrUnsafeEntry, p)
+		}
+		repoPath := filepath.ToSlash(rel)
+		if digestDirectory.MatchString(path.Base(repoPath)) {
+			repoPath = path.Dir(repoPath)
+		}
+		pinned, ok := pins[repoPath]
+		if !ok {
+			return fmt.Errorf("%w: the image layout %s is not in release.json", ErrBadBundle, repoPath)
+		}
+		if skip[repoPath] {
+			for _, pin := range pinned {
+				found[pin.Path+"@"+pin.Digest] = true
+			}
+			return nil
+		}
+		mirrored, err := mirrorLayout(ctx, p, repoPath, pinned, m.Version, to)
+		if err != nil {
+			return fmt.Errorf("mirror %s: %w", repoPath, err)
+		}
+		out = append(out, mirrored)
+		found[mirrored.Path+"@"+mirrored.Digest] = true
+		return nil
+	})
+	if err != nil {
+		return out, err
+	}
+	if len(found) == 0 {
+		return nil, fmt.Errorf("%w: no OCI layout under %s", ErrBadBundle, images)
+	}
+
+	var missing []string
+	for _, ref := range m.ImageList() {
+		if ref.Kind != release.KindChart && !found[ref.Path+"@"+ref.Digest] {
+			missing = append(missing, ref.Path+"@"+ref.Digest)
+		}
+	}
+	if len(missing) > 0 {
+		return out, fmt.Errorf("%w: the bundle has no image layout for these images of release.json: %s", ErrBadBundle, strings.Join(missing, ", "))
+	}
+	return out, checkMirrored(ctx, out, to)
+}
+
+func mirrorLayout(ctx context.Context, dir, repoPath string, pinned []release.ImageRef, version string, to Target) (Mirrored, error) {
+	index, manifest, err := readLayout(dir)
+	if err != nil {
+		return Mirrored{}, err
+	}
+	pin, images := pinned[0], 0
+	for _, desc := range manifest.Manifests {
+		if !isImage(desc) {
+			continue
+		}
+		images++
+		if i := slices.IndexFunc(pinned, func(ref release.ImageRef) bool { return ref.Digest == desc.Digest.String() }); i >= 0 {
+			pin = pinned[i]
+		}
+	}
+	if images > 1 {
+		return Mirrored{}, fmt.Errorf("%w: %s has more than one image", ErrBadBundle, repoPath)
+	}
+	return mirrorEntries(ctx, index, manifest.Manifests, repoPath, pin, version, to)
+}
+
+var digestDirectory = regexp.MustCompile(`^sha256-[0-9a-f]{64}$`)
 
 func readLayout(dir string) (v1.ImageIndex, *v1.IndexManifest, error) {
 	layoutPath, err := layout.FromPath(dir)

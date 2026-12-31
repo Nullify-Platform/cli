@@ -109,8 +109,10 @@ func Import(ctx context.Context, bundlePath string, keys trust.KeySet, cache *re
 		return nil, fmt.Errorf("verify the bundle: %w", err)
 	}
 	imported.Architecture = architecture
-	if _, err := platformDigests(staging, imported.Manifest, architecture); err != nil {
-		return nil, err
+	if architecture != "" {
+		if _, err := platformDigests(staging, imported.Manifest, architecture); err != nil {
+			return nil, err
+		}
 	}
 	index, err := storeIndex(staging, keys, now(), cache)
 	switch {

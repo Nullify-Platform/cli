@@ -1061,3 +1061,25 @@ func TestSetupAsksForTheDefaultRole(t *testing.T) {
 		})
 	}
 }
+
+func TestRoleMappingWithReplacesExistingGroup(t *testing.T) {
+	initial := []any{
+		map[string]any{"group": "eng", "role": "member"},
+		map[string]any{"group": "ops", "role": "viewer"},
+	}
+
+	updated := roleMappingWith(initial, "eng", "admin")
+
+	require.Equal(t, []any{
+		map[string]any{"group": "eng", "role": "admin"},
+		map[string]any{"group": "ops", "role": "viewer"},
+	}, updated)
+	require.Equal(t, "member", initial[0].(map[string]any)["role"], "caller slice maps must not be mutated")
+
+	withNew := roleMappingWith(updated, "sec", "member")
+	require.Equal(t, []any{
+		map[string]any{"group": "eng", "role": "admin"},
+		map[string]any{"group": "ops", "role": "viewer"},
+		map[string]any{"group": "sec", "role": "member"},
+	}, withNew)
+}

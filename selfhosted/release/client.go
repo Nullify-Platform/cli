@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/nullify-platform/cli/selfhosted/trust"
@@ -124,7 +125,11 @@ type RegistryToken struct {
 // Releases calls POST /v1/releases.
 func (c *Client) Releases(ctx context.Context) (SignedIndex, error) {
 	var answer releasesAnswer
-	if err := c.call(ctx, "/v1/releases", map[string]any{"license": c.creds.License}, &answer); err != nil {
+	body := map[string]any{"license": c.creds.License}
+	if c.prefersRegistryReplica() {
+		body["registry_replica"] = true
+	}
+	if err := c.call(ctx, "/v1/releases", body, &answer); err != nil {
 		return SignedIndex{}, err
 	}
 
@@ -153,13 +158,22 @@ func (c *Client) Downloads(ctx context.Context, version string, artifacts ...Art
 // RegistryToken calls POST /v1/registry/token.
 func (c *Client) RegistryToken(ctx context.Context) (RegistryToken, error) {
 	var token RegistryToken
-	if err := c.call(ctx, registryTokenPath, map[string]any{"license": c.creds.License}, &token); err != nil {
+	body := map[string]any{"license": c.creds.License}
+	if c.prefersRegistryReplica() {
+		body["registry_replica"] = true
+	}
+	if err := c.call(ctx, registryTokenPath, body, &token); err != nil {
 		return RegistryToken{}, err
 	}
 	if token.Registry == "" || token.Username == "" || token.Password == "" {
 		return RegistryToken{}, errors.New("the registry token answer is incomplete")
 	}
 	return token, nil
+}
+
+func (c *Client) prefersRegistryReplica() bool {
+	host := strings.ToLower(c.base.Hostname())
+	return strings.HasPrefix(host, "distribution.eu.") || strings.HasPrefix(host, "distribution.us.")
 }
 
 // Fetch reads a download link into memory, up to MaxFileBytes. The link is presigned, so the request

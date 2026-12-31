@@ -457,3 +457,77 @@ func TestTheLicenceGoesToNoRedirectTarget(t *testing.T) {
 	require.ErrorContains(t, tokenErr, "HTTP 307")
 	require.Empty(t, received)
 }
+
+func TestDownloadBundleFallsBackToV1MultiArch(t *testing.T) {
+	bundle := []byte("v1 multi-arch offline bundle bytes")
+	f := newChannelFixture(t)
+	v1Name := "nullify-1.3.0-offline.tar"
+	f.dist.artifacts[ArtifactBundle] = []string{v1Name, v1Name + ".sha256", v1Name + ".sig"}
+	f.dist.files["1.3.0/"+v1Name] = bundle
+	f.dist.files["1.3.0/"+v1Name+".sha256"] = fmt.Appendf(nil, "%x  %s\n", sha256.Sum256(bundle), v1Name)
+	f.dist.files["1.3.0/"+v1Name+".sig"] = f.signer.sign(t, bundle)
+
+	for _, arch := range []string{"", "amd64", "arm64"} {
+		t.Run("arch="+arch, func(t *testing.T) {
+			dir := t.TempDir()
+			path, err := f.channel.DownloadBundle(t.Context(), "1.3.0", arch, dir)
+			require.NoError(t, err)
+			require.Equal(t, filepath.Join(dir, v1Name), path)
+			require.FileExists(t, path)
+		})
+	}
+
+	_, err := f.channel.DownloadBundle(t.Context(), "1.3.0", "s390x", t.TempDir())
+	require.ErrorIs(t, err, ErrArchitecture)
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestClientPrefersRegistryReplicaForRegionalHosts(t *testing.T) {
+	tests := []struct {
+		baseURL     string
+		wantReplica bool
+	}{
+		{baseURL: "https://distribution.eu.nullify.ai", wantReplica: true},
+		{baseURL: "https://distribution.us.nullify.ai", wantReplica: true},
+		{baseURL: "https://distribution.au.nullify.ai", wantReplica: false},
+		{baseURL: "https://distribution.example.com", wantReplica: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.baseURL, func(t *testing.T) {
+			bodies := map[string]map[string]any{}
+			httpClient := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				var body map[string]any
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				bodies[r.URL.Path] = body
+				payload := `{"registry":"reg.example","username":"u","password":"p"}`
+				if r.URL.Path == "/v1/releases" {
+					payload = `{"index":"` + base64.StdEncoding.EncodeToString([]byte(`{}`)) + `","signature":"sig"}`
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(payload)),
+				}, nil
+			})}
+			client, err := NewClient(tt.baseURL, Credentials{License: json.RawMessage(`{"id":"lic-1"}`), Credential: testCredential}, httpClient)
+			require.NoError(t, err)
+
+			_, err = client.Releases(t.Context())
+			require.NoError(t, err)
+			_, err = client.RegistryToken(t.Context())
+			require.NoError(t, err)
+
+			for _, path := range []string{"/v1/releases", registryTokenPath} {
+				if tt.wantReplica {
+					require.Equal(t, true, bodies[path]["registry_replica"], path)
+				} else {
+					_, exists := bodies[path]["registry_replica"]
+					require.False(t, exists, path)
+				}
+			}
+		})
+	}
+}
