@@ -37,7 +37,7 @@ func (c *Client) SearchObservability(ctx context.Context, in SearchObservability
 	if in.GithubInstallationID != nil {
 		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
 	}
-	in.RequestScope.AddTo(query)
+	in.AddTo(query)
 
 	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
 	if len(query) > 0 {
