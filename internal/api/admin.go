@@ -5743,12 +5743,13 @@ func (c *Client) DeleteAdminIntegrationsConnectionsConnectionId(ctx context.Cont
 
 // CreateAdminIntegrationsConnectionsConnectionIdObservabilitySearchInput is the input for CreateAdminIntegrationsConnectionsConnectionIdObservabilitySearch — Search Observability.
 type CreateAdminIntegrationsConnectionsConnectionIdObservabilitySearchInput struct {
-	ConnectionID string `path:"connectionId" json:"-"`
+	ConnectionID         string `path:"connectionId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	End string `json:"end"`
-	Query string `json:"query"`
-	Signal string `json:"signal"`
-	Start string `json:"start"`
+	End                  string `json:"end"`
+	Query                string `json:"query"`
+	Signal               string `json:"signal"`
+	Start                string `json:"start"`
+	TraceID              string `json:"traceId,omitempty"`
 	models.RequestScope
 }
 
@@ -5773,15 +5774,17 @@ func (c *Client) CreateAdminIntegrationsConnectionsConnectionIdObservabilitySear
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		End string `json:"end"`
-		Query string `json:"query"`
-		Signal string `json:"signal"`
-		Start string `json:"start"`
+		End     string `json:"end"`
+		Query   string `json:"query"`
+		Signal  string `json:"signal"`
+		Start   string `json:"start"`
+		TraceID string `json:"traceId,omitempty"`
 	}{
-		End: in.End,
-		Query: in.Query,
-		Signal: in.Signal,
-		Start: in.Start,
+		End:     in.End,
+		Query:   in.Query,
+		Signal:  in.Signal,
+		Start:   in.Start,
+		TraceID: in.TraceID,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("marshal body: %w", err)

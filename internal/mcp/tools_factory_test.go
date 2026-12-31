@@ -56,7 +56,6 @@ func TestObservabilityTools(t *testing.T) {
 	t.Run("search traces and get trace", func(t *testing.T) {
 		ft := &fakeTransport{respond: func(req capturedReq) (int, string) {
 			require.Equal(t, "/admin/integrations/connections/conn-tempo/observability/search", req.path)
-			require.Contains(t, string(req.body), `"signal":"traces"`)
 			return 200, `{"limited":false,"rows":[{"traceId":"abc123"}]}`
 		}}
 		s := newTestMCPServer(testClient(ft), ToolSetSec, Defaults{})
@@ -66,14 +65,41 @@ func TestObservabilityTools(t *testing.T) {
 			"query":         "service.name=checkout",
 		})
 		require.False(t, res.IsError, res.Content)
+		require.Contains(t, string(ft.requests[0].body), `"signal":"traces"`)
 		require.Contains(t, string(ft.requests[0].body), `"query":"service.name=checkout"`)
+		require.NotContains(t, string(ft.requests[0].body), `"traceId"`)
 
 		res = callFindingTool(t, s, "nullify_get_trace", map[string]any{
 			"connection_id": "conn-tempo",
 			"trace_id":      "deadbeef00112233",
 		})
 		require.False(t, res.IsError, res.Content)
-		require.Contains(t, string(ft.requests[1].body), `"query":"trace_id=deadbeef00112233"`)
+		require.Contains(t, string(ft.requests[1].body), `"signal":"trace"`)
+		require.Contains(t, string(ft.requests[1].body), `"traceId":"deadbeef00112233"`)
+		require.Contains(t, string(ft.requests[1].body), `"query":""`)
+		require.NotContains(t, string(ft.requests[1].body), `"trace_id=`)
+	})
+
+	t.Run("get trace auto-discovers traces source over logs-only source", func(t *testing.T) {
+		ft := &fakeTransport{respond: func(req capturedReq) (int, string) {
+			switch req.path {
+			case "/admin/observability/sources":
+				return 200, `{"sources":[{"connectionId":"conn-loki","provider":"loki","signals":["logs"]},{"connectionId":"conn-tempo","provider":"tempo","signals":["traces"]}]}`
+			case "/admin/integrations/connections/conn-tempo/observability/search":
+				require.Contains(t, string(req.body), `"signal":"trace"`)
+				require.Contains(t, string(req.body), `"traceId":"deadbeef00112233"`)
+				require.Contains(t, string(req.body), `"query":""`)
+				return 200, `{"limited":false,"rows":[{"traceId":"deadbeef00112233"}]}`
+			}
+			return 404, `{}`
+		}}
+		s := newTestMCPServer(testClient(ft), ToolSetSec, Defaults{})
+		res := callFindingTool(t, s, "nullify_get_trace", map[string]any{
+			"trace_id": "deadbeef00112233",
+		})
+		require.False(t, res.IsError, res.Content)
+		require.Len(t, ft.requests, 2)
+		require.Equal(t, "/admin/integrations/connections/conn-tempo/observability/search", ft.requests[1].path)
 	})
 }
 

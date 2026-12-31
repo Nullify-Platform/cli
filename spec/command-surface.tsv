@@ -1291,10 +1291,12 @@ nullify hosts remove	<name>			active
 nullify init				active
 nullify integrate	<claude-code|codex|cursor|copilot|gemini|antigravity|opencode|kiro|devin|junie|vscode|visual-studio|jetbrains|xcode|all>		cli-path,dry-run,managed,mcp-url,os,print,restrict-mcp,scope,yes	active
 nullify integrations				active
+nullify integrations disconnect	<connection-id>			active
 nullify integrations linear				active
 nullify integrations list				active
 nullify integrations setup	[provider capability]		create,update	active
 nullify integrations slack			cursor	active
+nullify integrations test	<connection-id>			active
 nullify lsp			stdio	active
 nullify mcp				active
 nullify mcp login			remote-url	active
