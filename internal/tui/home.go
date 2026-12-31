@@ -62,12 +62,21 @@ var secHomeOrder = map[string]int{
 	"tickets":   10,
 }
 
+var workforceHomeOrder = map[string]int{
+	"inbox":  1,
+	"search": 2,
+	"rules":  3,
+	"status": 4,
+}
+
 func homeOrderForPersona(mode auth.PersonaMode) map[string]int {
 	switch mode {
 	case auth.ModeDev:
 		return devHomeOrder
 	case auth.ModeSec:
 		return secHomeOrder
+	case auth.ModeWorkforce:
+		return workforceHomeOrder
 	default:
 		return nil
 	}
@@ -202,6 +211,10 @@ func (m model) personaHomeRows() []homeRow {
 		if !hasAgentsWidget {
 			rows = append(rows, homeRow{name: "agents", label: "Agent fleet", summary: agentSummary})
 		}
+		if meter := m.budgetMeterText(); meter != "" {
+			rows = append(rows, homeRow{name: "usage", label: "AI budget", summary: meter})
+		}
+	case auth.ModeWorkforce:
 		if meter := m.budgetMeterText(); meter != "" {
 			rows = append(rows, homeRow{name: "usage", label: "AI budget", summary: meter})
 		}

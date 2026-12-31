@@ -1158,6 +1158,7 @@ nullify auth				active
 nullify auth config				active
 nullify auth login			installation,no-browser	active
 nullify auth logout				active
+nullify auth profile			set	active
 nullify auth status				active
 nullify auth switch			installation	active
 nullify auth token				active
@@ -1422,6 +1423,7 @@ nullify pr-reviews exemptions				active
 nullify pr-reviews list			blocked,branch,limit,pr,repository-id	active
 nullify pr-reviews remove-exemption	<pull-request-number>		dry-run,reason,repository-id	active
 nullify pr-reviews start	<pull-request-number>		dry-run,repository-id	active
+nullify profile			set	active
 nullify proposals				active
 nullify proposals accept	<proposal-id>		dry-run	active
 nullify proposals list				active

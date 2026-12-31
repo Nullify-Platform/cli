@@ -21,6 +21,14 @@ func TestParseAndValidatePersonaMode(t *testing.T) {
 		{name: "security", raw: "security", want: ModeSec},
 		{name: "appsec", raw: "AppSec", want: ModeSec},
 		{name: "secops", raw: "secops", want: ModeSec},
+		{name: "workforce", raw: "workforce", want: ModeWorkforce},
+		{name: "work", raw: "work", want: ModeWorkforce},
+		{name: "employee", raw: "employee", want: ModeWorkforce},
+		{name: "general", raw: "general", want: ModeWorkforce},
+		{name: "security_leader", raw: "security_leader", want: ModeSec},
+		{name: "security_engineer", raw: "security_engineer", want: ModeSec},
+		{name: "engineering_leader", raw: "engineering_leader", want: ModeDev},
+		{name: "software_engineer", raw: "software_engineer", want: ModeDev},
 		{name: "empty", raw: "", wantErr: ErrInvalidMode},
 		{name: "unknown", raw: "admin", wantErr: ErrInvalidMode},
 	} {
@@ -35,8 +43,47 @@ func TestParseAndValidatePersonaMode(t *testing.T) {
 	require.Equal(t, "DEV", ModeDev.ShortLabel())
 	require.Equal(t, "Security Engineer", ModeSec.Label())
 	require.Equal(t, "SEC", ModeSec.ShortLabel())
+	require.Equal(t, "Workforce", ModeWorkforce.Label())
+	require.Equal(t, "WORK", ModeWorkforce.ShortLabel())
 	require.Equal(t, "", PersonaMode("other").Label())
 	require.Equal(t, "", PersonaMode("other").ShortLabel())
+	require.NoError(t, ValidateMode(ModeWorkforce))
+}
+
+func TestCanonicalUserTypes(t *testing.T) {
+	require.Equal(t, []string{
+		UserTypeSecurityLeader,
+		UserTypeEngineeringLeader,
+		UserTypeSecurityEngineer,
+		UserTypeSoftwareEngineer,
+		UserTypeEmployee,
+	}, AllUserTypes())
+
+	for _, tt := range []struct {
+		raw       string
+		canonical string
+		display   string
+		mode      PersonaMode
+	}{
+		{raw: "security_leader", canonical: UserTypeSecurityLeader, display: "Security leader", mode: ModeSec},
+		{raw: "Security-Leader", canonical: UserTypeSecurityLeader, display: "Security leader", mode: ModeSec},
+		{raw: "engineering leader", canonical: UserTypeEngineeringLeader, display: "Engineering leader", mode: ModeDev},
+		{raw: "security_engineer", canonical: UserTypeSecurityEngineer, display: "Security engineer", mode: ModeSec},
+		{raw: "software_engineer", canonical: UserTypeSoftwareEngineer, display: "Software engineer", mode: ModeDev},
+		{raw: "employee", canonical: UserTypeEmployee, display: "Employee", mode: ModeWorkforce},
+	} {
+		got, ok := ParseUserType(tt.raw)
+		require.True(t, ok, tt.raw)
+		require.Equal(t, tt.canonical, got)
+		require.Equal(t, tt.display, UserTypeDisplayName(got))
+		require.Equal(t, tt.mode, ModeForUserType(got))
+	}
+
+	_, ok := ParseUserType("unknown_role")
+	require.False(t, ok)
+	require.Equal(t, "", UserTypeDisplayName("unknown_role"))
+	require.Equal(t, PersonaMode(""), ModeForUserType("unknown_role"))
+	require.Equal(t, PersonaMode(""), ModeForUserType(""))
 }
 
 func TestModePersistencePreservesConfig(t *testing.T) {

@@ -11,8 +11,10 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/apierror"
 	"github.com/nullify-platform/cli/internal/auth"
+	"github.com/nullify-platform/cli/internal/client"
 	"github.com/nullify-platform/cli/internal/instance"
 	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/nullify-platform/cli/internal/output"
@@ -79,6 +81,14 @@ var whoamiCmd = &cobra.Command{
 			if ok && hostCreds.ExpiresAt > 0 {
 				maps.Copy(info, expiryFields(hostCreds.ExpiresAt))
 			}
+			if profile := whoamiCallerProfile(ctx, hosts); profile != nil {
+				if profile.UserType != "" {
+					info["user_type"] = profile.UserType
+				}
+				if len(profile.LeadTeamIDs) > 0 {
+					info["lead_team_ids"] = profile.LeadTeamIDs
+				}
+			}
 		}
 
 		out, _ := json.MarshalIndent(info, "", "  ")
@@ -129,6 +139,42 @@ func machineTokenSource() string {
 		return "api_token"
 	}
 	return "github_actions"
+}
+
+// whoamiCallerProfile returns the user's cached or live caller profile for whoami without failing the command.
+func whoamiCallerProfile(ctx context.Context, hosts *commandAuthContext) *auth.CachedProfile {
+	if hosts == nil {
+		return nil
+	}
+	orgID := ""
+	if pick := auth.StoredPick(hosts.DataHost); pick != nil {
+		orgID = pick.ID
+	}
+	if cached, ok, err := auth.LoadCachedProfile(hosts.DataHost, orgID); err == nil && ok {
+		return cached
+	}
+	authCtx, err := resolveScopedAuth(ctx, false)
+	if err != nil {
+		return nil
+	}
+	orgID = orgIDFromAuth(authCtx)
+	if cached, ok, err := auth.LoadCachedProfile(authCtx.DataHost, orgID); err == nil && ok {
+		return cached
+	}
+	fCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	c := api.NewClient(authCtx.DataHost, authCtx.Token, authCtx.QueryParams, api.WithHTTPClient(&http.Client{
+		Timeout:       1500 * time.Millisecond,
+		Transport:     http.DefaultTransport,
+		CheckRedirect: client.StripBearerOnRedirect,
+	}))
+	access, err := fetchCallerAccess(fCtx, c)
+	if err != nil || access == nil {
+		return nil
+	}
+	cached := cachedProfileFromAccess(access)
+	_ = auth.SaveCachedProfile(authCtx.DataHost, orgID, cached)
+	return &cached
 }
 
 func init() {

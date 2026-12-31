@@ -449,7 +449,28 @@ func TestExtraSystemPromptPersonaMode(t *testing.T) {
 	require.Contains(t, sec, "Persona: Security Engineer")
 	require.LessOrEqual(t, len(sec), maxExtraPromptBytes)
 
+	work := ExtraSystemPrompt(PromptContext{
+		Cwd:         "/repo",
+		OS:          "darwin",
+		Mode:        "default",
+		PersonaMode: "workforce",
+		UserType:    "employee",
+		LeadTeamIDs: []string{"t-1", "t-2"},
+		LocalTools:  true,
+	})
+	require.Contains(t, work, "Persona: Workforce")
+	require.Contains(t, work, "Role: employee.")
+	require.Contains(t, work, "LeadTeams: t-1,t-2.")
+	require.LessOrEqual(t, len(work), maxExtraPromptBytes)
+
 	require.Contains(t, PersonaSystemPrompt("dev"), "Developer Mode")
 	require.Contains(t, PersonaSystemPrompt("sec"), "Security Engineer Mode")
+	require.Contains(t, PersonaSystemPrompt("workforce"), "Workforce Mode")
 	require.NotEqual(t, PersonaSystemPrompt("dev"), PersonaSystemPrompt("sec"))
+	require.NotEqual(t, PersonaSystemPrompt("workforce"), PersonaSystemPrompt("dev"))
+
+	enriched := PersonaSystemPromptFor("dev", "engineering_leader", []string{"team-payments"})
+	require.Contains(t, enriched, "Developer Mode")
+	require.Contains(t, enriched, "Caller role: Engineering leader")
+	require.Contains(t, enriched, "Leads teams: team-payments")
 }

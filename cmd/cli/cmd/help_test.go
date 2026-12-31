@@ -120,6 +120,7 @@ func TestCompletePriorityStatusAndOrg(t *testing.T) {
 	require.NoError(t, rootCmd.Execute())
 	require.Contains(t, persona.String(), "dev")
 	require.Contains(t, persona.String(), "sec")
+	require.Contains(t, persona.String(), "workforce")
 	require.NotContains(t, persona.String(), "coding")
 
 	resetRootCommand(t)

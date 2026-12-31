@@ -190,6 +190,8 @@ func gatewayToolSetForPersona(persona auth.PersonaMode) nullifymcp.ToolSet {
 		return nullifymcp.ToolSetDev
 	case auth.ModeSec:
 		return nullifymcp.ToolSetSec
+	case auth.ModeWorkforce:
+		return nullifymcp.ToolSetMinimal
 	default:
 		return nullifymcp.ToolSetAll
 	}
@@ -261,6 +263,11 @@ func connectExternalChat(ctx context.Context, cfg *auth.Config, backendOpts auth
 	if err != nil {
 		return tui.Options{}, err
 	}
+	profile := fetchAndCacheCallerProfile(ctx, setup.auth, client)
+	if resolved, rErr := resolvePersonaModeFor(profileUserType(profile)); rErr == nil {
+		personaMode = resolved
+		tracker = newPersonaTracker(personaMode)
+	}
 
 	var gwProxy *gateway.Proxy
 	if backendOpts.ViaGateway {
@@ -328,11 +335,13 @@ func connectExternalChat(ctx context.Context, cfg *auth.Config, backendOpts auth
 		Local:        tui.LocalTools{OffReason: "External backend: only defensive Nullify reads are available."},
 		Commands:     extCommands,
 		PersonaMode:  personaMode,
+		UserType:     profileUserType(profile),
+		LeadTeamIDs:  profileLeadTeamIDs(profile),
 		OnModeChange: tracker.Select,
 		Budget:       chatBudgetFetcher(clientFn),
 		Fleet:        fleet,
 		Assistant:    newChatAssistantRunner(setup.auth, clientFn, setup.rest.Query, cwd),
-		HomeWidgets:  chatHomeWidgets(clientFn, fleet),
+		HomeWidgets:  chatHomeWidgetsWithProfile(clientFn, fleet, profileLeadTeamIDs(profile)),
 		Info:         []string{info},
 	}, nil
 }
@@ -368,6 +377,10 @@ func connectGateway(ctx context.Context, setup chatSetup) (gatewayConnection, er
 // newSession opens a chat on the gateway. The chat has local tools only when local has an executor. A nil asker asks
 // the user in the chat.
 func (g gatewayConnection) newSession(ctx context.Context, local localSetup, model string, persona auth.PersonaMode, defaults nullifymcp.Defaults, asker localtools.Asker) (*gateway.Session, error) {
+	return g.newSessionWithProfile(ctx, local, model, persona, nil, defaults, asker)
+}
+
+func (g gatewayConnection) newSessionWithProfile(ctx context.Context, local localSetup, model string, persona auth.PersonaMode, profile *auth.CachedProfile, defaults nullifymcp.Defaults, asker localtools.Asker) (*gateway.Session, error) {
 	platform, err := gateway.NewMCPPlatformExecutor(ctx, nullifymcp.NewGatewayServer(g.api, gatewayToolSetForPersona(persona), defaults))
 	if err != nil {
 		return nil, fmt.Errorf("initialize in-process platform tools: %w", err)
@@ -386,7 +399,7 @@ func (g gatewayConnection) newSession(ctx context.Context, local localSetup, mod
 	return gateway.NewSession(gateway.SessionConfig{
 		Client:        g.client,
 		Model:         model,
-		SystemPrompt:  chat.PersonaSystemPrompt(string(persona)),
+		SystemPrompt:  chat.PersonaSystemPromptFor(string(persona), profileUserType(profile), profileLeadTeamIDs(profile)),
 		LocalRunner:   localRunner(local.executor),
 		LocalTools:    defs,
 		PlatformTools: platform,
@@ -408,10 +421,14 @@ func connectGatewayChat(ctx context.Context, prompt string, opts chatOptions, mo
 		return tui.Options{}, err
 	}
 
+	profile := fetchAndCacheCallerProfile(ctx, setup.auth, conn.api)
+	if resolved, rErr := resolvePersonaModeFor(profileUserType(profile)); rErr == nil {
+		personaMode = resolved
+	}
 	tracker := newPersonaTracker(personaMode)
 	local := prepareLocalTools(ctx, chat.General{LocalTools: true}, setup.auth.DataHost, cwd, mode, true)
 	wiring := wireChatWithPersona(ctx, setup, local, cwd, ulid.Make().String(), tracker.Get)
-	session, err := conn.newSession(ctx, local, opts.modelID, personaMode, nullifymcp.Defaults{Repository: repoFullName(repo), WorkspaceDir: cwd}, nil)
+	session, err := conn.newSessionWithProfile(ctx, local, opts.modelID, personaMode, profile, nullifymcp.Defaults{Repository: repoFullName(repo), WorkspaceDir: cwd}, nil)
 	if err != nil {
 		return tui.Options{}, err
 	}
@@ -455,11 +472,13 @@ func connectGatewayChat(ctx context.Context, prompt string, opts chatOptions, mo
 		Doctor:       wiring.doctor,
 		Usage:        wiring.usage,
 		PersonaMode:  personaMode,
+		UserType:     profileUserType(profile),
+		LeadTeamIDs:  profileLeadTeamIDs(profile),
 		OnModeChange: tracker.Select,
 		Budget:       chatBudgetFetcher(wiring.clientFn),
 		Fleet:        fleet,
 		Assistant:    newChatAssistantRunner(setup.auth, wiring.clientFn, setup.rest.Query, cwd),
-		HomeWidgets:  chatHomeWidgets(wiring.clientFn, fleet),
+		HomeWidgets:  chatHomeWidgetsWithProfile(wiring.clientFn, fleet, profileLeadTeamIDs(profile)),
 		Notices:      wiring.notices,
 		Info:         info,
 		IDE:          newIDEBridge(cwd, local.home, local.engine),

@@ -426,7 +426,7 @@ func registerPublicCompletions(cmd *cobra.Command) {
 func publicModeValues(usage string) []string {
 	switch {
 	case strings.Contains(usage, "Persona mode"):
-		return []string{"dev", "sec"}
+		return []string{"dev", "sec", "workforce"}
 	case strings.Contains(usage, "coding or security"):
 		return []string{"coding", "security"}
 	default:

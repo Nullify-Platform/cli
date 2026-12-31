@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"text/tabwriter"
@@ -630,16 +631,37 @@ func summarizeDiffBrief(diff string) string {
 
 // chatHomeWidgets returns persona-tailored live rows for the TUI Home dashboard (F3).
 func chatHomeWidgets(clientFn func(context.Context) (*api.Client, error), fleet tui.FleetProvider) func(context.Context, auth.PersonaMode) ([]tui.HomeSection, error) {
+	return chatHomeWidgetsWithProfile(clientFn, fleet, nil)
+}
+
+func chatHomeWidgetsWithProfile(clientFn func(context.Context) (*api.Client, error), fleet tui.FleetProvider, leadTeamIDs []string) func(context.Context, auth.PersonaMode) ([]tui.HomeSection, error) {
+	led := slices.Clone(leadTeamIDs)
 	return func(ctx context.Context, mode auth.PersonaMode) ([]tui.HomeSection, error) {
 		wCtx, cancel := context.WithTimeout(ctx, homeWidgetTimeout)
 		defer cancel()
 
-		var fleetSummary string
-		if fleet != nil {
-			if agents, err := fleet.List(wCtx); err == nil {
-				fleetSummary = summarizeRemoteFleet(agents)
-			}
+		var (
+			wg            sync.WaitGroup
+			fleetSummary  string
+			rulesReminder *tui.HomeSection
+		)
+		if fleet != nil && mode != auth.ModeWorkforce {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if agents, err := fleet.List(wCtx); err == nil {
+					fleetSummary = summarizeRemoteFleet(agents)
+				}
+			}()
 		}
+		if len(led) > 0 && clientFn != nil {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				rulesReminder = teamLeaderRulesReminder(wCtx, clientFn, led)
+			}()
+		}
+		wg.Wait()
 
 		switch mode {
 		case auth.ModeDev:
@@ -649,6 +671,9 @@ func chatHomeWidgets(clientFn func(context.Context) (*api.Client, error), fleet 
 					Label:   "Developer firewall",
 					Summary: localFirewallSummary(),
 				},
+			}
+			if rulesReminder != nil {
+				sections = append(sections, *rulesReminder)
 			}
 			if fleetSummary != "" {
 				sections = append(sections, tui.HomeSection{
@@ -672,6 +697,9 @@ func chatHomeWidgets(clientFn func(context.Context) (*api.Client, error), fleet 
 					Summary: remoteOverridesSummary(wCtx, clientFn),
 				},
 			}
+			if rulesReminder != nil {
+				sections = append(sections, *rulesReminder)
+			}
 			if fleetSummary != "" {
 				sections = append(sections, tui.HomeSection{
 					Command: "agents",
@@ -681,9 +709,72 @@ func chatHomeWidgets(clientFn func(context.Context) (*api.Client, error), fleet 
 			}
 			return sections, nil
 
+		case auth.ModeWorkforce:
+			if rulesReminder != nil {
+				return []tui.HomeSection{*rulesReminder}, nil
+			}
+			return nil, nil
+
 		default:
 			return nil, nil
 		}
+	}
+}
+
+func teamLeaderRulesReminder(ctx context.Context, clientFn func(context.Context) (*api.Client, error), leadTeamIDs []string) *tui.HomeSection {
+	if len(leadTeamIDs) == 0 || clientFn == nil {
+		return nil
+	}
+	c, err := clientFn(ctx)
+	if err != nil || c == nil {
+		return nil
+	}
+	out, err := c.ListAdminTeams(ctx, api.ListAdminTeamsInput{
+		Ids:                slices.Clone(leadTeamIDs),
+		SkipUserEnrichment: new(true),
+	})
+	if err != nil || out == nil {
+		return nil
+	}
+
+	ledSet := make(map[string]struct{}, len(leadTeamIDs))
+	for _, id := range leadTeamIDs {
+		ledSet[id] = struct{}{}
+	}
+	type missingTeam struct {
+		id   string
+		name string
+	}
+	var missing []missingTeam
+	for _, t := range out.Teams {
+		if _, ok := ledSet[t.ID]; !ok {
+			continue
+		}
+		if len(t.GroundRules) == 0 {
+			missing = append(missing, missingTeam{
+				id:   t.ID,
+				name: cmp.Or(strings.TrimSpace(t.Name), t.ID),
+			})
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+
+	var summary string
+	if len(missing) == 1 {
+		summary = fmt.Sprintf("%s has no ways of working yet · nullify ways-of-working add --team %s --title ...", missing[0].name, missing[0].id)
+	} else {
+		names := make([]string, 0, len(missing))
+		for _, m := range missing {
+			names = append(names, m.name)
+		}
+		summary = fmt.Sprintf("%d led teams (%s) have no ways of working yet · nullify ways-of-working add --team <id>", len(missing), strings.Join(names, ", "))
+	}
+	return &tui.HomeSection{
+		Command: "rules",
+		Label:   "Team ways of working",
+		Summary: summary,
 	}
 }
 

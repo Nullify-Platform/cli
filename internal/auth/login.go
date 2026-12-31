@@ -663,8 +663,13 @@ func Logout(host string) error {
 	if err != nil {
 		return err
 	}
+	dataHost, _ := DataHost(host)
 	// A login from before the auth host was recorded sits under host itself.
-	return deleteLogins(loginKey(authHost, hosts), CredentialKey(host))
+	if err := deleteLogins(loginKey(authHost, hosts), CredentialKey(host)); err != nil {
+		return err
+	}
+	clearCachedProfilesForLogout(host, authHost, dataHost, hosts)
+	return nil
 }
 
 // storedLogin returns the login that serves the API host.

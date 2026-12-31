@@ -129,6 +129,75 @@ func TestPersonaModesWelcomeStatusHomeAndHotSwitch(t *testing.T) {
 	require.NotEqual(t, -1, secInboxIdx)
 	require.NotEqual(t, -1, secReviewIdx)
 	require.Less(t, secInboxIdx, secReviewIdx)
+
+	// Hot-switch to Workforce mode via /mode workforce.
+	m.input.SetValue("")
+	m, modeCmd = m.runSlash("/mode workforce")
+	for _, msg := range drain(modeCmd) {
+		n, _ := m.Update(msg)
+		m = n.(model)
+	}
+	require.Equal(t, auth.ModeWorkforce, m.personaMode)
+	workView := ansi.Strip(m.View().Content)
+	require.Contains(t, workView, "[WORK]")
+	require.Contains(t, workView, "Workforce Mode")
+	require.Contains(t, ansi.Strip(m.statusView()), "[WORK]")
+	require.Len(t, m.home.rows, 1)
+	require.Equal(t, "inbox", m.home.rows[0].name)
+
+	m.input.SetValue("/")
+	m.refreshCompletions()
+	workInboxIdx := indexOf(m.completions, "/inbox")
+	workStatusIdx := indexOf(m.completions, "/status")
+	workReviewIdx := indexOf(m.completions, "/review")
+	require.NotEqual(t, -1, workInboxIdx)
+	require.NotEqual(t, -1, workStatusIdx)
+	require.Less(t, workInboxIdx, workReviewIdx)
+	require.Less(t, workStatusIdx, workReviewIdx)
+}
+
+func TestUserTypeSpecificWelcomeSubtitlesAndPromptContext(t *testing.T) {
+	for _, tt := range []struct {
+		userType string
+		mode     auth.PersonaMode
+		wantSub  string
+		wantHead string
+	}{
+		{userType: auth.UserTypeSecurityLeader, mode: auth.ModeSec, wantSub: "Security leader", wantHead: "Security leadership"},
+		{userType: auth.UserTypeEngineeringLeader, mode: auth.ModeDev, wantSub: "Engineering leader", wantHead: "Engineering leadership"},
+		{userType: auth.UserTypeSecurityEngineer, mode: auth.ModeSec, wantSub: "Security engineer", wantHead: "SecOps"},
+		{userType: auth.UserTypeSoftwareEngineer, mode: auth.ModeDev, wantSub: "Software engineer", wantHead: "Developer"},
+		{userType: auth.UserTypeEmployee, mode: auth.ModeWorkforce, wantSub: "Employee", wantHead: "Workforce"},
+	} {
+		t.Run(tt.userType, func(t *testing.T) {
+			session := newStubSession("c-ut")
+			opts := chatOnly(t)
+			opts.Session = session
+			opts.PersonaMode = tt.mode
+			opts.UserType = tt.userType
+			opts.LeadTeamIDs = []string{"t-1"}
+			opts.Commands = []ExternalCommand{
+				{Name: "inbox", Description: "Inbox"},
+				{Name: "reviews", Description: "Reviews"},
+				{Name: "posture", Description: "Posture"},
+				{Name: "search", Description: "Search"},
+				{Name: "rules", Description: "Rules"},
+			}
+			m := newModel(t.Context(), opts, &backgroundWork{})
+			m.width, m.height = 110, 32
+
+			lines, _ := m.welcome(28)
+			text := ansi.Strip(strings.Join(lines, "\n"))
+			require.Contains(t, text, tt.wantSub)
+			require.Contains(t, text, tt.wantHead)
+
+			_, turnCmd := m.startTurn("hello", chat.Message{RequestID: "r-1", Text: "hello"}, false, nil)
+			_ = drain(turnCmd)
+			require.Len(t, session.sent, 1)
+			require.Contains(t, session.sent[0].ExtraSystemPrompt, "Role: "+tt.userType+".")
+			require.Contains(t, session.sent[0].ExtraSystemPrompt, "LeadTeams: t-1.")
+		})
+	}
 }
 
 func indexOf(list []string, target string) int {

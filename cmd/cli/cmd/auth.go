@@ -108,6 +108,8 @@ func signIn(cmd *cobra.Command, target, name string) error {
 	}
 	if usesMachineToken() {
 		fmt.Println("A token overrides this login. Unset NULLIFY_TOKEN and omit token flags to use your browser login.")
+	} else {
+		ensureUserTypeInteractive(ctx, cmd.InOrStdin(), cmd.OutOrStdout())
 	}
 	fmt.Println("Run 'nullify auth status' to check your organization or 'nullify' to open chat.")
 	return nil

@@ -88,7 +88,7 @@ func builtinCommands(opts Options) []slashCommand {
 		{name: "doctor", description: "Check the CLI setup", run: runDoctor},
 		{name: "ide", usage: "/ide [port|list|off]", description: "Connect to your editor, list the editors, or disconnect", acts: true, run: runIDE},
 		{name: "theme", usage: "/theme dark|light|none", description: "Change the colours", run: runTheme},
-		{name: "mode", usage: "/mode [dev|sec]", description: "Switch between Developer and Security Engineer persona modes", run: runMode},
+		{name: "mode", usage: "/mode [dev|sec|workforce]", description: "Switch between Developer, Security Engineer, and Workforce persona modes", run: runMode},
 		{name: "terminal-setup", description: "Make shift+enter insert a new line in your terminal", run: runTerminalSetup},
 		{name: "reconnect", description: "Connect to Nullify again after the connection was lost", acts: true, run: runReconnect},
 		{name: "version", description: "Show the version of the Nullify CLI", run: runVersion},
@@ -761,11 +761,11 @@ func runMode(m model, args string) (model, tea.Cmd) {
 		if m.personaMode != "" {
 			current = fmt.Sprintf("%s (%s)", m.personaMode.Label(), m.personaMode)
 		}
-		return m, m.println("Persona mode: " + current + ". Type /mode dev or /mode sec to switch.")
+		return m, m.println("Persona mode: " + current + ". Type /mode dev, /mode sec, or /mode workforce to switch.")
 	}
 	mode, err := auth.ParsePersonaMode(args)
 	if err != nil {
-		m.setHint("Type /mode dev or /mode sec.")
+		m.setHint("Type /mode dev, /mode sec, or /mode workforce.")
 		return m, nil
 	}
 	m.personaMode = mode
@@ -809,6 +809,16 @@ func runStatus(m model, _ string) (model, tea.Cmd) {
 	}
 	if m.opts.Org != "" || m.opts.TenantID != "" {
 		lines = append(lines, "Organisation    "+m.opts.Org+" ("+m.opts.TenantID+")")
+	}
+	if m.personaMode != "" {
+		lines = append(lines, fmt.Sprintf("Persona         %s (%s)", m.personaMode.Label(), m.personaMode))
+	}
+	if m.opts.UserType != "" {
+		label := auth.UserTypeDisplayName(m.opts.UserType)
+		if label == "" {
+			label = m.opts.UserType
+		}
+		lines = append(lines, fmt.Sprintf("Role            %s (%s)", label, m.opts.UserType))
 	}
 	lines = append(lines,
 		"Chat            "+title+" · "+m.chatID,

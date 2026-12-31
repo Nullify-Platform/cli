@@ -40,7 +40,11 @@ var initCmd = &cobra.Command{
 		if err := wizard.Run(ctx, steps); err != nil {
 			return fmt.Errorf("setup wizard failed: %w", err)
 		}
-		return rememberCABundle(target)
+		if err := rememberCABundle(target); err != nil {
+			return err
+		}
+		ensureUserTypeInteractive(ctx, cmd.InOrStdin(), cmd.OutOrStdout())
+		return nil
 	},
 }
 

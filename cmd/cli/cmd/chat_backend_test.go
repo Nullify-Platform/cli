@@ -103,6 +103,7 @@ func TestBackendGatewayAllowedWithPackagePolicyAndLiveSwitch(t *testing.T) {
 
 	require.Equal(t, nullifymcp.ToolSetDev, gatewayToolSetForPersona(auth.ModeDev))
 	require.Equal(t, nullifymcp.ToolSetSec, gatewayToolSetForPersona(auth.ModeSec))
+	require.Equal(t, nullifymcp.ToolSetMinimal, gatewayToolSetForPersona(auth.ModeWorkforce))
 	require.Equal(t, "acme/api", repoFullName(chat.Repo{Remote: "github.com/acme/api"}))
 }
 
