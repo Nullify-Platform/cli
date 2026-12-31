@@ -131,7 +131,7 @@ func executeObservabilitySearch(ctx context.Context, c *api.Client, args map[str
 		end = now.Format(time.RFC3339)
 	}
 
-	return wrapTyped(c.CreateAdminIntegrationsConnectionsConnectionIdObservabilitySearch(ctx, api.CreateAdminIntegrationsConnectionsConnectionIdObservabilitySearchInput{
+	return wrapTyped(c.SearchObservability(ctx, api.SearchObservabilityInput{
 		ConnectionID: connID,
 		Signal:       signal,
 		Query:        query,

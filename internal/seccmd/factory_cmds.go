@@ -259,7 +259,7 @@ func (s *Service) runObservabilityCmd(ctx context.Context, signal, connID string
 	}
 
 	now := time.Now().UTC()
-	out, err := c.CreateAdminIntegrationsConnectionsConnectionIdObservabilitySearch(ctx, api.CreateAdminIntegrationsConnectionsConnectionIdObservabilitySearchInput{
+	out, err := c.SearchObservability(ctx, api.SearchObservabilityInput{
 		ConnectionID: connID,
 		Signal:       signal,
 		Query:        query,
