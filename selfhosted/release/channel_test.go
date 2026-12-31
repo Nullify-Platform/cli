@@ -497,8 +497,7 @@ func TestClientPrefersRegistryReplicaForRegionalHosts(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.baseURL, func(t *testing.T) {
-			var bodies map[string]map[string]any
-			bodies = map[string]map[string]any{}
+			bodies := map[string]map[string]any{}
 			httpClient := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				var body map[string]any
 				require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
