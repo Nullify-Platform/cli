@@ -153,6 +153,7 @@ func waitReleaseJobs(ctx context.Context, k *kube, manifest []byte, deadline tim
 // an hour, and a failed import does not stop the rest of the release.
 func waitVulnDatabase(ctx context.Context, k *kube, deployment string, deadline time.Time) error {
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: waiting for deployment/%s, or for the first vulnerability data import to start\n", deployment)
+	var bundleModeChecked, bundleMode bool
 	for {
 		var list rolloutList
 		if err := k.getJSON(ctx, &list, "deployment", "--field-selector", "metadata.name="+deployment); err != nil {
@@ -161,12 +162,16 @@ func waitVulnDatabase(ctx context.Context, k *kube, deployment string, deadline 
 		if len(rolloutProblems(list)) == 0 {
 			return nil
 		}
+		if !bundleModeChecked {
+			bundleMode = isVulnDataBundleMode(ctx, k)
+			bundleModeChecked = true
+		}
 		pods, err := releasePods(ctx, k)
 		if err != nil {
 			return fmt.Errorf("list the Pods of release %s: %w", k.release, err)
 		}
 		now := time.Now()
-		state, err := readFirstImport(ctx, k, pods, now)
+		state, err := readFirstImportFor(ctx, k, pods, now, bundleMode)
 		if err != nil {
 			return err
 		}
@@ -213,7 +218,7 @@ func releaseVulnDataHold(ctx context.Context, k *kube) (string, bool) {
 		return "", false
 	}
 	now := time.Now()
-	state, err := readFirstImport(ctx, k, pods, now)
+	state, err := readFirstImportFor(ctx, k, pods, now, isVulnDataBundleMode(ctx, k))
 	if err != nil {
 		return "", false
 	}

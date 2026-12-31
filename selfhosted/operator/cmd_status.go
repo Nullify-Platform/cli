@@ -203,7 +203,11 @@ func printInstallStateAt(w io.Writer, state *InstallState, now time.Time) error 
 		if limit.Limit > 0 {
 			max = fmt.Sprintf("%g", limit.Limit)
 		}
-		line("Limit:        %s %s of %s%s%s", limit.Name, used, max, overLimit(limit), suffix(limit.Error))
+		period := ""
+		if limit.Period != "" {
+			period = " per " + limit.Period
+		}
+		line("Limit:        %s %s of %s%s%s%s", limit.Name, used, max, period, overLimit(limit), suffix(limit.Error))
 	}
 	var report string
 	if p.IsAirgapped() && state.UsageReport.LastAcknowledgedAt == nil && state.UsageReport.PendingDays == 0 && state.UsageReport.OverdueAt == nil && state.UsageReport.Error == "" {
@@ -233,6 +237,21 @@ func printInstallStateAt(w io.Writer, state *InstallState, now time.Time) error 
 		update = "unknown (no usage report acknowledgement yet)"
 	}
 	line("Update:       %s%s", update, suffix(state.Update.Error))
+	if notice := state.Update.Notice; notice != nil {
+		if notice.Withdrawn != "" {
+			line("              WARNING: this release is withdrawn: %s", notice.Withdrawn)
+		}
+		if notice.SecurityFix {
+			if notice.SecurityFixVersion != "" {
+				line("              WARNING: security fix available in %s", notice.SecurityFixVersion)
+			} else {
+				line("              WARNING: a newer release has a security fix")
+			}
+		}
+		if notice.State == "stale" || notice.State == "unverified" {
+			line("              release notice index: %s", notice.State)
+		}
+	}
 	line("Vuln data:    %s%s", firstNonEmpty(state.VulnData.Status, "unknown"), suffix(state.VulnData.Error))
 	migrations := "applied"
 	if !state.Migrations.Applied {
@@ -244,6 +263,40 @@ func printInstallStateAt(w io.Writer, state *InstallState, now time.Time) error 
 		maintenance = "ON, held by " + state.Maintenance.Holder
 	}
 	line("Maintenance:  %s%s", maintenance, suffix(state.Maintenance.Error))
+	if tokens := state.ExpiringTokens; tokens != nil {
+		switch {
+		case tokens.Error != "":
+			line("API tokens:   unknown%s", suffix(tokens.Error))
+		case len(tokens.Tokens) > 0:
+			line("API tokens:   %d expiring soon:", len(tokens.Tokens))
+			for _, tok := range tokens.Tokens {
+				when := "expired " + tok.ExpiresAt.UTC().Format(time.DateOnly)
+				if tok.ExpiresAt.After(now) {
+					when = fmt.Sprintf("expires %s (%s)", tok.ExpiresAt.UTC().Format(time.DateOnly), formatDaysRemaining(tok.ExpiresAt, now, "left"))
+				}
+				line("              %s %s", tok.ServiceAccountName, when)
+			}
+		}
+	}
+	var checklistIssues []InstallHealthCheck
+	for _, check := range state.HealthChecklist {
+		if check.Status == "fail" || check.Status == "warn" {
+			checklistIssues = append(checklistIssues, check)
+		}
+	}
+	if len(checklistIssues) > 0 {
+		line("Health checks:")
+		for _, check := range checklistIssues {
+			detail := check.Summary
+			if check.Detail != "" {
+				detail += ": " + check.Detail
+			}
+			line("              [%s] %s: %s", strings.ToUpper(check.Status), firstNonEmpty(check.Title, check.ID), detail)
+			if check.RemediationCommand != "" {
+				line("                  fix: %s", check.RemediationCommand)
+			}
+		}
+	}
 	_, err := io.WriteString(w, b.String())
 	return err
 }
@@ -285,6 +338,9 @@ func licenseSyncLine(sync InstallLicenseSync) string {
 	}
 	if sync.Message != "" {
 		text += ": " + sync.Message
+	}
+	if sync.CredentialEndsAt != nil {
+		text += "\n              install credential ends " + sync.CredentialEndsAt.UTC().Format(time.RFC3339)
 	}
 	if sync.Next != "" {
 		text += "\n              next: " + sync.Next

@@ -1336,14 +1336,20 @@ func saveReplacedSecret(ctx context.Context, k *kube, replacement savedSecret) (
 }
 
 // replacesDataKey reports whether the replacement changes or removes a key
-// that encrypts data in the databases.
+// that encrypts or wraps stored data in the databases.
 func replacesDataKey(current, replacement map[string]string) bool {
 	for key, value := range current {
-		if strings.HasSuffix(key, "encryption-key") && replacement[key] != value {
+		if isDataEncryptionKey(key) && replacement[key] != value {
 			return true
 		}
 	}
 	return false
+}
+
+func isDataEncryptionKey(key string) bool {
+	return strings.HasSuffix(key, "encryption-key") ||
+		slices.Contains(encryptionKeys, key) ||
+		key == "gitmirror-signing-scope-key"
 }
 
 // recordSavedSecret writes the copy of a Secret to the journal before the

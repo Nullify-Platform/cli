@@ -679,6 +679,7 @@ func (r *setupRun) prepare(ctx context.Context) error {
 	if r.values, err = plannedRelease(ctx, r.k, options, r.releaseExists); err != nil {
 		return r.refusedValues(ctx, options, err)
 	}
+	r.options = options
 	for _, overlay := range []func(context.Context) (string, error){r.managedPull, r.bundlePlatform, r.olderChartScopes, r.nodePoolsFile, r.limitJobs} {
 		file, err := overlay(ctx)
 		if err != nil {
@@ -790,6 +791,9 @@ func (r *setupRun) bundlePlatform(ctx context.Context) (string, error) {
 	platform, note, err := bundlePlatform(ctx, r.k, m, dir, r.values)
 	if err != nil || platform == "" {
 		return "", err
+	}
+	if !chartSupportsImagePlatform(ctx, r.options.chart) {
+		return "", nil
 	}
 	r.say("%s", note)
 	if platform == r.values.Advanced.Images.Platform {

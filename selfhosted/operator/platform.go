@@ -18,17 +18,14 @@ type platformSetup struct {
 	storageSetup string
 }
 
-// applyClusterManifest says how to make the cluster objects of a Terraform module.
-const applyClusterManifest = "which nullify selfhosted release download unpacks, and run terraform output -raw cluster_manifest | kubectl apply -f -"
-
 // platformSetups has each value of platform, in the order that setup offers
 // them.
 var platformSetups = []platformSetup{
 	{
 		name: "eks", identity: true,
-		sandboxSetup: "add the gVisor node group of the Terraform module infra/eks, " + applyClusterManifest,
-		storageSetup: "EKS makes no gp3 class: use that of the Terraform module infra/eks, " + applyClusterManifest +
-			", or set advanced.storageClassName to a class of your cluster",
+		sandboxSetup: "add the gVisor node group and apply runtimeclass-gvisor.yaml of the Terraform module infra/eks, which nullify selfhosted release download unpacks",
+		storageSetup: "EKS makes no gp3 class: use that of the Terraform module infra/eks, which nullify selfhosted release download unpacks (terraform output -raw storage_class_manifest | kubectl apply -f -), " +
+			"or set advanced.storageClassName to a class of your cluster",
 	},
 	{
 		name: "gke", identity: true,
@@ -40,11 +37,11 @@ var platformSetups = []platformSetup{
 	},
 	{
 		name:         "oke",
-		sandboxSetup: "add the gVisor node pool of the Terraform module infra/oke, " + applyClusterManifest,
+		sandboxSetup: "add the gVisor node pool and apply runtimeclass-gvisor.yaml of the Terraform module infra/oke, which nullify selfhosted release download unpacks",
 	},
 	{
 		name:         "iks",
-		sandboxSetup: "add the sandbox worker pool of the Terraform module infra/iks, " + applyClusterManifest,
+		sandboxSetup: "add the sandbox worker pool and apply gvisor-installer.yaml and runtimeclass-gvisor.yaml of the Terraform module infra/iks, which nullify selfhosted release download unpacks",
 	},
 	{
 		name:         "ack",
@@ -56,7 +53,7 @@ var platformSetups = []platformSetup{
 	},
 	{
 		name:         "onprem",
-		sandboxSetup: "install gVisor (runsc) on the sandbox nodes and create RuntimeClass gvisor: gvisor-installer.yaml and runtimeclass-gvisor.yaml of infra/gvisor, which nullify selfhosted release download unpacks, do both",
+		sandboxSetup: "install gVisor (runsc) on the sandbox nodes and create RuntimeClass gvisor",
 	},
 }
 

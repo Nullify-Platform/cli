@@ -35,7 +35,7 @@ func TestCheckBackfill(t *testing.T) {
 	}{
 		{name: "a release without a backfill", cronJobs: noItems},
 		{name: "complete", cronJobs: completeCron, jobs: failedBackfill, health: statusPass, detail: "complete"},
-		{name: "a run that ended before the rows did", jobs: completeBackfill, health: statusWarn, detail: "waiting to start"},
+		{name: "a run that ended before the rows did", jobs: completeBackfill, health: statusWarn, detail: "backfill drained; awaiting confirmation run (last Job b2 completed)"},
 		{name: "no run at all", jobs: noItems, health: statusWarn, detail: "waiting to start"},
 		{name: "suspended by a person", cronJobs: suspendedCron, jobs: noItems, health: statusWarn, detail: "not finished, and CronJob nullify-backfill is suspended"},
 		{name: "running", jobs: runningBackfill, health: statusWarn, upgrade: statusFail, detail: "Job b2 runs"},

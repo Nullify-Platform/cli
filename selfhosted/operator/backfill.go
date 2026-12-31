@@ -30,6 +30,9 @@ type backfillState struct {
 	active string
 	// failure says why the last run that ended failed.
 	failure string
+	// completed is the newest Job that ended with Complete while the CronJob
+	// has not yet recorded backfillCompletedAnnotation.
+	completed string
 	// complete is true when the backfill of the installed release found no
 	// row that is left.
 	complete bool
@@ -80,6 +83,8 @@ func readBackfill(ctx context.Context, k *kube) (backfillState, error) {
 			if cause := failedContainer(pods, j.Metadata.Name); cause != "" {
 				state.failure += ": " + cause
 			}
+		} else {
+			state.completed = j.Metadata.Name
 		}
 		break
 	}
@@ -104,6 +109,13 @@ func (s backfillState) result() checkResult {
 	case s.suspended:
 		return checkResult{check: backfillCheck, status: statusWarn, detail: "not finished, and CronJob " + s.cronJob + " is suspended",
 			fix: "nullify selfhosted maintenance status shows an open maintenance window; without one, nullify selfhosted migrate backfill --apply starts a run"}
+	case s.completed != "":
+		return checkResult{
+			check:  backfillCheck,
+			status: statusWarn,
+			detail: "backfill drained; awaiting confirmation run (last Job " + s.completed + " completed)",
+			fix:    "no action needed; CronJob " + s.cronJob + " confirms completion on its schedule (" + logs + " shows the last run)",
+		}
 	default:
 		return checkResult{check: backfillCheck, status: statusWarn, detail: "waiting to start", fix: "it starts within minutes; run the check again"}
 	}

@@ -2,6 +2,7 @@ package operator
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -64,12 +65,49 @@ func nodeArchitectures(nodes nodeList) []string {
 	return architectures
 }
 
+// chartSupportsImagePlatform reports whether the target chart's
+// values.schema.json declares advanced.images.platform. Charts without that
+// property reject it under additionalProperties: false.
+func chartSupportsImagePlatform(ctx context.Context, chart chartSource) bool {
+	if chart.ref == "" {
+		return false
+	}
+	raw, err := readChartFile(ctx, chart, "values.schema.json")
+	if err != nil {
+		return false
+	}
+	return schemaDeclaresImagePlatform(raw)
+}
+
+func schemaDeclaresImagePlatform(raw []byte) bool {
+	var schema struct {
+		Properties struct {
+			Advanced struct {
+				Properties struct {
+					Images struct {
+						Properties map[string]json.RawMessage `json:"properties"`
+					} `json:"images"`
+				} `json:"properties"`
+			} `json:"advanced"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		return false
+	}
+	_, ok := schema.Properties.Advanced.Properties.Images.Properties["platform"]
+	return ok
+}
+
 // selectBundlePlatform makes an upgrade to m use the architecture of its
-// offline bundle. It reports whether it changed the options.
+// offline bundle when the target chart schema declares advanced.images.platform.
+// It reports whether it changed the options.
 func selectBundlePlatform(ctx context.Context, k *kube, m *release.Manifest, dir string, o *releaseOptions, planned *chartValues) (bool, error) {
 	platform, note, err := bundlePlatform(ctx, k, m, dir, planned)
 	if err != nil || platform == "" || platform == planned.Advanced.Images.Platform {
 		return false, err
+	}
+	if !chartSupportsImagePlatform(ctx, o.chart) {
+		return false, nil
 	}
 	o.set = append(o.set, imagePlatformValue+"="+platform)
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s\n", note)

@@ -250,7 +250,7 @@ func healthyRelease(t *testing.T, values string) []response {
 // its Secret lost.
 var lostKeysRelease = []response{
 	{match: "kubectl*get secret nullify-generated*", out: `{"metadata":{"name":"nullify-generated"},"data":{"install-id":"YQ=="}}`},
-	{match: "helm*get manifest*", out: "key: integrations-encryption-key\n"},
+	{match: "helm*get manifest*", out: "kind: Deployment\nspec:\n  template:\n    spec:\n      containers:\n        - env:\n            - name: ENC\n              valueFrom:\n                secretKeyRef:\n                  name: nullify-generated\n                  key: integrations-encryption-key\n"},
 }
 
 // fakeIntegrationRelease fakes a release with values, whose upgrade gives it

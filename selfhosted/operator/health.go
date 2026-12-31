@@ -984,7 +984,7 @@ func checkTemporal(ctx context.Context, box *toolbox, address string, r *report)
 	}
 	if err != nil {
 		r.add(checkResult{check: temporalCheck, status: statusFail, detail: "no TCP connection to " + address + ": " + err.Error(),
-			fix: "nullify selfhosted logs temporal; with advanced.temporal.mode external check the address, the firewall and the NetworkPolicy egress"})
+			fix: "nullify selfhosted logs temporal-frontend; with advanced.temporal.mode external check the address, the firewall and the NetworkPolicy egress"})
 		return
 	}
 	r.pass(temporalCheck, "TCP "+address+" reachable")
@@ -1291,7 +1291,7 @@ func vulnDatabaseResultFor(report vulnReadyz, bundleMode bool) checkResult {
 
 func vulnDataStatus(status string, fresh, stale []string, bundleMode bool) checkResult {
 	fix := "nullify selfhosted logs vuln-database; check the refresh CronJobs (vulndb-*) in nullify selfhosted status"
-	importingFix := "the vulndb-refresh Job imports the data; scans wait for it. Progress: nullify selfhosted vulndata status"
+	importingFix := "the vulndb-first-import Job imports the data; scans wait for it. Progress: nullify selfhosted vulndata status"
 	staleFix := staleVulnDataFix
 	if bundleMode {
 		fix = "nullify selfhosted logs vuln-database; check the CronJob vulndb-bundle in nullify selfhosted status or import a bundle with nullify selfhosted vulndata import"
@@ -1454,13 +1454,19 @@ func isFirstImportJob(job, release string) bool {
 }
 
 // isBundleImportJob reports whether job is a Job of the vulndb-bundle CronJob,
-// whose name ends with the 8 hex digits of the key of its bundle.
+// either <release>-vulndb-bundle-<ts> or keyed with 8 hex digits.
 func isBundleImportJob(job, release string) bool {
-	run, found := strings.CutPrefix(job, strings.TrimSuffix(release[:min(len(release), keyedImportRelease)], "-")+"-vulndb-bundle-")
-	if key, rest, keyed := strings.Cut(run, "-"); keyed && len(key) == 8 && strings.Trim(key, "0123456789abcdef") == "" {
+	run, found := strings.CutPrefix(job, name(release, "vulndb-bundle")+"-")
+	if !found {
+		run, found = strings.CutPrefix(job, strings.TrimSuffix(release[:min(len(release), keyedImportRelease)], "-")+"-vulndb-bundle-")
+	}
+	if !found {
+		return false
+	}
+	if key, rest, keyed := strings.Cut(run, "-"); keyed && len(key) >= 8 && strings.Trim(key, "0123456789abcdef") == "" {
 		run = rest
 	}
-	return found && run != "" && strings.Trim(run, "0123456789") == ""
+	return run != "" && strings.Trim(run, "0123456789") == ""
 }
 
 func isVulnImportJob(job, release string, bundleMode bool) bool {

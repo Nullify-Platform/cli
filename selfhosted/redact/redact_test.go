@@ -298,6 +298,11 @@ func TestTextMasksMoreCredentials(t *testing.T) {
 	}
 }
 
+func TestTextMasksNullifyInstallCredentials(t *testing.T) {
+	got := Text("sync failed using nlc1_AbCdEf0123456789_-xyz against billing")
+	require.Equal(t, "sync failed using [REDACTED] against billing", got)
+}
+
 // BenchmarkText has lines of 5 MiB without a space.
 func BenchmarkText(b *testing.B) {
 	for i, field := range []string{"token=a,x=1,", "password="} {
