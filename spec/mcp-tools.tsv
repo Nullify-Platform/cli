@@ -55,14 +55,18 @@ nullify_get_trace	read-only	all,dev,sec
 nullify_get_ways_of_working	read-only	all,dev,sec
 nullify_grep_memories	read-only	all,dev,sec
 nullify_list_artifact_deployments	read-only	all,dev,sec
+nullify_list_external_scanner_findings	read-only	all,sec
 nullify_list_integrations	read-only	admin,all,sec
 nullify_list_linear_teams	read-only	admin,all,sec
 nullify_list_sandboxes	read-only	all,dev,sec
 nullify_list_scan_runs	read-only	all,default,default-write,sec
+nullify_list_security_alerts	read-only	all,sec
+nullify_list_security_platforms	read-only	all,sec
 nullify_list_slack_channels	read-only	admin,all,sec
 nullify_list_telemetry_sources	read-only	all,dev,sec
 nullify_list_threat_investigations	read-only	all,default,default-write,sec
 nullify_list_vault_documents	read-only	all,dev,sec
+nullify_lookup_security_host	read-only	all,sec
 nullify_mark_false_positive	destructive	all,default-write,findings-write
 nullify_read_vault_document	read-only	all,dev,sec
 nullify_recall_memories	read-only	all,dev,sec
@@ -73,6 +77,7 @@ nullify_save_memory	destructive	all,default-write
 nullify_scan_diff_security	read-only	all,default,default-write,dev,sec
 nullify_search_context	read-only	admin,all,default,default-write,sec
 nullify_search_findings	read-only	all,default,default-write,dev,findings,findings-write,sec
+nullify_search_knowledge	read-only	all,dev,sec
 nullify_search_logs	read-only	all,dev,sec
 nullify_search_org_chart	read-only	all,dev,sec
 nullify_search_tickets	read-only	admin,all,sec
