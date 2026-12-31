@@ -58,8 +58,8 @@ func TestVersionTellsACLIThatIsTooNewWhichVersionToInstall(t *testing.T) {
 		facts    string
 		wantText string
 	}{
-		{name: "the facts name the CLI", facts: `{\"version\":\"1.0.0\",\"factsSchema\":2,\"cliMinVersion\":\"0.40.0\"}`, wantText: "nullify update --version v0.40.0"},
-		{name: "the facts do not name the CLI", facts: `{\"version\":\"1.0.0\",\"factsSchema\":2}`, wantText: "install the CLI version that cli.minVersion in its release.json names. To get release.json, run nullify selfhosted release download 1.0.0 --no-chart --no-infra. Then"},
+		{name: "the facts name the CLI", facts: `{\"version\":\"1.0.0\",\"factsSchema\":1,\"cliMinVersion\":\"0.40.0\"}`, wantText: "nullify update --version v0.40.0"},
+		{name: "the facts do not name the CLI", facts: `{\"version\":\"1.0.0\",\"factsSchema\":1}`, wantText: "install the CLI version that cli.minVersion in its release.json names. To get release.json, run nullify selfhosted release download 1.0.0 --no-chart --no-infra. Then"},
 		{name: "the facts do not name the release", facts: `{\"factsSchema\":1}`, wantText: "nullify update --version <version>"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -81,7 +81,7 @@ func TestVersionTellsACLIThatIsTooNewWhichVersionToInstall(t *testing.T) {
 
 func TestChangeWithACLIThatIsTooNewGivesTheCommandToRun(t *testing.T) {
 	testHome(t)
-	calls := fakeTools(t, []response{{match: "kubectl*get configmap nullify-operator -o json", out: `{"data":{"facts.json":"{\"version\":\"1.0.0\",\"factsSchema\":2,\"cliMinVersion\":\"0.40.0\"}"}}`}})
+	calls := fakeTools(t, []response{{match: "kubectl*get configmap nullify-operator -o json", out: `{"data":{"facts.json":"{\"version\":\"1.0.0\",\"factsSchema\":1,\"cliMinVersion\":\"0.40.0\"}"}}`}})
 
 	_, _, err := runSelfhosted(t, newReleaseFixture(t).options(), "maintenance", "on", "--kube-context", "prod", "--apply")
 
@@ -95,7 +95,7 @@ func TestChangeWithACLIThatIsTooNewGivesTheCommandToRun(t *testing.T) {
 func TestReleaseOfAnOlderFactsSchemaNamesItsCLI(t *testing.T) {
 	testHome(t)
 	f := newReleaseFixture(t)
-	f.editManifest(t, "1.1.0", func(m *release.Manifest) { m.FactsSchema = 2 })
+	f.editManifest(t, "1.1.0", func(m *release.Manifest) { m.FactsSchema = 1 })
 	server, _ := installStateServer(t, http.StatusOK, installStateJSON)
 	opts := f.options()
 	opts.API = apiOptions(server).API
@@ -143,4 +143,21 @@ func TestCLIUpdateNamesAWayThatWorks(t *testing.T) {
 			require.ErrorContains(t, err, tt.wantText)
 		})
 	}
+}
+
+func TestVersionAndChangesAcceptFactsSchema2(t *testing.T) {
+	testHome(t)
+	const schema2 = `{"data":{"facts.json":"{\"version\":\"1.2.0\",\"factsSchema\":2,\"cliMinVersion\":\"0.40.0\"}"}}`
+	fakeTools(t, []response{{match: "kubectl*get configmap nullify-operator -o json", out: schema2}})
+
+	out, _, err := runSelfhosted(t, newReleaseFixture(t).options(), "version", "--kube-context", "prod", "--output", "json")
+	require.NoError(t, err)
+	var report VersionReport
+	dataOf(t, decodeEnvelope(t, out), &report)
+	require.Equal(t, VerdictOK, report.Verdict)
+	require.Equal(t, 2, report.FactsSchema)
+
+	k := testKube()
+	s := &settings{opts: Options{CLIVersion: "0.50.0"}}
+	require.NoError(t, s.checkInstalledRelease(t.Context(), k))
 }

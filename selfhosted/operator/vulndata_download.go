@@ -52,8 +52,9 @@ func vulndataDownloadCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			normalizedVersion := normalizeVulnDataVersion(version)
 			if dbSnapshot {
-				snapshot, err := s.downloadDBSnapshot(ctx, ch.Client, strings.TrimPrefix(version, "v"), dir)
+				snapshot, err := s.downloadDBSnapshot(ctx, ch.Client, normalizedVersion, dir)
 				if err != nil {
 					return err
 				}
@@ -63,7 +64,7 @@ func vulndataDownloadCommand(s *settings) *cobra.Command {
 					return err
 				})
 			}
-			result, err := s.downloadVulnData(ctx, ch.Client, strings.TrimPrefix(version, "v"), dir)
+			result, err := s.downloadVulnData(ctx, ch.Client, normalizedVersion, dir)
 			if err != nil {
 				return err
 			}
@@ -79,6 +80,13 @@ func vulndataDownloadCommand(s *settings) *cobra.Command {
 	cmd.Flags().StringVar(&dir, "dir", ".", "directory of the downloaded files")
 	cmd.Flags().BoolVar(&dbSnapshot, "db-snapshot", false, "get the vulnerability database snapshot of release --version and not the bundle")
 	return cmd
+}
+
+func normalizeVulnDataVersion(version string) string {
+	if rest, ok := strings.CutPrefix(version, "v"); ok && release.ValidVersion(rest) {
+		return rest
+	}
+	return version
 }
 
 // downloadVulnData streams the small files of a vulnerability data bundle

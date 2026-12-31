@@ -197,3 +197,53 @@ func TestMirrorBundleOfOneArchitectureCopiesExactlyThePinnedImages(t *testing.T)
 		})
 	}
 }
+
+func TestImportAndMirrorV1MultiArchBundle(t *testing.T) {
+	s := newSigner(t)
+	apiImg, err := random.Image(64, 1)
+	require.NoError(t, err)
+	sigImg, err := random.Image(64, 1)
+	require.NoError(t, err)
+
+	archive := chartArchive(t, "{}")
+	m := &release.Manifest{
+		SchemaVersion: release.SchemaV2,
+		Version:       "1.3.0",
+		Registries:    release.Registries{Distribution: "registry.example.com"},
+		Chart: release.Chart{
+			Reference: "oci://registry.example.com/nullify/charts/nullify", Version: "1.3.0",
+			Digest: pinnedDigest("c"), ArchiveSHA256: sha256Hex(archive),
+		},
+		Images:  []release.Image{{Name: "api", Digest: digestOf(t, apiImg)}},
+		Signing: release.Signing{KeyFingerprint: s.key.Fingerprint, Algorithm: release.SigningAlgorithm},
+	}
+	raw := mustJSON(t, m)
+
+	srcDir := t.TempDir()
+	for name, data := range map[string][]byte{
+		"release.json":      raw,
+		"release.json.sig":  s.sign(t, raw),
+		"nullify-1.3.0.tgz": archive,
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(srcDir, name), data, 0o600))
+	}
+	writeLayout(t, filepath.Join(srcDir, "images", "nullify", "api"),
+		bundleImage{"", cosignImage, apiImg},
+		bundleImage{"", cosignSignatures, sigImg},
+	)
+
+	f := &splitFixture{signer: s, dir: srcDir}
+	bundlePath := (&fixture{signer: s}).write(t, t.TempDir(), f.tarEntries(t, "nullify-1.3.0-offline"))
+
+	imported, err := Import(t.Context(), bundlePath, trust.KeySet{s.key}, release.NewCache(t.TempDir()), Options{Now: time.Now})
+	require.NoError(t, err)
+	require.Equal(t, "1.3.0", imported.Version)
+	require.Empty(t, imported.Architecture)
+
+	target := newRegistry(t)
+	mirrored, err := MirrorBundle(t.Context(), imported.Dir, imported.Manifest, nil, Target{Registry: target, Prefix: "corp"})
+	require.NoError(t, err)
+	require.Equal(t, []Mirrored{
+		{Path: "nullify/api", Digest: digestOf(t, apiImg), Pinned: digestOf(t, apiImg), Tag: "1.3.0", ReleaseTag: "1.3.0", Signatures: 1},
+	}, mirrored)
+}

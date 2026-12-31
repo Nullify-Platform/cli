@@ -377,7 +377,7 @@ func bundleCommand(s *settings) *cobra.Command {
 	var sumFile, sigFile, dir string
 	var noInfra bool
 	importCmd := &cobra.Command{
-		Use:   "import <nullify-<version>-offline-<arch>.tar>",
+		Use:   "import <nullify-<version>-offline[-<arch>].tar>",
 		Short: "Check the SHA-256 and the signature of an offline bundle and extract it into the release cache",
 		Long: "import checks the bundle against <bundle>.sha256 and the release key signature <bundle>.sig before it reads\n" +
 			"the bundle, extracts it into ~/.nullify/selfhosted/releases/<version>/ (no links, absolute paths or ..), and\n" +
@@ -558,7 +558,7 @@ func imagesMirrorCommand(s *settings) *cobra.Command {
 				return err
 			}
 			var mirrored []offline.Mirrored
-			if list.Architecture != "" {
+			if info, statErr := os.Stat(filepath.Join(dir, "images")); statErr == nil && info.IsDir() {
 				mirrored, err = offline.MirrorBundle(cmd.Context(), dir, full, skipPaths, target)
 			} else {
 				ch, chErr := s.commandChannel(cmd.Context(), cmd, forOperation)

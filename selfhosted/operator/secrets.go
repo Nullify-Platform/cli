@@ -65,6 +65,8 @@ type secretPlan struct {
 	groups     []keyGroup
 	// equal lists pairs of keys that must hold the same value.
 	equal [][2]string
+	// exact lists keys that must hold a fixed value.
+	exact map[string]string
 	// annotations are added to those of every Secret of the release.
 	annotations map[string]string
 }
@@ -118,6 +120,12 @@ func (p secretPlan) problems(data map[string][]byte) []string {
 	for _, pair := range p.equal {
 		if len(data[pair[0]]) > 0 && len(data[pair[1]]) > 0 && string(data[pair[0]]) != string(data[pair[1]]) {
 			problems = append(problems, "the "+pair[1]+" key differs from the "+pair[0]+" key: set "+pair[1]+" to the value of "+pair[0])
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(p.exact)) {
+		want := p.exact[key]
+		if len(data[key]) > 0 && string(data[key]) != want {
+			problems = append(problems, "the "+key+" key must be "+want+": set "+key+" to "+want)
 		}
 	}
 	if value, ok := data[guestKey]; ok && slices.Contains(p.keys(), guestKey) && !guestKeyPattern.Match(value) {
@@ -182,6 +190,7 @@ func secretPlans(values *chartValues, release, namespace string) []secretPlan {
 		postgres := secretPlan{name: name(release, "postgresql"), owned: true, secretType: "Opaque", groups: postgresGroups(values.workloadRoles(), values.UsesCNPG())}
 		if values.UsesCNPG() {
 			postgres.equal = [][2]string{{"owner-password", "password"}}
+			postgres.exact = map[string]string{"username": "postgres"}
 		}
 		custom, option := values.PostgreSQL.Internal.ExistingSecret, "postgresql.internal.existingSecret"
 		if values.UsesCNPG() {
@@ -356,8 +365,8 @@ func (v *chartValues) dexHasDatabase() bool {
 }
 
 // postgresGroups are the role passwords of the bundled PostgreSQL. With
-// CloudNativePG the Secret is also the basic-auth Secret of the owner role:
-// username is nullify_owner and password is the owner-password value.
+// CloudNativePG the Secret is also the basic-auth Secret of the superuser:
+// username is postgres and password is the owner-password value.
 func postgresGroups(workloads map[string]string, cloudNativePG bool) []keyGroup {
 	var extra []string
 	for _, role := range workloads {
@@ -395,7 +404,7 @@ func ownerCredentials() keyGroup {
 			}
 			password = []byte(generated)
 		}
-		return map[string][]byte{"owner-password": password, "username": []byte("nullify_owner"), "password": password}, nil
+		return map[string][]byte{"owner-password": password, "username": []byte("postgres"), "password": password}, nil
 	}}
 }
 
@@ -738,6 +747,9 @@ func lostKeys(ctx context.Context, k *kube, missing []string) (bool, []string, e
 			return false, nil, err
 		}
 		read := slices.Concat(slices.Collect(maps.Values(facts.RequiredSecretKeys))...)
+		if len(read) == 0 {
+			return true, slices.Clone(missing), nil
+		}
 		return true, slices.DeleteFunc(slices.Clone(missing), func(key string) bool { return !slices.Contains(read, key) }), nil
 	}
 	if err != nil {

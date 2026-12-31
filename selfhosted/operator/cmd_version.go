@@ -16,7 +16,7 @@ import (
 )
 
 // supportedFactsSchemas are the facts.json schemas that this CLI reads.
-var supportedFactsSchemas = []int{3}
+var supportedFactsSchemas = []int{2, 3}
 
 // Verdicts of nullify selfhosted version.
 const (

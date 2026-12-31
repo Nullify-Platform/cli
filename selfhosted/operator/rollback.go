@@ -216,7 +216,7 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		return err
 	}
 	if pending != nil {
-		if err := pending.checkStale(k, prior, o.timeout, time.Now()); err != nil {
+		if err := pending.checkAbandoned(ctx, k, prior, o.timeout, time.Now()); err != nil {
 			return err
 		}
 	}
@@ -297,6 +297,9 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	defer sig.stop()
 	cleanup := sig.cleanup
 	err = runHeld(sig, k, holder, operationRollback, func(ctx context.Context) error {
+		if err := freeStaleRevision(ctx, k, prior, o.timeout, time.Now()); err != nil {
+			return err
+		}
 		return rollbackSteps(ctx, cleanup, k, j, values, load, revision, added, o)
 	})
 	switch {

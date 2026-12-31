@@ -234,17 +234,23 @@ func TestCloudNativePGOwnerCredentials(t *testing.T) {
 	}{
 		{name: "a new Secret holds one password twice", existing: map[string][]byte{},
 			wantAdded: []string{"app-password", "owner-password", "password", "readonly-password", "temporal-password", "username",
-				"vulndb-app-password", "vulndb-readonly-password"}, wantUsername: "nullify_owner"},
+				"vulndb-app-password", "vulndb-readonly-password"}, wantUsername: "postgres"},
 		{name: "an existing owner password becomes the basic-auth password",
 			existing: map[string][]byte{"owner-password": []byte("owner"), "app-password": []byte("a"), "readonly-password": []byte("r"),
 				"vulndb-app-password": []byte("va"), "vulndb-readonly-password": []byte("vr"), "temporal-password": []byte("t")},
-			wantAdded: []string{"password", "username"}, wantUsername: "nullify_owner"},
+			wantAdded: []string{"password", "username"}, wantUsername: "postgres"},
 		{name: "a password that differs is reported, not changed",
-			existing: map[string][]byte{"owner-password": []byte("owner"), "username": []byte("nullify_owner"), "password": []byte("other"),
+			existing: map[string][]byte{"owner-password": []byte("owner"), "username": []byte("postgres"), "password": []byte("other"),
 				"app-password": []byte("a"), "readonly-password": []byte("r"), "vulndb-app-password": []byte("va"),
 				"vulndb-readonly-password": []byte("vr"), "temporal-password": []byte("t")},
 			wantAdded:    []string{},
 			wantProblems: []string{"the password key differs from the owner-password key: set password to the value of owner-password"}},
+		{name: "a wrong username is reported, not changed",
+			existing: map[string][]byte{"owner-password": []byte("owner"), "username": []byte("nullify_owner"), "password": []byte("owner"),
+				"app-password": []byte("a"), "readonly-password": []byte("r"), "vulndb-app-password": []byte("va"),
+				"vulndb-readonly-password": []byte("vr"), "temporal-password": []byte("t")},
+			wantAdded:    []string{},
+			wantProblems: []string{"the username key must be postgres: set username to postgres"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -507,6 +513,11 @@ func TestInitSecretsCheckedMakesTheInstallKeysLast(t *testing.T) {
 		{name: "an installed release that lost its keys Secret gets no new keys", responses: []response{namesKeys}, wantErr: ErrKeysLost},
 		{name: "an installed release that lost a key gets no new key", responses: []response{namesKeys, onlyID}, wantErr: ErrKeysLost},
 		{name: "a release that helm does not know and that lost a key gets no new key", responses: append(renderedRelease(t, nil), onlyID, minio), wantErr: ErrKeysLost},
+		{name: "a schema-2 non-helm release without requiredSecretKeys fails closed on lost keys", responses: []response{
+			absent,
+			{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{\"version\":\"1.2.0\",\"factsSchema\":2}"}}`},
+			onlyID, minio,
+		}, wantErr: ErrKeysLost},
 		{name: "--replace-installation accepts new keys for the installed release", responses: []response{namesKeys}, replace: "nullify",
 			wantCreated: []string{"created Secret nullify-minio", "created Secret nullify-generated"}},
 		{name: "a key that the installed release does not read yet is made without the check", responses: []response{namesNoKeys, onlyID}, check: refused,

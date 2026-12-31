@@ -89,7 +89,7 @@ case "$call" in
       printf '{"version":%s,"info":{"status":"%s","last_deployed":"%s","description":"Rollback \\"nullify\\" failed: no CronJob with the name \\"nullify-backfill-1\\" found"}}' "$revision" "$status" "$REPLY"; exit
     fi
     printf '{"version":%s,"info":{"status":"deployed","last_deployed":"%s"}}' "$revision" "$revision"; exit ;;
-  *" get secret sh.helm.release.v1."*) show record; [[ -n "$REPLY" ]] || refuse 'Error from server (NotFound): secrets not found'; exit ;;
+  *" get secret sh.helm.release.v1."*) value pending; if [[ -n "$REPLY" && -s "record.$REPLY" ]]; then show "record.$REPLY"; else show record; fi; [[ -n "$REPLY" ]] || refuse 'Error from server (NotFound): secrets not found'; exit ;;
   *" replace -f -"*)
     if [[ "$input" == *'"name":"sh.helm.release.v1.'* && "$input" == *'"status":"failed"'* ]]; then : >pending; event 'revision failed'; exit; fi ;;
   "helm "*" get manifest "*" --revision 3") printf 'apiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: nullify-backfill-1\n'; exit ;;
@@ -168,6 +168,7 @@ func newUpgradeCluster(t *testing.T, chart, recipient string, extra ...response)
 		c.set(t, name, "")
 	}
 	c.set(t, "record", helmSecret(t, "1.3.0"))
+	c.set(t, "record.pending-rollback", helmSecretWithStatus(t, "1.2.0", "pending-rollback"))
 	for _, tool := range []string{"helm", "kubectl"} {
 		require.NoError(t, os.WriteFile(filepath.Join(c.dir, tool), []byte(clusterTool), 0o700))
 	}
@@ -180,9 +181,14 @@ func newUpgradeCluster(t *testing.T, chart, recipient string, extra ...response)
 // helmSecret is the Secret of a pending helm revision of chart version.
 func helmSecret(t *testing.T, version string) string {
 	t.Helper()
-	release, err := encodeHelmRelease([]byte(`{"name":"nullify","version":4,"info":{"status":"pending-upgrade","description":"Preparing upgrade","notes":"a <b>"},"chart":{"metadata":{"name":"nullify","version":"` + version + `"}}}`))
+	return helmSecretWithStatus(t, version, pendingUpgrade)
+}
+
+func helmSecretWithStatus(t *testing.T, version, status string) string {
+	t.Helper()
+	release, err := encodeHelmRelease([]byte(`{"name":"nullify","version":4,"info":{"status":"` + status + `","description":"Preparing upgrade","notes":"a <b>"},"chart":{"metadata":{"name":"nullify","version":"` + version + `"}}}`))
 	require.NoError(t, err)
-	return `{"apiVersion":"v1","kind":"Secret","type":"helm.sh/release.v1","metadata":{"name":"sh.helm.release.v1.nullify.v4","resourceVersion":"77","labels":{"owner":"helm","name":"nullify","status":"pending-upgrade","version":"4"}},"data":{"release":"` + release + `"}}`
+	return `{"apiVersion":"v1","kind":"Secret","type":"helm.sh/release.v1","metadata":{"name":"sh.helm.release.v1.nullify.v4","resourceVersion":"77","labels":{"owner":"helm","name":"nullify","status":"` + status + `","version":"4"}},"data":{"release":"` + release + `"}}`
 }
 
 func (c *upgradeCluster) set(t *testing.T, name, value string) {

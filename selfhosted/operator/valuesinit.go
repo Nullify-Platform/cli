@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/mail"
 	"net/netip"
@@ -2191,13 +2192,28 @@ func (a *answers) givenGroups() []groupRole {
 		func(m groupRole) bool { return m.group == "" })
 }
 
-// roleMappingWith adds a group with its role to an identity.roleMapping that does
-// not have it.
+// roleMappingWith sets the role of group in an identity.roleMapping, replacing
+// an existing entry for group instead of appending a duplicate.
 func roleMappingWith(list []any, group, role string) []any {
-	if slices.ContainsFunc(list, func(item any) bool { m := asMap(item); return m["group"] == group && m["role"] == role }) {
-		return list
+	out := make([]any, 0, len(list)+1)
+	replaced := false
+	for _, item := range list {
+		m := asMap(item)
+		if m["group"] == group {
+			if !replaced {
+				updated := maps.Clone(m)
+				updated["role"] = role
+				out = append(out, updated)
+				replaced = true
+			}
+			continue
+		}
+		out = append(out, item)
 	}
-	return append(slices.Clone(list), map[string]any{"group": group, "role": role})
+	if !replaced {
+		out = append(out, map[string]any{"group": group, "role": role})
+	}
+	return out
 }
 
 // signInText says who can sign in to a new install.

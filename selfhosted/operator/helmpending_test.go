@@ -38,8 +38,8 @@ func TestAKilledHelmUpgradeCanBeRepaired(t *testing.T) {
 	}{
 		{name: "resume, killed in the hooks of helm", killAfter: "helm", repair: resume, order: []string{"revision failed", "helm", "start"}},
 		{name: "resume, killed when the workloads started", killAfter: "start", repair: resume, order: []string{"revision failed", "helm", "start"}},
-		{name: "rollback, killed in the hooks of helm", killAfter: "helm", repair: back, order: []string{"restore", "helm rollback", "start"}},
-		{name: "rollback, killed when the workloads started", killAfter: "start", repair: back, order: []string{"restore", "helm rollback", "start"}},
+		{name: "rollback, killed in the hooks of helm", killAfter: "helm", repair: back, order: []string{"revision failed", "restore", "helm rollback", "start"}},
+		{name: "rollback, killed when the workloads started", killAfter: "start", repair: back, order: []string{"revision failed", "restore", "helm rollback", "start"}},
 	}
 	changes := func(events []string) []string {
 		var got []string
@@ -95,7 +95,10 @@ func TestAKilledHelmUpgradeCanBeRepaired(t *testing.T) {
 				made := changes(c.events(t)[before:])
 				untilStart := made[:slices.Index(made, "start")+1]
 				require.Equal(t, tt.order[0], untilStart[0], "%v", made)
-				require.Equal(t, tt.order[1:], untilStart[len(untilStart)-2:], "%v", made)
+				require.Equal(t, tt.order[len(tt.order)-2:], untilStart[len(untilStart)-2:], "%v", made)
+				if slices.Contains(tt.order, "restore") {
+					require.Contains(t, untilStart, "restore", "%v", made)
+				}
 			})
 		}
 	}
@@ -413,4 +416,26 @@ func TestRuntimeResetFreesAKilledUpgrade(t *testing.T) {
 			require.Equal(t, tt.marks, strings.Count(strings.Join(loggedCalls(t, calls), "\n"), "replace -f -"))
 		})
 	}
+}
+
+func TestRollbackRefusesPendingRevisionWithRunningHookJob(t *testing.T) {
+	testHome(t)
+	dir := rollbackBackup(t)
+	failed := journal{Operation: operationUpgrade, Holder: "me@host/run-1", State: journalFailed, Killed: true, UpdatedAt: time.Now()}
+	calls := fakeToolsWithInput(t, []response{
+		{match: "helm*list*", out: `[{"name":"nullify","status":"pending-upgrade"}]`},
+		{match: "helm*status nullify*", out: `{"version":4,"info":{"status":"pending-upgrade","last_deployed":"2026-12-02T00:00:00Z"}}`},
+		{match: "helm*history*", out: `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"pending-upgrade","chart":"nullify-1.3.0"}]`},
+		{match: "helm*get values*", out: `{"postgresql":{"mode":"external"}}`},
+		{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{\"version\":\"1.3.0\",\"factsSchema\":3,\"databases\":[\"nullify\"]}"}}`},
+		{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, failed)},
+		{match: "kubectl*get lease*"},
+		{match: "kubectl*get jobs*", out: `{"items":[{"metadata":{"name":"nullify-migrate-4","annotations":{"helm.sh/hook":"pre-upgrade"}},"status":{"active":1}}]}`},
+	})
+
+	err := rollback(t.Context(), testKube(), strings.NewReader(""), rollbackOptions{backupDir: dir, timeout: "45m", apply: true, yes: true, confirmRelease: testConfirmation})
+
+	require.ErrorIs(t, err, ErrHelmPending)
+	require.ErrorIs(t, err, errHookJobRuns)
+	requireNoWrites(t, calls)
 }
