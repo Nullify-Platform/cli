@@ -63,9 +63,11 @@ func status(ctx context.Context, k *kube) error {
 // worker starts in the Job namespace.
 const jobsComponent = "jobs"
 
-// lastCronJobRun returns the name of the newest Job of the CronJob name that
+// lastCronJobRun returns the name of the newest Job of the CronJob target that
 // still has a Pod, or nothing when the release has no such CronJob or Pod.
-func lastCronJobRun(ctx context.Context, k *kube, name string) (string, error) {
+// target may be a full CronJob name (<release>-vulndb-osv) or an unprefixed
+// chart CronJob name (vulndb-first-import, vulndb-bundle, vulndb-release-index).
+func lastCronJobRun(ctx context.Context, k *kube, target string) (string, error) {
 	out, err := k.kubectlIn(ctx, "get", "pods", "--selector", releaseSelector(k.release)+",batch.kubernetes.io/job-name", "--sort-by=.metadata.creationTimestamp",
 		`--output=jsonpath={range .items[*]}{.metadata.labels.batch\.kubernetes\.io/job-name}{"\n"}{end}`)
 	if err != nil {
@@ -73,11 +75,27 @@ func lastCronJobRun(ctx context.Context, k *kube, name string) (string, error) {
 	}
 	last := ""
 	for _, job := range strings.Fields(string(out)) {
-		if i := strings.LastIndex(job, "-"); i > 0 && job[:i] == name {
+		if matchesCronJobTarget(job, k.release, target) {
 			last = job
 		}
 	}
 	return last, nil
+}
+
+func matchesCronJobTarget(job, release, target string) bool {
+	if target == "vulndb-first-import" || target == name(release, "vulndb-first-import") {
+		return isFirstImportJob(job, release)
+	}
+	if target == "vulndb-bundle" || target == name(release, "vulndb-bundle") {
+		return isBundleImportJob(job, release)
+	}
+	if i := strings.LastIndex(job, "-"); i > 0 {
+		prefix := job[:i]
+		if prefix == target || prefix == name(release, target) {
+			return true
+		}
+	}
+	return false
 }
 
 // logs prints the logs of one chart component across its pods, of the last run

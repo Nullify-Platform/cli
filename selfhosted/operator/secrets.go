@@ -701,6 +701,7 @@ func readSecret(ctx context.Context, k *kube, secretName string) (clusterSecret,
 type secretChange struct {
 	plan  secretPlan
 	found bool
+	empty bool
 	added map[string][]byte
 	patch bool
 }
@@ -714,51 +715,176 @@ func (c secretChange) newEncryptionKeys() []string {
 	return slices.DeleteFunc(sortedKeys(c.added), func(key string) bool { return !slices.Contains(encryptionKeys, key) })
 }
 
-// checkLostKeys refuses to make new values of encryption keys that the
-// installed release already uses: the Secret or the key was deleted, and new
-// values cannot read the stored credentials. It accepts a key that the
-// manifest of the installed release does not name, because this chart is the
-// first that reads it, and every key when replaceInstallation names the
-// release. It reports whether the release is installed.
-func checkLostKeys(ctx context.Context, k *kube, changes []secretChange, replaceInstallation string) (bool, error) {
-	var missing []string
-	for _, change := range changes {
-		missing = append(missing, change.newEncryptionKeys()...)
-	}
-	if len(missing) == 0 {
-		return false, nil
-	}
-	installed, lost, err := lostKeys(ctx, k, missing)
-	if err != nil || len(lost) == 0 || replaceInstallation == k.release {
-		return installed, err
-	}
-	return true, lostKeysError(k, lost)
+// newPreservedKeys returns the identity, signing, or bundled datastore keys
+// that the change makes.
+func (c secretChange) newPreservedKeys() []string {
+	isDatastore := isBundledDatastoreSecret(c.plan.name)
+	return slices.DeleteFunc(sortedKeys(c.added), func(key string) bool {
+		if isDatastore {
+			return false
+		}
+		return !slices.Contains(installedIdentityAndSigningKeys, key)
+	})
 }
 
-// lostKeys returns the keys of missing that the installed release reads, and
-// whether the release is installed. The manifest that helm keeps names them, or
-// the facts of a release that helm does not know.
-func lostKeys(ctx context.Context, k *kube, missing []string) (bool, []string, error) {
+func isBundledDatastoreSecret(secretName string) bool {
+	return strings.HasSuffix(secretName, "-postgresql") || strings.HasSuffix(secretName, "-minio")
+}
+
+// checkLostKeys refuses to make new values of encryption, identity, signing,
+// or bundled datastore keys that the installed release already uses: the
+// Secret or the key was deleted, and new values cannot read stored credentials
+// or match the installation identity. It accepts a key that the manifest of
+// the installed release does not require (including optional: true mounts),
+// because this chart is the first that requires it, and every key when
+// replaceInstallation names the release. It reports whether the release is
+// installed.
+func checkLostKeys(ctx context.Context, k *kube, changes []secretChange, replaceInstallation string) (bool, error) {
+	needsCheck := false
+	for _, change := range changes {
+		if len(change.newEncryptionKeys()) > 0 || len(change.newPreservedKeys()) > 0 {
+			needsCheck = true
+			break
+		}
+	}
+	if !needsCheck {
+		return false, nil
+	}
+	source, err := readInstalledKeySource(ctx, k)
+	if err != nil || !source.installed || replaceInstallation == k.release {
+		return source.installed, err
+	}
+	for _, change := range changes {
+		if lost := source.lost(change.plan.name, change.newEncryptionKeys()); len(lost) > 0 {
+			return true, lostKeysErrorFor(k, change.plan.name, lost)
+		}
+	}
+	for _, change := range changes {
+		preserved := change.newPreservedKeys()
+		if len(preserved) == 0 {
+			continue
+		}
+		if lost := source.lost(change.plan.name, preserved); len(lost) > 0 {
+			return true, lostKeysErrorFor(k, change.plan.name, lost)
+		}
+		var identityLost []string
+		for _, key := range []string{"install-id", usageSigningKeyName} {
+			if slices.Contains(preserved, key) {
+				identityLost = append(identityLost, key)
+			}
+		}
+		if len(identityLost) > 0 {
+			return true, lostKeysErrorFor(k, change.plan.name, identityLost)
+		}
+		if isBundledDatastoreSecret(change.plan.name) && change.empty {
+			return true, lostKeysErrorFor(k, change.plan.name, preserved)
+		}
+	}
+	return true, nil
+}
+
+// installedKeySource holds the parsed manifest or operator facts of an
+// installed release to determine which Secret keys it actively requires.
+type installedKeySource struct {
+	installed          bool
+	objects            []map[string]any
+	requiredSecretKeys map[string][]string
+	failClosed         bool
+}
+
+func readInstalledKeySource(ctx context.Context, k *kube) (installedKeySource, error) {
 	manifest, err := helmManifest(ctx, k)
 	if errors.Is(err, errNoHelmRecord) {
 		facts, err := readFacts(ctx, k)
 		if errors.Is(err, errNoFacts) {
-			return false, nil, nil
+			return installedKeySource{}, nil
 		}
 		if err != nil {
-			return false, nil, err
+			return installedKeySource{}, err
 		}
-		read := slices.Concat(slices.Collect(maps.Values(facts.RequiredSecretKeys))...)
-		if len(read) == 0 {
-			return true, slices.Clone(missing), nil
-		}
-		return true, slices.DeleteFunc(slices.Clone(missing), func(key string) bool { return !slices.Contains(read, key) }), nil
+		return installedKeySource{
+			installed:          true,
+			requiredSecretKeys: facts.RequiredSecretKeys,
+			failClosed:         len(facts.RequiredSecretKeys) == 0,
+		}, nil
 	}
 	if err != nil {
-		return false, nil, fmt.Errorf("find out if release %s already uses the encryption keys: %w", k.release, err)
+		return installedKeySource{}, fmt.Errorf("find out if release %s already uses the encryption keys: %w", k.release, err)
 	}
-	lost := slices.DeleteFunc(slices.Clone(missing), func(key string) bool { return !strings.Contains(string(manifest), key) })
-	return len(strings.TrimSpace(string(manifest))) > 0, lost, nil
+	if strings.TrimSpace(string(manifest)) == "" {
+		return installedKeySource{}, nil
+	}
+	objects, err := decodeManifest[map[string]any](string(manifest))
+	if err != nil {
+		return installedKeySource{}, fmt.Errorf("decode manifest of release %s: %w", k.release, err)
+	}
+	return installedKeySource{installed: true, objects: objects}, nil
+}
+
+func (s installedKeySource) lost(secretName string, missing []string) []string {
+	if !s.installed || len(missing) == 0 {
+		return nil
+	}
+	if s.failClosed {
+		return slices.Clone(missing)
+	}
+	if len(s.requiredSecretKeys) > 0 {
+		read := s.requiredSecretKeys[secretName]
+		if secretName == "" {
+			read = slices.Concat(slices.Collect(maps.Values(s.requiredSecretKeys))...)
+		}
+		return slices.DeleteFunc(slices.Clone(missing), func(key string) bool { return !slices.Contains(read, key) })
+	}
+	return slices.DeleteFunc(slices.Clone(missing), func(key string) bool { return !manifestReadsRequiredKey(s.objects, secretName, key) })
+}
+
+// manifestReadsRequiredKey reports whether any decoded Kubernetes manifest
+// object non-optionally references key of secretName via secretKeyRef,
+// secretRef, volume secret, or projected secret.
+func manifestReadsRequiredKey(objects []map[string]any, secretName, key string) bool {
+	for _, object := range objects {
+		if object != nil && readsRequiredKey(object, secretName, key) {
+			return true
+		}
+	}
+	return false
+}
+
+func readsRequiredKey(value any, secretName, key string) bool {
+	switch value := value.(type) {
+	case []any:
+		return slices.ContainsFunc(value, func(item any) bool { return readsRequiredKey(item, secretName, key) })
+	case map[string]any:
+		for field, child := range value {
+			source, _ := child.(map[string]any)
+			if source != nil && (field == "secret" || field == "secretRef" || field == "secretKeyRef") {
+				named := secretName == "" || source["name"] == secretName || source["secretName"] == secretName
+				if named && !isOptionalSecretSource(source) && sourceHasKey(source, key) {
+					return true
+				}
+			}
+			if readsRequiredKey(child, secretName, key) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isOptionalSecretSource(source map[string]any) bool {
+	optional, _ := source["optional"].(bool)
+	return optional
+}
+
+// lostKeys returns the keys of missing that the installed release requires
+// from secretName, and whether the release is installed. The manifest that
+// helm keeps names them, or the facts of a release that helm does not know.
+func lostKeys(ctx context.Context, k *kube, secretName string, missing []string) (bool, []string, error) {
+	source, err := readInstalledKeySource(ctx, k)
+	if err != nil {
+		return false, nil, err
+	}
+	return source.installed, source.lost(secretName, missing), nil
 }
 
 // lostKeysFix is the fix of a check that finds lost encryption keys.
@@ -780,12 +906,12 @@ func refuseLostKeys(ctx context.Context, k *kube, values *chartValues) error {
 		if len(missing) == 0 {
 			continue
 		}
-		_, lost, err := lostKeys(ctx, k, missing)
+		_, lost, err := lostKeys(ctx, k, plan.name, missing)
 		if err != nil {
 			return err
 		}
 		if len(lost) > 0 {
-			return fmt.Errorf("%w. No Pod was stopped", lostKeysError(k, lost))
+			return fmt.Errorf("%w. No Pod was stopped", lostKeysErrorFor(k, plan.name, lost))
 		}
 	}
 	return nil
@@ -800,10 +926,14 @@ func (p secretPlan) encryptionKeysMissing(data map[string][]byte) []string {
 }
 
 func lostKeysError(k *kube, lost []string) error {
+	return lostKeysErrorFor(k, name(k.release, "generated"), lost)
+}
+
+func lostKeysErrorFor(k *kube, secretName string, lost []string) error {
 	return fmt.Errorf("%w: Secret %s of the installed release %s lacks %s. New keys cannot read the credentials that the release stored, so none were made. Fix: %s. "+
 		"Without a backup, ask Nullify support before you restart a Pod. Only when the release never had this Secret, because helm ran before secrets init, "+
 		"run nullify selfhosted secrets init --replace-installation %s --apply",
-		ErrKeysLost, name(k.release, "generated"), k.release, strings.Join(lost, ", "), lostKeysFix, k.release)
+		ErrKeysLost, firstNonEmpty(secretName, name(k.release, "generated")), k.release, strings.Join(lost, ", "), lostKeysFix, k.release)
 }
 
 // planSecretsInit reads the Secrets of the release and returns the changes
@@ -833,6 +963,18 @@ func planSecretsInit(ctx context.Context, k *kube, values *chartValues, pending 
 			continue
 		}
 
+		if found {
+			if writer := secret.writer(k.release); writer != "" {
+				if problems := plan.problems(data); len(problems) > 0 {
+					incomplete = append(incomplete, fmt.Sprintf("Secret %s is managed by %s: %s. Fix: add the missing keys in %s so it does not overwrite them on refresh",
+						plan.name, writer, strings.Join(problems, "; "), writer))
+				} else {
+					_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: Secret %s is managed by %s and has every key; kept as it is\n", plan.name, writer)
+				}
+				continue
+			}
+		}
+
 		added, err := plan.missing(data)
 		if err != nil {
 			return nil, nil, err
@@ -843,7 +985,7 @@ func planSecretsInit(ctx context.Context, k *kube, values *chartValues, pending 
 		for _, problem := range plan.problems(merged) {
 			incomplete = append(incomplete, "Secret "+plan.name+": "+problem)
 		}
-		changes = append(changes, secretChange{plan: plan, found: found, added: added, patch: needsPatch(secret, added, k.release)})
+		changes = append(changes, secretChange{plan: plan, found: found, empty: len(data) == 0, added: added, patch: needsPatch(secret, added, k.release)})
 	}
 	return changes, incomplete, nil
 }
@@ -1052,7 +1194,7 @@ func mergePatchSecret(ctx context.Context, k *kube, secretName string, patch map
 func checkSecretPlans(ctx context.Context, k *kube, values *chartValues, r *report) {
 	for _, plan := range secretPlans(values, k.release, k.namespace) {
 		check := firstNonEmpty(plan.option, "Secret "+plan.name)
-		_, data, found, err := readSecret(ctx, k, plan.name)
+		secret, data, found, err := readSecret(ctx, k, plan.name)
 		switch {
 		case err != nil:
 			r.fail(check, err.Error())
@@ -1063,7 +1205,11 @@ func checkSecretPlans(ctx context.Context, k *kube, values *chartValues, r *repo
 		case len(plan.problems(data)) > 0:
 			fix, remedy := addKeysFix(k, values, plan, data), remedyNone
 			if plan.owned {
-				fix, remedy = secretsFix(ctx, k, plan, data)
+				if writer := secret.writer(k.release); writer != "" {
+					fix = fmt.Sprintf("Secret %s is managed by %s: add the missing keys there so it does not overwrite them on refresh", plan.name, writer)
+				} else {
+					fix, remedy = secretsFix(ctx, k, plan, data)
+				}
 			}
 			r.add(checkResult{check: check, status: statusFail, detail: "Secret " + plan.name + ": " + strings.Join(plan.problems(data), "; "), fix: fix, remedy: remedy})
 		default:
@@ -1133,26 +1279,24 @@ func (p secretPlan) installedPreservedKeysMissing(data map[string][]byte) []stri
 // init, or a restore when the installed release already uses an encryption,
 // identity, signing, or bundled datastore key that the Secret lacks.
 func secretsFix(ctx context.Context, k *kube, plan secretPlan, data map[string][]byte) (string, remedy) {
-	if missing := plan.encryptionKeysMissing(data); len(missing) > 0 {
-		_, lost, err := lostKeys(ctx, k, missing)
-		switch {
-		case err != nil:
-			return fmt.Sprintf("make no new keys yet: %v. Run the check again when the cluster answers", err), remedyNone
-		case len(lost) > 0:
-			return lostKeysFix, remedyRestoreKeys
-		}
+	missing := plan.encryptionKeysMissing(data)
+	preserved := plan.installedPreservedKeysMissing(data)
+	if len(missing) == 0 && len(preserved) == 0 {
+		return secretsInitFix, remedySecretsInit
 	}
-	if preserved := plan.installedPreservedKeysMissing(data); len(preserved) > 0 {
-		installed, lost, err := lostKeys(ctx, k, preserved)
-		switch {
-		case err != nil:
-			return fmt.Sprintf("make no new keys yet: %v. Run the check again when the cluster answers", err), remedyNone
-		case len(lost) > 0:
-			return lostKeysFix, remedyRestoreKeys
-		case installed && (slices.Contains(preserved, "install-id") || slices.Contains(preserved, usageSigningKeyName) ||
-			((strings.HasSuffix(plan.name, "-postgresql") || strings.HasSuffix(plan.name, "-minio")) && len(data) == 0)):
-			return lostKeysFix, remedyRestoreKeys
-		}
+	source, err := readInstalledKeySource(ctx, k)
+	if err != nil {
+		return fmt.Sprintf("make no new keys yet: %v. Run the check again when the cluster answers", err), remedyNone
+	}
+	if len(source.lost(plan.name, missing)) > 0 {
+		return lostKeysFix, remedyRestoreKeys
+	}
+	if len(source.lost(plan.name, preserved)) > 0 {
+		return lostKeysFix, remedyRestoreKeys
+	}
+	if source.installed && (slices.Contains(preserved, "install-id") || slices.Contains(preserved, usageSigningKeyName) ||
+		(isBundledDatastoreSecret(plan.name) && len(data) == 0)) {
+		return lostKeysFix, remedyRestoreKeys
 	}
 	return secretsInitFix, remedySecretsInit
 }

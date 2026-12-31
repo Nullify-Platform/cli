@@ -192,7 +192,10 @@ func checkBackups(ctx context.Context, k *kube, values *chartValues, onlyRecover
 	}
 }
 
-const scheduledBackupCheck = "scheduled backup"
+const (
+	scheduledBackupCheck      = "scheduled backup"
+	backupKeySecretsSupported = "nullify.io/backup-key-secrets"
+)
 
 func checkBackupCronJob(ctx context.Context, k *kube, values *chartValues, now time.Time, r *report) {
 	const check = scheduledBackupCheck
@@ -200,7 +203,6 @@ func checkBackupCronJob(ctx context.Context, k *kube, values *chartValues, now t
 		r.add(checkResult{check: "backup store", status: statusWarn, detail: "the backups are in the object store of the release, so they are lost with it",
 			fix: "nullify selfhosted config set advanced.backup.target.endpoint=<another store> advanced.backup.target.existingSecret=<its Secret>"})
 	}
-	keys := checkBackupRecipient(ctx, k, values, r)
 	var list cronJobList
 	if err := k.getJSON(ctx, &list, "cronjob", "--selector", releaseSelector(k.release)+",app.kubernetes.io/component=backup"); err != nil {
 		r.warn(check, "the backup CronJob cannot be read: "+err.Error())
@@ -211,6 +213,8 @@ func checkBackupCronJob(ctx context.Context, k *kube, values *chartValues, now t
 			fix: "nullify selfhosted upgrade with the same values makes it again"})
 		return
 	}
+	supportsKeySecrets := list.Items[0].Metadata.Annotations[backupKeySecretsSupported] == "true"
+	keys := checkBackupRecipient(ctx, k, values, supportsKeySecrets, r)
 	if problems := cronJobProblems(list, now); len(problems) > 0 {
 		r.add(checkResult{check: check, status: statusWarn, detail: strings.Join(problems, "; "),
 			fix: "nullify selfhosted logs backup shows the cause; then run nullify selfhosted backup --in-cluster --apply"})
@@ -224,22 +228,37 @@ func checkBackupCronJob(ctx context.Context, k *kube, values *chartValues, now t
 		fix: "run nullify selfhosted backup --in-cluster --apply to take the first backup now"})
 }
 
-// checkBackupRecipient reports scheduled backups that cannot hold the key
-// Secrets, because no certificate encrypts them. It returns the end of the
-// sentence on the last backup.
-func checkBackupRecipient(ctx context.Context, k *kube, values *chartValues, r *report) string {
+// checkBackupRecipient reports whether scheduled CronJob backups export
+// encrypted key Secrets. When the chart's backup CronJob does not export key
+// Secrets, it warns operators to take a separate key-Secret backup via the CLI
+// instead of falsely claiming scheduled backups hold them.
+func checkBackupRecipient(ctx context.Context, k *kube, values *chartValues, cronExportsKeys bool, r *report) string {
 	const check = "backup key Secrets"
 	const held = " and holds the key Secrets"
+	const separateBackupFix = "run nullify selfhosted backup --skip-databases --apply after install and after any key rotation, and keep the encrypted backup and its private key outside the cluster"
 	if values.Advanced.Backup.Recipient != "" {
 		return held
+	}
+	if !cronExportsKeys {
+		r.add(checkResult{
+			check:  check,
+			status: statusWarn,
+			detail: "the scheduled backup CronJob dumps databases and blobs only; it does not export the key Secrets needed to restore a lost cluster",
+			fix:    separateBackupFix,
+		})
+		return ""
 	}
 	_, data, _, err := readSecret(ctx, k, setupSecretName(k.release))
 	switch {
 	case err != nil:
 		r.warn(check, "the CLI cannot read whether a certificate encrypts the key Secrets of the backups: "+err.Error())
 	case len(data[setupRecipientKey]) == 0:
-		r.add(checkResult{check: check, status: statusWarn, detail: "a backup cannot restore a lost cluster: no certificate encrypts the key Secrets, so the backups leave them out",
-			fix: "set advanced.backup.recipient to a certificate (PEM) whose private key you keep outside the cluster"})
+		r.add(checkResult{
+			check:  check,
+			status: statusWarn,
+			detail: "a backup cannot restore a lost cluster: no certificate encrypts the key Secrets, so the backups leave them out",
+			fix:    separateBackupFix,
+		})
 	default:
 		return held
 	}

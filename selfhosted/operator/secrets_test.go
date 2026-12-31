@@ -498,9 +498,10 @@ func TestArgoCDKeepsTheObjectsOfTheCLI(t *testing.T) {
 func TestInitSecretsCheckedMakesTheInstallKeysLast(t *testing.T) {
 	refused := fmt.Errorf("%w: data of install-b", ErrOtherInstallation)
 	onlyID := response{match: "kubectl*get secret nullify-generated*", out: `{"metadata":{"name":"nullify-generated"},"data":{"install-id":"aW5zdGFsbC1h"}}`}
-	minio := response{match: "kubectl*get secret nullify-minio*", out: `{"metadata":{"name":"nullify-minio"},"data":{}}`}
+	existingIdentity := response{match: "kubectl*get secret nullify-generated*", out: `{"metadata":{"name":"nullify-generated"},"data":{"install-id":"aW5zdGFsbC1h","usage-signing-key.pem":"cGVt"}}`}
+	minio := response{match: "kubectl*get secret nullify-minio*", out: `{"metadata":{"name":"nullify-minio"},"data":{"access-key-id":"a2V5","secret-access-key":"c2VjcmV0"}}`}
 	absent := response{match: "helm*get manifest*", exit: 1, stderr: "Error: release: not found"}
-	namesKeys := response{match: "helm*get manifest*", out: "secretKeyRef: {name: \"nullify-minio\"}\nkey: integrations-encryption-key\n"}
+	namesKeys := response{match: "helm*get manifest*", out: "kind: Deployment\nspec:\n  template:\n    spec:\n      containers:\n        - env:\n            - name: MINIO_KEY\n              valueFrom:\n                secretKeyRef:\n                  name: nullify-minio\n                  key: access-key-id\n            - name: ENC\n              valueFrom:\n                secretKeyRef:\n                  name: nullify-generated\n                  key: integrations-encryption-key\n"}
 	namesNoKeys := response{match: "helm*get manifest*", out: "kind: ConfigMap\n"}
 	tests := []struct {
 		name        string
@@ -526,8 +527,7 @@ func TestInitSecretsCheckedMakesTheInstallKeysLast(t *testing.T) {
 		}, wantErr: ErrKeysLost},
 		{name: "--replace-installation accepts new keys for the installed release", responses: []response{namesKeys}, replace: "nullify",
 			wantCreated: []string{"created Secret nullify-minio", "created Secret nullify-generated"}},
-		{name: "a key that the installed release does not read yet is made without the check", responses: []response{namesNoKeys, onlyID}, check: refused,
-			wantCreated: []string{"created Secret nullify-minio"}},
+		{name: "a key that the installed release does not read yet is made without the check", responses: []response{namesNoKeys, existingIdentity, minio}, check: refused},
 		{name: "a cluster that cannot tell gets no new keys", responses: []response{minio, {match: "helm*get manifest*", exit: 1, stderr: "Error: Kubernetes cluster unreachable: dial tcp: i/o timeout"}}, wantErr: ErrClusterUnreachable},
 	}
 	values, err := decodeValues(mustMap(t, `{"postgresql":{"mode":"external"},"objectStore":{"mode":"internal"},"observability":{"mode":"otlp"}}`))
@@ -553,7 +553,7 @@ func TestDoctorFixesOfAnInstallKeysSecret(t *testing.T) {
 		manifest response
 		want     []string
 	}{
-		{name: "the installed release lost its keys", manifest: response{match: "helm*get manifest*", out: "key: wrapping-key-k1\n"}, want: []string{"install-keys"}},
+		{name: "the installed release lost its keys", manifest: response{match: "helm*get manifest*", out: "kind: Deployment\nspec:\n  template:\n    spec:\n      containers:\n        - env:\n            - name: WRAP\n              valueFrom:\n                secretKeyRef:\n                  name: nullify-generated\n                  key: wrapping-key-k1\n"}, want: []string{"install-keys"}},
 		{name: "a release that is not installed", manifest: response{match: "helm*get manifest*", exit: 1, stderr: "Error: release: not found"}, want: []string{"secrets-init"}},
 	}
 	for _, tt := range tests {

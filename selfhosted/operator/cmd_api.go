@@ -32,6 +32,35 @@ type InstallState struct {
 	Maintenance InstallMaintenance `json:"maintenance"`
 	// LicenseSync is nil for a release that does not report it.
 	LicenseSync *InstallLicenseSync `json:"licenseSync"`
+	// ExpiringTokens are the organization API tokens expiring within 7 days.
+	ExpiringTokens  *InstallExpiringTokens `json:"expiringTokens,omitempty"`
+	CheckedAt       *time.Time             `json:"checkedAt,omitempty"`
+	HealthChecklist []InstallHealthCheck   `json:"healthChecklist,omitempty"`
+	WebhookHost     string                 `json:"webhookHost,omitempty"`
+}
+
+// InstallExpiringTokens lists organization API tokens expiring soon.
+type InstallExpiringTokens struct {
+	Tokens []InstallExpiringToken `json:"tokens"`
+	Error  string                 `json:"error,omitempty"`
+}
+
+// InstallExpiringToken is one organization API token that expires soon.
+type InstallExpiringToken struct {
+	ServiceAccountName string    `json:"serviceAccountName"`
+	ExpiresAt          time.Time `json:"expiresAt"`
+}
+
+// InstallHealthCheck is one server-side health checklist entry from GET /admin/install.
+type InstallHealthCheck struct {
+	ID                 string    `json:"id"`
+	Category           string    `json:"category"`
+	Title              string    `json:"title"`
+	Status             string    `json:"status"`
+	Summary            string    `json:"summary"`
+	Detail             string    `json:"detail,omitempty"`
+	RemediationCommand string    `json:"remediationCommand,omitempty"`
+	CheckedAt          time.Time `json:"checkedAt"`
 }
 
 // InstallLicense is the verified licence of the install.
@@ -57,10 +86,11 @@ type InstallLicense struct {
 // InstallLimit is one limit of the licence and its use. Limit zero is no
 // limit; Used is nil when the install cannot count it.
 type InstallLimit struct {
-	Name  string   `json:"name"`
-	Limit float64  `json:"limit"`
-	Used  *float64 `json:"used,omitempty"`
-	Error string   `json:"error,omitempty"`
+	Name   string   `json:"name"`
+	Limit  float64  `json:"limit"`
+	Used   *float64 `json:"used,omitempty"`
+	Error  string   `json:"error,omitempty"`
+	Period string   `json:"period,omitempty"`
 }
 
 // InstallModes are the billing and AI modes of the install.
@@ -92,18 +122,30 @@ type InstallLicenseSync struct {
 	PendingLicenseID string     `json:"pendingLicenseId,omitempty"`
 	Message          string     `json:"message,omitempty"`
 	Next             string     `json:"next,omitempty"`
+	CredentialEndsAt *time.Time `json:"credentialEndsAt,omitempty"`
 	Error            string     `json:"error,omitempty"`
+}
+
+// InstallReleaseNotice is what the signed release index says about the installed release.
+type InstallReleaseNotice struct {
+	State              string     `json:"state"`
+	Withdrawn          string     `json:"withdrawn,omitempty"`
+	SecurityFix        bool       `json:"securityFix,omitempty"`
+	SecurityFixVersion string     `json:"securityFixVersion,omitempty"`
+	ReadAt             *time.Time `json:"readAt,omitempty"`
+	LastReadFailed     bool       `json:"lastReadFailed,omitempty"`
 }
 
 // InstallUpdate is the release channel that Nullify sent with the last usage
 // report acknowledgement.
 type InstallUpdate struct {
-	LatestVersion       string     `json:"latestVersion,omitempty"`
-	MinSupportedVersion string     `json:"minSupportedVersion,omitempty"`
-	CheckedAt           *time.Time `json:"checkedAt,omitempty"`
-	Available           bool       `json:"available"`
-	Unsupported         bool       `json:"unsupported"`
-	Error               string     `json:"error,omitempty"`
+	LatestVersion       string                `json:"latestVersion,omitempty"`
+	MinSupportedVersion string                `json:"minSupportedVersion,omitempty"`
+	CheckedAt           *time.Time            `json:"checkedAt,omitempty"`
+	Available           bool                  `json:"available"`
+	Unsupported         bool                  `json:"unsupported"`
+	Error               string                `json:"error,omitempty"`
+	Notice              *InstallReleaseNotice `json:"notice,omitempty"`
 }
 
 // InstallVulnData is the freshness of the vulnerability data.

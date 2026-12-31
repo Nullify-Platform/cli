@@ -72,18 +72,33 @@ func (r securityGroupRule) peer() string {
 // sandboxPort is a port of the cluster that the sandbox Pods need. number is
 // the IP protocol number that AWS can return in place of the name.
 type sandboxPort struct {
+	egress           bool
 	protocol, number string
 	port             int
 }
 
-func (p sandboxPort) String() string { return fmt.Sprintf("%s %d", p.protocol, p.port) }
+func (p sandboxPort) String() string {
+	if !p.egress {
+		return fmt.Sprintf("ingress %s %d", p.protocol, p.port)
+	}
+	return fmt.Sprintf("%s %d", p.protocol, p.port)
+}
 
-// neededSandboxPorts are DNS, the job port of the API, and the object store
-// when the release runs it.
+// neededSandboxPorts are DNS (53), sandbox resolver (5353), the job port of
+// the API (8084), the object store (9000) when the release runs it, and
+// ingress port 62780 when DAST is enabled.
 func neededSandboxPorts(values *chartValues) []sandboxPort {
-	ports := []sandboxPort{{"udp", "17", 53}, {"tcp", "6", 53}, {"tcp", "6", 8084}}
+	ports := []sandboxPort{
+		{egress: true, protocol: "udp", number: "17", port: 53},
+		{egress: true, protocol: "tcp", number: "6", port: 53},
+		{egress: true, protocol: "tcp", number: "6", port: 5353},
+		{egress: true, protocol: "tcp", number: "6", port: 8084},
+	}
 	if values.objectStoreInternal() {
-		ports = append(ports, sandboxPort{"tcp", "6", 9000})
+		ports = append(ports, sandboxPort{egress: true, protocol: "tcp", number: "6", port: 9000})
+	}
+	if values.Features.DAST {
+		ports = append(ports, sandboxPort{egress: false, protocol: "tcp", number: "6", port: 62780})
 	}
 	return ports
 }
@@ -98,7 +113,7 @@ func joinPorts(ports []sandboxPort) string {
 	return strings.Join(names[:last], ", ") + " and " + names[last]
 }
 
-// closedSandboxPorts returns the ports that no egress rule opens to the
+// closedSandboxPorts returns the ports that no matching rule opens to the
 // cluster, and the peers of the rules that open the others. public has the ranges
 // and prefix lists that rules open for each closed port, "" for none.
 func closedSandboxPorts(rules []securityGroupRule, needed []sandboxPort) (closed, peers, public []string) {
@@ -107,7 +122,7 @@ func closedSandboxPorts(rules []securityGroupRule, needed []sandboxPort) (closed
 		var reached []string
 		for _, rule := range rules {
 			protocol := rule.Protocol == "-1" || ((rule.Protocol == want.protocol || rule.Protocol == want.number) && rule.FromPort <= want.port && want.port <= rule.ToPort)
-			if !rule.IsEgress || !protocol {
+			if rule.IsEgress != want.egress || !protocol {
 				continue
 			}
 			peer := rule.peer()
@@ -130,12 +145,13 @@ func closedSandboxPorts(rules []securityGroupRule, needed []sandboxPort) (closed
 
 // sandboxGroupResult reads the rules of the security groups of the sandbox
 // Pods, for values that do not say which Terraform module made them. It
-// states only what AWS answers.
-func sandboxGroupResult(ctx context.Context, k *kube, groups []string, needed []sandboxPort, check string) checkResult {
+// states only what AWS answers. required turns an unreadable security group
+// into a failure when the release requires an updated Terraform module.
+func sandboxGroupResult(ctx context.Context, k *kube, groups []string, needed []sandboxPort, required bool, check string) checkResult {
 	names := strings.Join(groups, ", ")
 	ports := joinPorts(needed)
 	setValue := "Set advanced.install.terraformModule to the value in the values_overlay output of the module (terraform output -raw values_overlay). " +
-		"When you made the security group yourself, open egress on " + ports + " to the security group of the nodes and set it to none"
+		"When you made the security group yourself, open " + ports + " to the security group of the nodes and set it to none"
 
 	var answer struct {
 		Rules []securityGroupRule `json:"SecurityGroupRules"`
@@ -143,7 +159,11 @@ func sandboxGroupResult(ctx context.Context, k *kube, groups []string, needed []
 	region := awsRegion(ctx, k)
 	args := []string{"ec2", "describe-security-group-rules", "--region", region, "--filters", "Name=group-id,Values=" + strings.Join(groups, ",")}
 	if err := awsJSON(ctx, &answer, args...); err != nil {
-		return checkResult{check: check, status: statusWarn,
+		status := statusWarn
+		if required {
+			status = statusFail
+		}
+		return checkResult{check: check, status: status,
 			detail: "not known: the values do not say which Terraform module made security group " + names + " of the sandbox Pods, and its rules could not be read: " + err.Error(),
 			fix:    "Sign in to AWS with ec2:DescribeSecurityGroupRules and run this command again, so that it reads the rules. Or: " + setValue}
 	}
@@ -157,12 +177,12 @@ func sandboxGroupResult(ctx context.Context, k *kube, groups []string, needed []
 		slices.Sort(public)
 		return checkResult{check: check, status: statusWarn,
 			detail: fmt.Sprintf("security group %s of the sandbox Pods opens %s only to %s (read from AWS). It is not known if the nodes of the cluster have addresses there", names, strings.Join(closed, ", "), strings.Join(slices.Compact(public), ", ")),
-			fix:    "nothing, when the nodes are there. Else add these egress rules, with the security group of the nodes as the destination"}
+			fix:    "nothing, when the nodes are there. Else add these rules, with the security group of the nodes as the peer"}
 	}
 	if len(closed) > 0 {
 		return checkResult{check: check, status: statusFail,
 			detail: fmt.Sprintf("security group %s of the sandbox Pods does not open %s to the cluster (read from AWS), so the sandboxes resolve no name, or do not reach the API or the object store", names, strings.Join(closed, ", ")),
-			fix:    "add these egress rules, with the security group of the nodes as the destination, or apply the Terraform module of this release"}
+			fix:    "add these rules, with the security group of the nodes as the peer, or apply the Terraform module of this release"}
 	}
 	return checkResult{check: check, status: statusPass,
 		detail: fmt.Sprintf("security group %s of the sandbox Pods opens %s to %s (read from AWS). Not proved: that this is where the nodes of the cluster are", names, ports, strings.Join(peers, ", "))}

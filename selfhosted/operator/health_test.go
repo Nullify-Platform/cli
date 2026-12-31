@@ -476,7 +476,7 @@ func TestVulnDatabaseResult(t *testing.T) {
 			want: checkResult{check: "vulnerability data", status: statusFail, detail: "import_failed: osv: the first import failed 3 times; last error: timeout", fix: fix}},
 		{name: "first import", body: `{"status":"importing","syncers":[{"name":"osv","healthy":false,"importing":true,"error":"no successful sync recorded yet"},{"name":"grype","healthy":true,"data_age":"1h0m0s"}]}`,
 			want: checkResult{check: "vulnerability data", status: statusWarn, detail: "importing: osv: no successful sync recorded yet",
-				fix: "the vulndb-refresh Job imports the data; scans wait for it. Progress: nullify selfhosted vulndata status"}},
+				fix: "the vulndb-first-import Job imports the data; scans wait for it. Progress: nullify selfhosted vulndata status"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

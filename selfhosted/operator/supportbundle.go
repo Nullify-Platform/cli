@@ -57,6 +57,9 @@ var (
 	envPassword           = regexp.MustCompile(`(\b(?:[A-Za-z0-9]*(?i:pass(?:word|wd))|[A-Z0-9_]*PASS)\b\s*[=:]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}]+)`)
 	sqlPassword           = regexp.MustCompile(`(?im)(\bPASSWORD\s+)(?:E'(?:[^'\\\n]|\\.|'')*(?:'|$)|'(?:[^'\n]|'')*(?:'|$))`)
 	sqlDollarPassword     = regexp.MustCompile(`(?i)\bPASSWORD\s+(\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$)`)
+	emailAddress          = regexp.MustCompile(`\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b`)
+	piiEnvLine            = regexp.MustCompile(`(?im)^([ \t]*(?:NULLIFY_OIDC_BOOTSTRAP_ADMINS|SMTP_FROM|SMTP_USERNAME|NULLIFY_BLOB_GCS_SIGNER_EMAIL)\s*[:=]\s*).+$`)
+	piiInlineKV           = regexp.MustCompile(`(?i)(\b(?:oidc[_-]?subject|username|user[_-]?id|NULLIFY_OIDC_BOOTSTRAP_ADMINS|SMTP_FROM|SMTP_USERNAME|NULLIFY_BLOB_GCS_SIGNER_EMAIL)\b\s*[=:]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}]+)`)
 )
 
 // inlineSecretValues are the advanced values maps whose entries are
@@ -102,6 +105,10 @@ func supportBundle(ctx context.Context, k *kube, output, since string, summaryOn
 	if err := errors.Join(collectErr, archive.Close(), gz.Close(), file.Close()); err != nil {
 		_ = os.Remove(output)
 		return fmt.Errorf("write support bundle %s: %w. The incomplete file was removed: free space or choose another --file, then run the command again", output, err)
+	}
+	if err := ctx.Err(); err != nil {
+		_ = os.Remove(output)
+		return fmt.Errorf("collect support bundle %s: %w. The incomplete file was removed", output, err)
 	}
 	if summaryOnly {
 		_, _ = fmt.Fprintf(k.stdout, "wrote %s (pod health counts only)\n", output)
@@ -217,11 +224,32 @@ func (b *bundle) collect(ctx context.Context, since string) {
 	}
 
 	values, _, err := installedValues(ctx, k)
+	if ctx.Err() != nil {
+		return
+	}
 	jobsNamespace := k.namespace + "-jobs"
+	includeRecipeSandbox := false
 	if err == nil {
 		jobsNamespace = values.jobsNamespace(k.namespace)
+		includeRecipeSandbox = strings.TrimSpace(values.Advanced.Sandbox.Recipe.RuntimeClassName) != ""
+	} else {
+		_, nsErr := k.kubectl(ctx, "get", "namespace", k.namespace+"-recipe-sandbox", "--output=name")
+		includeRecipeSandbox = nsErr == nil
 	}
-	for _, namespace := range []string{k.namespace, jobsNamespace, k.namespace + "-recipe-sandbox"} {
+	namespaces := []string{k.namespace}
+	if jobsNamespace != "" && !slices.Contains(namespaces, jobsNamespace) {
+		namespaces = append(namespaces, jobsNamespace)
+	}
+	if includeRecipeSandbox {
+		recipeNS := k.namespace + "-recipe-sandbox"
+		if !slices.Contains(namespaces, recipeNS) {
+			namespaces = append(namespaces, recipeNS)
+		}
+	}
+	for _, namespace := range namespaces {
+		if ctx.Err() != nil {
+			return
+		}
 		dir := "namespaces/" + namespace + "/"
 		b.kubectl(ctx, dir+"resources.txt", "get", "all,ingress,networkpolicy,pvc,configmap,serviceaccount,role,rolebinding,resourcequota,limitrange", "--namespace", namespace, "--output=wide")
 		b.kubectl(ctx, dir+"secret-names.txt", "get", "secret", "--namespace", namespace, "--output=name")
@@ -230,12 +258,17 @@ func (b *bundle) collect(ctx context.Context, since string) {
 		b.podDetails(ctx, namespace, dir, since)
 	}
 	b.kubectl(ctx, "namespaces/"+k.namespace+"/config.yaml", "get", "configmap", name(k.release, "config"), "--namespace", k.namespace, "--output=yaml")
-	b.alerts(ctx)
+	if ctx.Err() == nil {
+		b.alerts(ctx)
+	}
 }
 
 // podDetails adds the description of every pod that is not ready and the
 // recent logs of every pod.
 func (b *bundle) podDetails(ctx context.Context, namespace, dir, since string) {
+	if ctx.Err() != nil {
+		return
+	}
 	out, err := b.k.kubectl(ctx, "get", "pods", "--namespace", namespace, "--output=json")
 	if err != nil {
 		b.fail(dir+"pods", err)
@@ -264,6 +297,9 @@ func (b *bundle) podDetails(ctx context.Context, namespace, dir, since string) {
 		return
 	}
 	for _, pod := range pods.Items {
+		if ctx.Err() != nil {
+			return
+		}
 		ready := pod.Status.Phase == "Succeeded"
 		for _, condition := range pod.Status.Conditions {
 			if condition.Type == "Ready" && condition.Status == "True" {
@@ -308,6 +344,9 @@ func (b *bundle) podLogs(ctx context.Context, namespace, path, since, pod string
 const bundleLogBytes = 5 << 20
 
 func (b *bundle) kubectl(ctx context.Context, path string, args ...string) {
+	if ctx.Err() != nil {
+		return
+	}
 	out, err := b.k.kubectl(ctx, args...)
 	b.addRead(path, out, err)
 }
@@ -342,7 +381,7 @@ func (b *bundle) addRead(path string, out []byte, err error) {
 	} else {
 		b.read = true
 	}
-	b.add(path, redactBundleOutput(out))
+	b.add(path, redactSupportBundleOutput(out))
 }
 
 // logTail keeps the last lines of each container of kubectl logs --prefix, at
@@ -351,6 +390,7 @@ func (b *bundle) addRead(path string, out []byte, err error) {
 type logTail struct {
 	limit    int
 	sections []*logSection
+	byPrefix map[string]*logSection
 	line     []byte
 }
 
@@ -383,11 +423,15 @@ func (t *logTail) endLine() {
 	if name, _, found := bytes.Cut(t.line, []byte("] ")); found && bytes.HasPrefix(name, []byte("[pod/")) {
 		prefix = string(name) + "] "
 	}
-	if len(t.sections) == 0 || t.sections[len(t.sections)-1].prefix != prefix {
-		t.sections = append(t.sections, &logSection{prefix: prefix})
+	if t.byPrefix == nil {
+		t.byPrefix = map[string]*logSection{}
 	}
-
-	s := t.sections[len(t.sections)-1]
+	s := t.byPrefix[prefix]
+	if s == nil {
+		s = &logSection{prefix: prefix}
+		t.byPrefix[prefix] = s
+		t.sections = append(t.sections, s)
+	}
 	if len(t.line) >= t.limit {
 		t.line, s.dropped = nil, true
 		return
@@ -420,6 +464,9 @@ func (t *logTail) bytes() []byte {
 }
 
 func (b *bundle) helm(ctx context.Context, path string, args ...string) {
+	if ctx.Err() != nil {
+		return
+	}
 	out, err := b.k.helm(ctx, args...)
 	b.addRead(path, out, err)
 }
@@ -446,7 +493,7 @@ func (b *bundle) add(path string, data []byte) {
 }
 
 func (b *bundle) writeFailures() error {
-	b.add("errors.txt", redactBundleOutput([]byte(strings.Join(b.failures, "\n")+"\n")))
+	b.add("errors.txt", redactSupportBundleOutput([]byte(strings.Join(b.failures, "\n")+"\n")))
 	return b.writeErr
 }
 
@@ -455,6 +502,76 @@ func redactBundleOutput(data []byte) []byte {
 	first := redactEmbeddedCredentials(redactLogLines(redact.FirstField(text), redact.FirstField))
 	second := redactEmbeddedCredentials(redact.Text(redactLogLines(text, redact.Text)))
 	return []byte(redact.Both(first, second))
+}
+
+// redactSupportBundleOutput masks credentials and customer PII (emails, OIDC
+// subjects, usernames, and bootstrap/SMTP identity values) before writing
+// output into a support bundle archive.
+func redactSupportBundleOutput(data []byte) []byte {
+	text := string(redactBundleOutput(data))
+	var out strings.Builder
+	out.Grow(len(text))
+	for line := range strings.SplitAfterSeq(text, "\n") {
+		if strings.ContainsAny(line, ":=") {
+			line = piiEnvLine.ReplaceAllString(line, "${1}[REDACTED]")
+			if strings.ContainsRune(line, '"') {
+				line = redactPIIJSONPairs(line, escapedJSONStringPair, `\"`)
+				line = redactPIIJSONPairs(line, jsonStringPair, `"`)
+			}
+			line = piiInlineKV.ReplaceAllString(line, "${1}[REDACTED]")
+		}
+		if strings.ContainsRune(line, '@') {
+			line = emailAddress.ReplaceAllString(line, "[REDACTED]")
+		}
+		out.WriteString(line)
+	}
+	return []byte(out.String())
+}
+
+func redactPIIJSONPairs(text string, pattern *regexp.Regexp, quote string) string {
+	return pattern.ReplaceAllStringFunc(text, func(pair string) string {
+		match := pattern.FindStringSubmatch(pair)
+		if !isPIIKey(match[1]) {
+			return pair
+		}
+		return quote + match[1] + quote + match[2] + quote + "[REDACTED]" + quote
+	})
+}
+
+func isPIIKey(key string) bool {
+	switch strings.ToLower(strings.NewReplacer("-", "", "_", "").Replace(key)) {
+	case "email", "subject", "oidcsubject", "username", "userid",
+		"nullifyoidcbootstrapadmins", "smtpfrom", "smtpusername", "nullifyblobgcssigneremail":
+		return true
+	}
+	return false
+}
+
+func isPIIValueKey(path, key string) bool {
+	if isPIIKey(key) {
+		return true
+	}
+	return strings.EqualFold(key, "from") && strings.Contains(strings.ToLower(path), "smtp")
+}
+
+func redactPIIValues(value any, path, key string) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		for name, item := range typed {
+			typed[name] = redactPIIValues(item, joinKey(path, name), name)
+		}
+		return typed
+	case []any:
+		for i, item := range typed {
+			typed[i] = redactPIIValues(item, path, key)
+		}
+		return typed
+	case string:
+		if typed != "" && isPIIValueKey(path, key) {
+			return redacted
+		}
+	}
+	return value
 }
 
 // redactEmbeddedCredentials masks the credentials that redact.Text
@@ -544,11 +661,20 @@ func bundleValues(ctx context.Context, k *kube) ([]byte, error) {
 	return values, nil
 }
 
-// redactBundleValues masks the credentials of the values of the release for
-// the support bundle: the credential keys, and then the same credentials in
-// text as in every other file of the bundle.
+// redactBundleValues masks credentials and customer PII in the values of the
+// release for the support bundle, and then applies text-level redaction.
 func redactBundleValues(data []byte) []byte {
-	return redactBundleOutput(redactValues(data))
+	var values map[string]any
+	if err := json.Unmarshal(data, &values); err != nil {
+		return []byte("values could not be decoded and are left out\n")
+	}
+	masked := maskValues(values)
+	redactPIIValues(masked, "", "")
+	out, err := yaml.Marshal(masked)
+	if err != nil {
+		return []byte("values could not be encoded and are left out\n")
+	}
+	return redactSupportBundleOutput(out)
 }
 
 func redactValues(data []byte) []byte {
