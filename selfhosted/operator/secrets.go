@@ -767,14 +767,16 @@ func checkLostKeys(ctx context.Context, k *kube, changes []secretChange, replace
 		if lost := source.lost(change.plan.name, preserved); len(lost) > 0 {
 			return true, lostKeysErrorFor(k, change.plan.name, lost)
 		}
-		var identityLost []string
-		for _, key := range []string{"install-id", usageSigningKeyName} {
-			if slices.Contains(preserved, key) {
-				identityLost = append(identityLost, key)
+		if change.empty {
+			var identityLost []string
+			for _, key := range []string{"install-id", usageSigningKeyName} {
+				if slices.Contains(preserved, key) {
+					identityLost = append(identityLost, key)
+				}
 			}
-		}
-		if len(identityLost) > 0 {
-			return true, lostKeysErrorFor(k, change.plan.name, identityLost)
+			if len(identityLost) > 0 {
+				return true, lostKeysErrorFor(k, change.plan.name, identityLost)
+			}
 		}
 		if isBundledDatastoreSecret(change.plan.name) && change.empty {
 			return true, lostKeysErrorFor(k, change.plan.name, preserved)
@@ -923,10 +925,6 @@ func (p secretPlan) encryptionKeysMissing(data map[string][]byte) []string {
 	return slices.DeleteFunc(p.keys(), func(key string) bool {
 		return !slices.Contains(encryptionKeys, key) || len(data[key]) > 0
 	})
-}
-
-func lostKeysError(k *kube, lost []string) error {
-	return lostKeysErrorFor(k, name(k.release, "generated"), lost)
 }
 
 func lostKeysErrorFor(k *kube, secretName string, lost []string) error {

@@ -84,11 +84,6 @@ func parseImportProgress(body []byte) (map[string]importProgress, error) {
 	return read, nil
 }
 
-// readFirstImport reads the Jobs of the first import and their Pods.
-func readFirstImport(ctx context.Context, k *kube, pods podList, now time.Time) (firstImport, error) {
-	return readFirstImportFor(ctx, k, pods, now, false)
-}
-
 func readFirstImportFor(ctx context.Context, k *kube, pods podList, now time.Time, bundleMode bool) (firstImport, error) {
 	var jobs jobList
 	if err := k.getJSON(ctx, &jobs, "jobs"); err != nil {

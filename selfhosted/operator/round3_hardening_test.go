@@ -220,7 +220,28 @@ func TestInitSecretsCheckedProtectsInstalledIdentityAndDatastoreSecrets(t *testi
 		require.NoError(t, err)
 		return string(raw)
 	}
-	const installedManifest = "kind: Deployment\nmetadata:\n  name: nullify-api\n"
+	const installedManifest = `kind: Deployment
+metadata:
+  name: nullify-api
+spec:
+  template:
+    spec:
+      containers:
+      - name: api
+        env:
+        - name: NULLIFY_INSTALL_ID
+          valueFrom:
+            secretKeyRef:
+              name: nullify-generated
+              key: install-id
+      volumes:
+      - name: usage-key
+        secret:
+          secretName: nullify-generated
+          items:
+          - key: usage-signing-key.pem
+            path: usage.pem
+`
 
 	t.Run("missing install-id on installed release returns ErrKeysLost", func(t *testing.T) {
 		noID := map[string]string{}
