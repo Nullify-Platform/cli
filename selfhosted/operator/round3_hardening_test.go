@@ -286,6 +286,21 @@ spec:
 		require.ErrorContains(t, err, "nullify-postgresql")
 	})
 
+	t.Run("missing install-id on GitOps factsSchema 3 release without install-id in requiredSecretKeys returns ErrKeysLost", func(t *testing.T) {
+		noID := map[string]string{}
+		for k, v := range fullGen {
+			noID[k] = v
+		}
+		delete(noID, "install-id")
+		fakeTools(t, append(renderedRelease(t, map[string]any{"domain": "a.example"}),
+			response{match: "kubectl*get secret nullify-generated*", out: marshalData("nullify-generated", noID)},
+			response{match: "kubectl*get secret nullify-postgresql*", out: marshalData("nullify-postgresql", map[string]string{"owner-password": "YQ=="})},
+		))
+		err := initSecretsChecked(t.Context(), testKube(), values, keyGuard{})
+		require.ErrorIs(t, err, ErrKeysLost)
+		require.ErrorContains(t, err, "install-id")
+	})
+
 	t.Run("replacesDataKey detects wrapping-key-k1 and gitmirror-signing-scope-key", func(t *testing.T) {
 		require.True(t, replacesDataKey(map[string]string{"wrapping-key-k1": "a"}, map[string]string{"wrapping-key-k1": "b"}))
 		require.True(t, replacesDataKey(map[string]string{"gitmirror-signing-scope-key": "a"}, map[string]string{"gitmirror-signing-scope-key": "b"}))
@@ -505,7 +520,7 @@ func TestCheckWebhookRouteRefuses403AndSlackRequiresHTTPSHost(t *testing.T) {
 		{name: "jira 401 passes", vendor: "jira", status: http.StatusUnauthorized, wantStatus: statusPass},
 		{name: "jira 403 fails", vendor: "jira", status: http.StatusForbidden, wantStatus: statusFail, wantDetail: "HTTP 403 Forbidden"},
 		{name: "teams 401 passes", vendor: "teams", status: http.StatusUnauthorized, wantStatus: statusPass},
-		{name: "teams 503 passes", vendor: "teams", status: http.StatusServiceUnavailable, wantStatus: statusPass},
+		{name: "teams 503 fails", vendor: "teams", status: http.StatusServiceUnavailable, wantStatus: statusFail, wantDetail: "HTTP 503"},
 		{name: "teams 403 fails", vendor: "teams", status: http.StatusForbidden, wantStatus: statusFail, wantDetail: "HTTP 403 Forbidden"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

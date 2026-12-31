@@ -485,6 +485,7 @@ func TestDoctorAIProviders(t *testing.T) {
 func TestCheckIdentity(t *testing.T) {
 	for _, tt := range []struct {
 		name, values string
+		published    bool
 		want         []string
 	}{
 		{name: "an administrator by email", values: `{"admin":{"email":"admin@example.com"}}`},
@@ -493,10 +494,13 @@ func TestCheckIdentity(t *testing.T) {
 		{name: "everybody is an administrator", values: `{"identity":{"defaultRole":"admin"}}`},
 		{name: "everybody is a viewer", values: `{"identity":{"defaultRole":"viewer"}}`, want: []string{"admin.email"}},
 		{name: "nobody has a role", values: `{}`, want: []string{"admin.email"}},
+		{name: "dex without connectors fails", values: `{"admin":{"email":"admin@example.com"},"identity":{"mode":"dex"}}`, want: []string{"identity.dex.connectors"}},
+		{name: "gitops published dex values omit connectors without failing", values: `{"admin":{"email":"admin@example.com"},"identity":{"mode":"dex"}}`, published: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			values, err := decodeValues(mustMap(t, tt.values))
 			require.NoError(t, err)
+			values.published = tt.published
 			r := &report{table: true}
 
 			checkIdentity(values, r)

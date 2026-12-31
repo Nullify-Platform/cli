@@ -986,7 +986,7 @@ func checkIdentity(values *chartValues, r *report) {
 	if values.Identity.Mode == "oidc" && values.Identity.IssuerURL == "" {
 		r.fail("identity.issuerURL", "empty with identity.mode oidc")
 	}
-	if values.Identity.Mode == "dex" && len(values.Identity.Dex.Connectors) == 0 {
+	if values.Identity.Mode == "dex" && len(values.Identity.Dex.Connectors) == 0 && !values.published {
 		r.fail("identity.dex.connectors", "empty with identity.mode dex: nobody can sign in")
 	}
 }

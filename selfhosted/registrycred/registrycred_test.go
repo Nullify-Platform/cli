@@ -165,6 +165,64 @@ func TestExchangeDoesNotFollowARedirect(t *testing.T) {
 	}
 }
 
+func TestExchangeRequestsRegionalRegistryReplica(t *testing.T) {
+	const (
+		euRegistry = "123456789012.dkr.ecr.eu-central-1.amazonaws.com"
+		usRegistry = "123456789012.dkr.ecr.us-east-1.amazonaws.com"
+		auRegistry = "123456789012.dkr.ecr.ap-southeast-2.amazonaws.com"
+	)
+	for _, tt := range []struct {
+		name             string
+		baseURL          string
+		expectedRegistry string
+		wantReplica      bool
+	}{
+		{name: "eu expected registry", baseURL: "https://distribution.nullify.ai", expectedRegistry: euRegistry, wantReplica: true},
+		{name: "us expected registry", baseURL: "https://distribution.nullify.ai", expectedRegistry: usRegistry, wantReplica: true},
+		{name: "primary expected registry overrides eu base URL", baseURL: "https://distribution.eu.nullify.ai", expectedRegistry: auRegistry, wantReplica: false},
+		{name: "eu base URL without expected registry", baseURL: "https://distribution.eu.nullify.ai", wantReplica: true},
+		{name: "us base URL without expected registry", baseURL: "https://distribution.us.nullify.ai", wantReplica: true},
+		{name: "au base URL without expected registry", baseURL: "https://distribution.au.nullify.ai", wantReplica: false},
+		{name: "default base URL without expected registry", baseURL: "https://distribution.nullify.ai", wantReplica: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			client := Client{BaseURL: tt.baseURL, ExpectedRegistry: tt.expectedRegistry}
+			require.Equal(t, tt.wantReplica, client.preferRegistryReplica())
+		})
+	}
+
+	for _, tt := range []struct {
+		name             string
+		expectedRegistry string
+		wantReplica      bool
+	}{
+		{name: "eu replica sends registry_replica true", expectedRegistry: euRegistry, wantReplica: true},
+		{name: "us replica sends registry_replica true", expectedRegistry: usRegistry, wantReplica: true},
+		{name: "primary registry omits registry_replica", expectedRegistry: auRegistry, wantReplica: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotBody map[string]any
+			config := `{"auths":{"` + tt.expectedRegistry + `":{"username":"AWS","password":"token"}}}`
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&gotBody))
+				_, _ = w.Write([]byte(`{"registry":` + quote(tt.expectedRegistry) + `,"expires_at":"2026-12-05T11:00:00Z","docker_config_json":` + quote(config) + `}`))
+			}))
+			t.Cleanup(server.Close)
+			client := Client{HTTP: server.Client(), BaseURL: server.URL, ExpectedRegistry: tt.expectedRegistry, Now: func() time.Time { return now }}
+
+			cred, err := client.Exchange(t.Context(), []byte(licenseFile))
+			require.NoError(t, err)
+			require.Equal(t, tt.expectedRegistry, cred.Registry)
+			if tt.wantReplica {
+				require.Equal(t, true, gotBody["registry_replica"])
+			} else {
+				_, exists := gotBody["registry_replica"]
+				require.False(t, exists)
+			}
+		})
+	}
+}
+
 func quote(s string) string {
 	raw, _ := json.Marshal(s)
 	return string(raw)

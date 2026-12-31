@@ -439,3 +439,69 @@ func TestRollbackRefusesPendingRevisionWithRunningHookJob(t *testing.T) {
 	require.ErrorIs(t, err, errHookJobRuns)
 	requireNoWrites(t, calls)
 }
+
+func TestRollbackStampFreesPendingUpgradeBeforeCheckStampAndPlanLoad(t *testing.T) {
+	const stamp = "20261223T023000Z"
+	failed := journal{
+		Operation:    operationUpgrade,
+		Holder:       "me@host/run-1",
+		FromRevision: 3,
+		BackupStamp:  stamp,
+		State:        journalFailed,
+		Killed:       true,
+		UpdatedAt:    time.Now(),
+	}
+
+	t.Run("apply frees stale pending-upgrade before dry-run checkStamp and planLoad", func(t *testing.T) {
+		testHome(t)
+		c := newUpgradeCluster(t, "/chart", "",
+			response{match: "helm*checkOnly=true*--dry-run=client*", out: restoreJobPlan(t, "restore-20261223t023000z-check")},
+			response{match: "helm*--dry-run=client*", out: restoreJobPlan(t, "restore-20261223t023000z")},
+			response{match: "kubectl*logs job/nullify-restore-20261223t023000z-check*", out: `[pod/x/restore] NULLIFY-BACKUP {"release":"nullify","namespace":"nullify","chartVersion":"1.2.0","databases":["nullify"],"createdAt":"2026-12-23T02:30:00Z"}` + "\n"},
+			response{match: "kubectl*get job nullify-restore-20261223t023000z --output jsonpath={.metadata.uid}", out: "uid-1"},
+			response{match: "kubectl*get jobs *", out: `{"items":[]}`},
+			response{match: "kubectl*get namespace nullify*", out: testClusterUID},
+		)
+		c.set(t, "revision", "4")
+		c.set(t, "pending", pendingUpgrade)
+		c.set(t, "made", "2026-12-02T00:00:00Z")
+		c.set(t, "journal", journalConfigMap(t, failed))
+
+		err := rollback(t.Context(), testKube(), strings.NewReader(""), rollbackOptions{
+			stamp:          stamp,
+			chart:          chartSource{ref: "/chart"},
+			timeout:        "45m",
+			apply:          true,
+			yes:            true,
+			confirmRelease: testConfirmation,
+		})
+		require.NoError(t, err)
+		require.Contains(t, c.events(t), "revision failed")
+		require.Contains(t, c.events(t), "helm rollback")
+	})
+
+	t.Run("preview with pending-upgrade prints confirmation without mutating the cluster", func(t *testing.T) {
+		testHome(t)
+		calls := fakeToolsWithInput(t, []response{
+			{match: "helm*list*", out: `[{"name":"nullify","status":"pending-upgrade"}]`},
+			{match: "helm*status nullify*", out: `{"version":4,"info":{"status":"pending-upgrade","last_deployed":"2026-12-02T00:00:00Z"}}`},
+			{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, failed)},
+			{match: "kubectl*get lease*"},
+			{match: "kubectl*get jobs*", out: `{"items":[]}`},
+			{match: "kubectl*get namespace nullify*", out: testClusterUID},
+		})
+		k := testKube()
+		var out strings.Builder
+		k.stdout = &out
+
+		err := rollback(t.Context(), k, strings.NewReader(""), rollbackOptions{
+			stamp:   stamp,
+			chart:   chartSource{ref: "/chart"},
+			timeout: "45m",
+		})
+		require.NoError(t, err)
+		require.Contains(t, out.String(), "dry run:")
+		require.Contains(t, out.String(), "--confirm-release "+testConfirmation)
+		requireNoWrites(t, calls)
+	})
+}

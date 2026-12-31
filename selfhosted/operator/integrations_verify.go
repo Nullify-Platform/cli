@@ -59,13 +59,20 @@ func checkIntegration(ctx context.Context, k *kube, client *http.Client, e integ
 		checkClientSecret(ctx, k, client, e.values, r)
 		return
 	}
+	setup := "nullify selfhosted integrations setup " + spec.name + " --apply"
 	secretName := e.value(spec.secretValue)
+	if spec.name == "teams" && secretName == "" && e.values.Advanced.SCM.AzureDevOps.Enabled {
+		secretName = firstNonEmpty(e.values.Advanced.SCM.AzureDevOps.ExistingSecret, e.value("advanced.scm.azureDevOps.existingSecret"))
+	}
+	if secretName == "" {
+		r.add(checkResult{check: spec.name + " keys", status: statusFail, detail: spec.secretValue + " is empty", fix: setup})
+		return
+	}
 	_, data, _, err := readSecret(ctx, k, secretName)
 	if err != nil {
 		r.fail(spec.name+" keys", err.Error())
 		return
 	}
-	setup := "nullify selfhosted integrations setup " + spec.name + " --apply"
 	for _, key := range spec.secretKeys() {
 		if len(data[key]) == 0 {
 			r.add(checkResult{check: spec.name + " keys", status: statusFail, detail: "Secret " + secretName + " has no key " + key, fix: setup})
@@ -90,7 +97,11 @@ func checkIntegration(ctx context.Context, k *kube, client *http.Client, e integ
 		base := strings.TrimSuffix(firstNonEmpty(e.value("advanced.scm.gitlab.baseURL"), "https://gitlab.com"), "/")
 		addClientResult(r, spec, setup, testClientSecret(ctx, client, tokenEndpoint{URL: base + "/oauth/token"}, clientID, secret, e.api+"/admin/integrations/gitlab/connect/callback"))
 	case "teams":
-		checkTeamsApp(ctx, client, spec, setup, e.value("advanced.integrations.teams.tenantId"), clientID, secret, r)
+		tenantID := e.value("advanced.integrations.teams.tenantId")
+		if tenantID == "" && e.values.Advanced.SCM.AzureDevOps.Enabled {
+			tenantID = e.value("advanced.scm.azureDevOps.tenantId")
+		}
+		checkTeamsApp(ctx, client, spec, setup, tenantID, clientID, secret, r)
 		if e.servesWebhooks(spec) {
 			checkWebhookRoute(ctx, client, spec.name, e.webhook+teamsWebhookPath, r)
 		}
@@ -169,7 +180,7 @@ func expectedUnsignedWebhookStatus(name string, status int) bool {
 	case "jira":
 		return status == http.StatusUnauthorized
 	case "teams":
-		return status == http.StatusUnauthorized || status == http.StatusServiceUnavailable
+		return status == http.StatusUnauthorized
 	default:
 		return status == http.StatusBadRequest || status == http.StatusUnauthorized
 	}

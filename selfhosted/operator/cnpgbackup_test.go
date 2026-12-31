@@ -187,7 +187,8 @@ func TestCheckBackupsNamesABackupThatCannotRestoreALostCluster(t *testing.T) {
 		{name: "no backup of an external database", values: `{"postgresql":{"mode":"external"}}`},
 		{name: "another store and setup cert when CronJob does not export key Secrets", values: `{"advanced":{"backup":{"enabled":true,"target":{"endpoint":"https://s3.example"}}}}`, cronJob: completed, setup: setup(setupRecipientKey), want: []string{"backup key Secrets WARN", "scheduled backup PASS"}, wantNotInFix: "advanced.backup.recipient"},
 		{name: "another store and setup cert when CronJob exports key Secrets", values: `{"advanced":{"backup":{"enabled":true,"target":{"endpoint":"https://s3.example"}}}}`, cronJob: completedWithKeySecrets, setup: setup(setupRecipientKey), want: []string{"scheduled backup PASS"}},
-		{name: "another store and a certificate in the values", values: `{"advanced":{"backup":{"enabled":true,"recipient":"PEM","target":{"endpoint":"https://s3.example"}}}}`, cronJob: completed, want: []string{"scheduled backup PASS"}},
+		{name: "another store and a certificate in the values when CronJob does not export key Secrets", values: `{"advanced":{"backup":{"enabled":true,"recipient":"PEM","target":{"endpoint":"https://s3.example"}}}}`, cronJob: completed, want: []string{"backup key Secrets WARN", "scheduled backup PASS"}, wantNotInFix: "advanced.backup.recipient"},
+		{name: "another store and a certificate in the values when CronJob exports key Secrets", values: `{"advanced":{"backup":{"enabled":true,"recipient":"PEM","target":{"endpoint":"https://s3.example"}}}}`, cronJob: completedWithKeySecrets, want: []string{"scheduled backup PASS"}},
 		{name: "the store of the release and no certificate", values: `{"advanced":{"backup":{"enabled":true}}}`, cronJob: completed, setup: setup("other"), want: []string{"backup store WARN", "backup key Secrets WARN", "scheduled backup PASS"}, wantNotInFix: "advanced.backup.recipient"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -204,6 +205,13 @@ func TestCheckBackupsNamesABackupThatCannotRestoreALostCluster(t *testing.T) {
 				got = append(got, result.check+" "+result.status)
 				if tt.wantNotInFix != "" {
 					require.NotContains(t, result.fix, tt.wantNotInFix)
+				}
+				if result.check == scheduledBackupCheck && result.status == statusPass {
+					if strings.Contains(tt.cronJob, backupKeySecretsSupported) {
+						require.Contains(t, result.detail, "and holds the key Secrets")
+					} else {
+						require.NotContains(t, result.detail, "and holds the key Secrets")
+					}
 				}
 			}
 			require.Equal(t, tt.want, got)

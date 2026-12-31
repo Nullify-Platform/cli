@@ -153,28 +153,6 @@ func checkSourceControl(ctx context.Context, values *chartValues, r *report) {
 	for _, endpoint := range scmEndpoints(values) {
 		checkSourceEndpoint(ctx, values, endpoint, r)
 	}
-	checkPublicGitHubToken(values, r)
-}
-
-const publicGitHubTokenCheck = "advanced.scpm.publicGitHubToken"
-
-// checkPublicGitHubToken warns when supply chain scans read api.github.com
-// without a token. An install on github.com reads it with its own App.
-func checkPublicGitHubToken(values *chartValues, r *report) {
-	a := values.Advanced
-	host := strings.TrimSuffix(firstNonEmpty(values.GitHub.BaseURL, githubCom), "/")
-	usesGitHubCom := values.GitHub.Enabled && strings.EqualFold(host, githubCom)
-	lookupsOff := a.AirGapped || values.InstallProfile().IsAirgapped() || a.PublicLookups != nil && !*a.PublicLookups
-	if !values.Features.SCPM || usesGitHubCom || lookupsOff {
-		return
-	}
-	if secret := a.SCPM.PublicGitHubToken.ExistingSecret; secret != "" {
-		r.pass(publicGitHubTokenCheck, "supply chain scans read public GitHub data with the token of Secret "+secret)
-		return
-	}
-	r.add(checkResult{check: publicGitHubTokenCheck, status: statusWarn,
-		detail: "not set: GitHub allows 60 requests an hour from one address without a token, so some checks of actions and package maintainers can be missing from a scan",
-		fix:    "save a token of any github.com account, with no scopes, in a Secret (key token), and set advanced.scpm.publicGitHubToken.existingSecret to its name"})
 }
 
 // checkOnboarding checks that the install has a source control system and a

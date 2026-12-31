@@ -128,15 +128,7 @@ var valuesAnswers = append([]valuesAnswer{
 	scalarAnswer("webhook-host", "exposure.webhooks.host"),
 	scalarAnswer("webhook-ingress-class", "exposure.webhooks.className"),
 	{flag: "webhook-allow-from", path: "exposure.webhooks.allowFrom", read: peerCIDRs("exposure.webhooks.allowFrom")},
-}, append(packageMirrorAnswers(), aiValuesAnswers()...)...)
-
-func packageMirrorAnswers() []valuesAnswer {
-	entries := []valuesAnswer{scalarAnswer("public-github-token-secret", "advanced.scpm.publicGitHubToken.existingSecret")}
-	for _, kind := range packageMirrorKinds {
-		entries = append(entries, scalarAnswer("package-mirror-"+kind.key, "advanced.sbom.packageMirrors."+kind.key))
-	}
-	return entries
-}
+}, aiValuesAnswers()...)
 
 func scalarAnswer(flag, path string) valuesAnswer {
 	return valuesAnswer{flag: flag, path: path, scalar: true, read: func(values map[string]any) (string, bool) {

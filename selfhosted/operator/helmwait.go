@@ -20,6 +20,11 @@ const vulnDataImportComponent = "vulndb-refresh"
 // Pods can stay unready while the first vulnerability data import runs.
 const vulnDatabaseComponent = "vuln-database"
 
+const (
+	temporalFrontendComponent  = "temporal-frontend"
+	temporalNamespaceComponent = "temporal-namespace"
+)
+
 // vulnDataWaitNote tells the operator what the first import holds back.
 const vulnDataWaitNote = "scans wait for the first vulnerability data import; nullify selfhosted vulndata status shows its progress"
 
@@ -256,7 +261,8 @@ func sortTargets(workloads []waitTarget) {
 	})
 }
 
-// labeledObject is the kind, namespace, name and labels of a manifest object.
+// labeledObject is the kind, namespace, name, labels and replica count of a
+// manifest object.
 type labeledObject struct {
 	Kind     string `yaml:"kind"`
 	Metadata struct {
@@ -264,6 +270,9 @@ type labeledObject struct {
 		Name      string            `yaml:"name"`
 		Labels    map[string]string `yaml:"labels"`
 	} `yaml:"metadata"`
+	Spec struct {
+		Replicas *int `yaml:"replicas"`
+	} `yaml:"spec"`
 }
 
 func (o labeledObject) waitTarget() waitTarget {
@@ -279,21 +288,39 @@ func decodeManifestObject(encoded string) (labeledObject, error) {
 }
 
 // releaseJobs returns the Jobs of a manifest, without the vulnerability data
-// imports.
+// imports and without temporal-namespace when temporal-frontend has 0 replicas.
 func releaseJobs(manifest []byte) ([]waitTarget, error) {
 	objects, err := manifestObjects(manifest, "")
 	if err != nil {
 		return nil, err
 	}
-	var jobs []waitTarget
+	decoded := make([]labeledObject, 0, len(objects))
+	temporalFrontendStopped := false
 	for _, encoded := range objects {
 		object, err := decodeManifestObject(encoded)
 		if err != nil {
 			return nil, err
 		}
-		if object.Kind == "Job" && object.Metadata.Labels["app.kubernetes.io/component"] != vulnDataImportComponent {
-			jobs = append(jobs, object.waitTarget())
+		if object.Kind == "Deployment" &&
+			object.Metadata.Labels["app.kubernetes.io/component"] == temporalFrontendComponent &&
+			object.Spec.Replicas != nil && *object.Spec.Replicas == 0 {
+			temporalFrontendStopped = true
 		}
+		decoded = append(decoded, object)
+	}
+	var jobs []waitTarget
+	for _, object := range decoded {
+		if object.Kind != "Job" {
+			continue
+		}
+		component := object.Metadata.Labels["app.kubernetes.io/component"]
+		if component == vulnDataImportComponent {
+			continue
+		}
+		if temporalFrontendStopped && component == temporalNamespaceComponent {
+			continue
+		}
+		jobs = append(jobs, object.waitTarget())
 	}
 	sortTargets(jobs)
 	return jobs, nil

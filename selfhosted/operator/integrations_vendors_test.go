@@ -640,6 +640,8 @@ func TestCheckIntegration(t *testing.T) {
 			want: map[string]string{"teams client": statusPass, "teams permissions": statusPass, "teams events": statusFail}, wantFix: "setup teams --webhook-host"},
 		{name: "Teams on an air-gapped release", app: "teams", airGapped: true, secret: secrets, answers: map[string][]vendorAnswer{microsoft: answer(`{"access_token":"` + jwtWithRoles(teamsPermissions...) + `"}`)},
 			want: map[string]string{"teams client": statusPass, "teams permissions": statusPass}},
+		{name: "Teams webhook returns 503 Service Unavailable", app: "teams", webhook: hooks, secret: secrets, answers: map[string][]vendorAnswer{microsoft: answer(`{"access_token":"` + jwtWithRoles(teamsPermissions...) + `"}`), teamsHook: {{status: http.StatusServiceUnavailable}}},
+			want: map[string]string{"teams client": statusPass, "teams permissions": statusPass, "teams events": statusFail}, wantFix: "nullify selfhosted doctor"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -668,6 +670,47 @@ func TestCheckIntegration(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("empty existingSecret fails cleanly without calling kubectl", func(t *testing.T) {
+		calls := fakeTools(t, []response{{match: "*", exit: 1, stderr: "should not run"}})
+		spec := specNamed(integrationSpecs, "slack")
+		e := testIntegrationEnv("oidc")
+		setPath(e.computed, spec.clientIDPath(), "client-1")
+		r := &report{out: io.Discard}
+
+		checkIntegration(t.Context(), testKube(), http.DefaultClient, e, spec, r)
+
+		require.Len(t, r.results, 1)
+		require.Equal(t, "slack keys", r.results[0].check)
+		require.Equal(t, statusFail, r.results[0].status)
+		require.Contains(t, r.results[0].detail, spec.secretValue+" is empty")
+		require.Empty(t, loggedCalls(t, calls))
+	})
+
+	t.Run("Teams inherits existingSecret and tenantId from Azure DevOps", func(t *testing.T) {
+		stateDir := t.TempDir()
+		seedStoredSecret(t, stateDir, "nullify-azure", map[string]string{"client-secret": "cs-value"})
+		fakeToolsStatefulSecrets(t, stateDir)
+		spec := specNamed(integrationSpecs, "teams")
+		e := testIntegrationEnv("oidc")
+		e.webhook = hooks
+		e.values.Advanced.SCM.AzureDevOps.Enabled = true
+		e.values.Advanced.SCM.AzureDevOps.ExistingSecret = "nullify-azure"
+		setPath(e.computed, spec.clientIDPath(), "client-1")
+		setPath(e.computed, "advanced.scm.azureDevOps.tenantId", "tid")
+		r := &report{out: io.Discard}
+
+		checkIntegration(t.Context(), testKube(), &http.Client{Transport: &fakeVendor{answers: map[string][]vendorAnswer{
+			microsoft: answer(`{"access_token":"` + jwtWithRoles(teamsPermissions...) + `"}`),
+			teamsHook: {{status: http.StatusUnauthorized}},
+		}}}, e, spec, r)
+
+		got := map[string]string{}
+		for _, result := range r.results {
+			got[result.check] = result.status
+		}
+		require.Equal(t, map[string]string{"teams client": statusPass, "teams permissions": statusPass, "teams events": statusPass}, got)
+	})
 }
 
 func TestTeamsAppOfAnAirGappedRelease(t *testing.T) {
