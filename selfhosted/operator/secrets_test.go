@@ -245,12 +245,18 @@ func TestCloudNativePGOwnerCredentials(t *testing.T) {
 				"vulndb-readonly-password": []byte("vr"), "temporal-password": []byte("t")},
 			wantAdded:    []string{},
 			wantProblems: []string{"the password key differs from the owner-password key: set password to the value of owner-password"}},
-		{name: "a wrong username is reported, not changed",
-			existing: map[string][]byte{"owner-password": []byte("owner"), "username": []byte("nullify_owner"), "password": []byte("owner"),
+		{name: "an unknown superuser username is reported, not changed",
+			existing: map[string][]byte{"owner-password": []byte("owner"), "username": []byte("other"), "password": []byte("owner"),
 				"app-password": []byte("a"), "readonly-password": []byte("r"), "vulndb-app-password": []byte("va"),
 				"vulndb-readonly-password": []byte("vr"), "temporal-password": []byte("t")},
 			wantAdded:    []string{},
 			wantProblems: []string{"the username key must be postgres: set username to postgres"}},
+		{name: "legacy nullify_owner username on an owned Secret is migrated to postgres",
+			existing: map[string][]byte{"owner-password": []byte("owner"), "username": []byte("nullify_owner"), "password": []byte("owner"),
+				"app-password": []byte("a"), "readonly-password": []byte("r"), "vulndb-app-password": []byte("va"),
+				"vulndb-readonly-password": []byte("vr"), "temporal-password": []byte("t")},
+			wantAdded:    []string{"username"},
+			wantUsername: "postgres"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

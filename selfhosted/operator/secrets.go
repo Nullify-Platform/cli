@@ -80,9 +80,8 @@ func (p secretPlan) keys() []string {
 	return keys
 }
 
-// missing returns the keys of the plan that existing lacks, with new values.
-// A group with some keys present and others absent keeps the present keys and
-// fails when it cannot make the others from them.
+// missing fills absent keys and corrects the legacy CloudNativePG username
+// on owned Secrets. It preserves existing passwords.
 func (p secretPlan) missing(existing map[string][]byte) (map[string][]byte, error) {
 	added := map[string][]byte{}
 	for _, group := range p.groups {
@@ -102,6 +101,9 @@ func (p secretPlan) missing(existing map[string][]byte) (map[string][]byte, erro
 		for _, key := range absent {
 			added[key] = values[key]
 		}
+	}
+	if p.owned && p.exact["username"] == "postgres" && string(existing["username"]) == "nullify_owner" {
+		added["username"] = []byte("postgres")
 	}
 	return added, nil
 }
