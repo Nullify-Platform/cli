@@ -813,7 +813,7 @@ func resolveGitHubCreateConfig(o *githubCreateOptions, values *chartValues) (res
 	}
 
 	domain := strings.TrimSpace(firstNonEmpty(o.domain, domainFromValues))
-	if domain == "" && v.Advanced.PublicURL.App != "" {
+	if domain == "" && !v.routed() && v.Advanced.PublicURL.App != "" {
 		domain, err = githubPublicHost("advanced.publicURL.app", v.Advanced.PublicURL.App)
 		if err != nil {
 			return resolvedGitHubCreate{}, err

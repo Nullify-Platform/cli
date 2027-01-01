@@ -26,7 +26,7 @@ All commands of the group take these flags:
 | `--kube-context`, `--kubeconfig`, `--namespace`, `--release` | The cluster, the namespace (default `nullify`) and the Helm release (default `nullify`). |
 | `--host <url>` | The API address of the install, for example `https://nullify.example.com/api`. |
 | `--license <file>` | The licence file. |
-| `--dist-url <url>` | The HTTPS address of the distribution service. Default: the address in the install profile. `registry pull-secret refresh`, `registry status` and `doctor --fix` then use the address of the release (`advanced.images.pullCredentials.tokenServiceURL`). Else the address of the licence region. |
+| `--dist-url <url>` | Override the HTTPS address of the distribution service. [Regions](#regions) explains how the CLI chooses the default. |
 | `--output text\|json` | `json` prints one envelope (see [JSON output](#json-output)). |
 | `--yes` | Do not ask for confirmation. |
 | `--chart <chart>`, `--version <version>` | The chart directory, archive or OCI reference, and the chart version of an OCI chart. Default: the recorded chart source of the release. |
@@ -86,8 +86,7 @@ When the selected profile is air-gapped:
 
 ## Regions
 
-The licence region selects the Nullify addresses. The install never calls
-another region.
+The licence region selects the default Nullify service addresses.
 
 | Region | Billing and AI gateway | Distribution |
 | --- | --- | --- |
@@ -95,9 +94,16 @@ another region.
 | `eu` | `https://billing.eu.nullify.ai` | `https://distribution.eu.nullify.ai` |
 | `us` | `https://billing.us.nullify.ai` | `https://distribution.us.nullify.ai` |
 
-`--dist-url` or the profile can set another distribution address. If the licence
-has no region, the CLI uses the install profile's region for distribution.
-If neither names a region, supply a distribution address.
+For distribution, the CLI uses the first available address in this order.
+
+1. The `--dist-url` flag.
+2. The install profile's `distURL`.
+3. The release's `advanced.images.pullCredentials.tokenServiceURL` for commands
+   that read release settings, such as `registry pull-secret refresh`.
+4. The address in the table for the licence region, or the install profile's
+   region if the licence has none.
+
+If none is available, set `--dist-url` or the profile's `distURL`.
 
 When `advanced.images.pullCredentials.enabled` is true and the release names
 a registry in `advanced.images.registry`, that registry takes precedence for
@@ -710,10 +716,13 @@ advanced:
 
 The app origin supplies the domain when neither `--domain` nor `domain` is set.
 With Dex, the example gives the callback URL
-`https://login.example.com:8443/dex/callback`. Without `-f`, the command uses
-the installed release and prefers its published URLs over `advanced.publicURL`.
-If neither source gives a Dex origin, it uses `ingress.hosts.dex`, then
-`dex.<domain>`. Preview the URLs without `--apply`.
+`https://login.example.com:8443/dex/callback`. Preview the URLs without `--apply`.
+
+With `-f`, the command reads the supplied values files. Without `-f`, it
+reads the installed release and prefers its published URLs. The command
+uses `advanced.publicURL` only with `ingress.mode: none`.
+For an Ingress or a gateway, the command uses the published Dex URL, then
+`ingress.hosts.dex`, then `dex.<domain>`.
 
 #### The GitHub App from another machine
 

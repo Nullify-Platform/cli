@@ -1037,10 +1037,11 @@ func (v *chartValues) appURL() string {
 	return api
 }
 
-// dexURL is the public origin of Dex when configured via advanced.publicURL.dex
-// or release facts.
 func (v *chartValues) dexURL() string {
-	return firstNonEmpty(v.facts.PublicURL["dex"], v.Advanced.PublicURL.Dex)
+	if origin := v.facts.PublicURL["dex"]; origin != "" || v.routed() {
+		return origin
+	}
+	return v.Advanced.PublicURL.Dex
 }
 
 // mountedSecretKeys lists the keys of the observability Secrets that the

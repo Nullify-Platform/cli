@@ -991,11 +991,17 @@ advanced:
 
 func TestGitHubCreateChecksOnlyThePublicURLsItUses(t *testing.T) {
 	values := &chartValues{Webhooks: "relay"}
+	values.Ingress.Mode = "ingress"
 	values.Advanced.PublicURL.App = "http://portal.acme.example"
 	values.Advanced.PublicURL.Dex = "https://login.acme.example/subpath"
 	opts := &githubCreateOptions{name: "Nullify"}
 
 	_, err := resolveGitHubCreateConfig(opts, values)
+	require.ErrorIs(t, err, ErrInvalidOption)
+	require.ErrorContains(t, err, "--domain is required")
+
+	values.Ingress.Mode = "none"
+	_, err = resolveGitHubCreateConfig(opts, values)
 	require.ErrorIs(t, err, ErrInvalidOption)
 	require.ErrorContains(t, err, "publicURL.app")
 
@@ -1015,6 +1021,7 @@ func TestGitHubCreateChecksOnlyThePublicURLsItUses(t *testing.T) {
 func TestGitHubAppCallbackUsesTheDexHostOfTheValues(t *testing.T) {
 	for _, tt := range []struct {
 		name         string
+		mode         string
 		hosts        map[string]string
 		publicDexURL string
 		factsDexURL  string
@@ -1022,11 +1029,14 @@ func TestGitHubAppCallbackUsesTheDexHostOfTheValues(t *testing.T) {
 	}{
 		{name: "the default host", want: "https://dex.nullify.acme.example/dex/callback"},
 		{name: "ingress.hosts.dex", hosts: map[string]string{"dex": "login.acme.example"}, want: "https://login.acme.example/dex/callback"},
-		{name: "advanced.publicURL.dex", publicDexURL: "https://auth.acme.example", want: "https://auth.acme.example/dex/callback"},
+		{name: "advanced.publicURL.dex", mode: "none", publicDexURL: "https://auth.acme.example", want: "https://auth.acme.example/dex/callback"},
+		{name: "ingress ignores a stale proxy URL", mode: "ingress", hosts: map[string]string{"dex": "login.acme.example"}, publicDexURL: "https://old.acme.example", want: "https://login.acme.example/dex/callback"},
+		{name: "gateway ignores a stale proxy URL", mode: "gateway", publicDexURL: "https://old.acme.example", want: "https://dex.nullify.acme.example/dex/callback"},
 		{name: "facts publicURL dex overrides ingress host", hosts: map[string]string{"dex": "login.acme.example"}, factsDexURL: "https://idp.acme.example", want: "https://idp.acme.example/dex/callback"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			values := &chartValues{Domain: "nullify.acme.example", Webhooks: "relay"}
+			values.Ingress.Mode = tt.mode
 			values.Ingress.Hosts = tt.hosts
 			values.Advanced.PublicURL.Dex = tt.publicDexURL
 			if tt.factsDexURL != "" {

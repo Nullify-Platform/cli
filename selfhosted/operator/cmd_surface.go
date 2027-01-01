@@ -129,7 +129,7 @@ func addGlobalFlags(cmd *cobra.Command, s *settings) {
 	flags := cmd.PersistentFlags()
 	flags.StringVar(&s.g.install, "install", "", "install profile to use (default $"+profile.EnvInstall+", else the current profile of nullify selfhosted install use)")
 	flags.StringVar(&s.g.host, "host", "", "API address of the install, for example https://nullify.example.com/api (default the profile's)")
-	flags.StringVar(&s.g.distURL, "dist-url", "", "https address of the Nullify distribution service (default the licence region's, or the profile's)")
+	flags.StringVar(&s.g.distURL, "dist-url", "", "HTTPS address of the Nullify distribution service (default from the install profile, then release settings if available, then the licence or profile region)")
 	flags.StringVar(&s.g.license, "license", "", "licence bundle file ("+LicenseFileName+") (default the profile's)")
 	flags.StringVarP(&s.g.output, "output", "o", OutputText, "output format: text or json (json prints one envelope, schema "+EnvelopeSchema+")")
 	flags.BoolVar(&s.g.yes, "yes", false, "do not ask for confirmation")
