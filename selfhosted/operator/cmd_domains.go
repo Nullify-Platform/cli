@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -49,7 +50,17 @@ var errNoCertificate = errors.New("the host sent no certificate")
 // checkServedCertificates reads the certificate that each HTTPS host of the
 // release serves, whatever ends TLS there.
 func checkServedCertificates(ctx context.Context, prober NetworkProber, values *chartValues, now time.Time, r *report) {
-	checkServedCertificatesWithRoots(ctx, prober, values, now, nil, r)
+	var roots *x509.CertPool
+	transport, _ := http.DefaultTransport.(*http.Transport)
+	hasDefaultRoots := transport != nil && transport.TLSClientConfig != nil && transport.TLSClientConfig.RootCAs != nil
+	hasCABundle := values != nil && values.Advanced.Trust.CABundle != ""
+	if hasDefaultRoots || hasCABundle {
+		roots = defaultRootCAs(transport)
+		if hasCABundle {
+			roots.AppendCertsFromPEM([]byte(values.Advanced.Trust.CABundle))
+		}
+	}
+	checkServedCertificatesWithRoots(ctx, prober, values, now, roots, r)
 }
 
 func checkServedCertificatesWithRoots(ctx context.Context, prober NetworkProber, values *chartValues, now time.Time, roots *x509.CertPool, r *report) {

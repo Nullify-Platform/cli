@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -105,4 +106,36 @@ func TestStagedRingLine(t *testing.T) {
 	line := "[pod/nullify-keys-stage-a1b2c3-x/keys] ring ring-1 of JIRA_ENCRYPTION: 2 versions, current 1. Restart every workload, then run promote.\n"
 
 	require.Equal(t, []string{"JIRA_ENCRYPTION", "1"}, stagedRing.FindStringSubmatch(line)[1:])
+}
+
+func TestKeyRotationCheckRingsArraySchema(t *testing.T) {
+	r := keyRotation{purpose: "INTEGRATIONS_ENCRYPTION", from: 1}
+	require.NoError(t, r.plan())
+
+	err := r.checkRings(map[string]any{"advanced": map[string]any{"keys": map[string]any{"rings": []any{"INTEGRATIONS_ENCRYPTION"}}}})
+	require.ErrorIs(t, err, ErrInvalidOption)
+	require.ErrorContains(t, err, "AZURE_ENCRYPTION, JIRA_ENCRYPTION")
+	require.ErrorContains(t, err, "advanced.keys.rings=[INTEGRATIONS_ENCRYPTION, AZURE_ENCRYPTION, JIRA_ENCRYPTION]")
+
+	require.NoError(t, r.checkRings(map[string]any{"advanced": map[string]any{"keys": map[string]any{
+		"rings": []any{"INTEGRATIONS_ENCRYPTION", "AZURE_ENCRYPTION", "JIRA_ENCRYPTION"},
+	}}}))
+}
+
+func TestKeyRotationInterruptedPreservesContinueCommand(t *testing.T) {
+	s := &settings{kubeContext: "prod", namespace: "nullify", release: "nullify"}
+	cmd := keysRotateCommand(s)
+	r := keyRotation{
+		purpose: "PACKAGE_REGISTRY_ENCRYPTION",
+		retire:  map[string]string{"PACKAGE_REGISTRY_ENCRYPTION": "2"},
+	}
+	continueCmd := r.continueCommand(4)
+	err := &interruptedRun{
+		err:  errors.Join(ErrInterrupted, errors.New("step 4 failed")),
+		next: strings.TrimPrefix(continueCmd, "nullify selfhosted "),
+	}
+	failed := s.failed(cmd, []string{"PACKAGE_REGISTRY_ENCRYPTION"}, err)
+	var f *failure
+	require.ErrorAs(t, failed, &f)
+	require.Contains(t, f.next, "nullify selfhosted keys rotate PACKAGE_REGISTRY_ENCRYPTION --from-step 4 --retire-version PACKAGE_REGISTRY_ENCRYPTION=2 --apply")
 }

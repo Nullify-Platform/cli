@@ -131,7 +131,7 @@ func addGlobalFlags(cmd *cobra.Command, s *settings) {
 	flags.StringVar(&s.g.host, "host", "", "API address of the install, for example https://nullify.example.com/api (default the profile's)")
 	flags.StringVar(&s.g.distURL, "dist-url", "", "https address of the Nullify distribution service (default the licence region's, or the profile's)")
 	flags.StringVar(&s.g.license, "license", "", "licence bundle file ("+LicenseFileName+") (default the profile's)")
-	flags.StringVar(&s.g.output, "output", OutputText, "output format: text or json (json prints one envelope, schema "+EnvelopeSchema+")")
+	flags.StringVarP(&s.g.output, "output", "o", OutputText, "output format: text or json (json prints one envelope, schema "+EnvelopeSchema+")")
 	flags.BoolVar(&s.g.yes, "yes", false, "do not ask for confirmation")
 	flags.StringVar(&s.g.releaseKeyFile, "release-key-file", "", "release signing keys of a Nullify test install, which replace the keys of this CLI; refused with a licence that is not a Nullify test licence (default $"+EnvReleaseKeyFile+")")
 }
@@ -194,6 +194,15 @@ func wrapCommands(cmd *cobra.Command, s *settings) {
 // it captures the text, the checks and the data of the command and prints
 // one Envelope.
 func (s *settings) run(cmd *cobra.Command, args []string, run func(*cobra.Command, []string) error) error {
+	if s.opts.RootFlags != nil {
+		rootHost, rootOutput := s.opts.RootFlags()
+		if !cmd.Flags().Changed("output") && rootOutput != "" {
+			s.g.output = rootOutput
+		}
+		if !cmd.Flags().Changed("host") && rootHost != "" {
+			s.g.host = rootHost
+		}
+	}
 	switch s.g.output {
 	case OutputText, OutputJSON:
 	default:
@@ -222,6 +231,11 @@ func (s *settings) run(cmd *cobra.Command, args []string, run func(*cobra.Comman
 		}
 		if cmd.Annotations[annotationProfile] != profileSkip {
 			if err := s.applyProfile(cmd.Annotations[annotationProfile] == profileExplicit); err != nil {
+				return err
+			}
+		}
+		if s.g.host != "" && s.opts.PrepareHost != nil {
+			if err := s.opts.PrepareHost(cmd.Context(), s.g.host); err != nil {
 				return err
 			}
 		}

@@ -295,7 +295,38 @@ func resolvePersonaModeFor(serverUserType string) (auth.PersonaMode, error) {
 // selfhostedCommand returns nullify selfhosted with the token flags of the
 // root command.
 func selfhostedCommand() *cobra.Command {
-	return deployment.NewCommand(func() (string, string) { return nullifyToken, githubToken })
+	return deployment.NewCommand(
+		func() (string, string) { return nullifyToken, githubToken },
+		deployment.WithRootFlags(func() (string, string) { return host, outputFmt }),
+		deployment.WithPrepareHost(trustSavedCABundleForHost),
+	)
+}
+
+// trustSavedCABundleForHost loads the CA bundle saved at sign-in for rawHost
+// when no explicit --ca-bundle, NULLIFY_CA_BUNDLE, or managed CA bundle is set.
+func trustSavedCABundleForHost(_ context.Context, rawHost string) error {
+	path, _, err := enteredCABundle()
+	if err != nil || path != "" {
+		return err
+	}
+	if managedSettings.Present() && managedSettings.CABundle != "" {
+		return nil
+	}
+	selected, err := lib.SanitizeNullifyHost(rawHost)
+	if err != nil {
+		return nil
+	}
+	saved, err := auth.CABundleFor(selected)
+	if err != nil {
+		return fmt.Errorf("read the CA bundle saved for %s: %w", selected, err)
+	}
+	if saved == "" {
+		return nil
+	}
+	if _, err := os.Stat(saved); err != nil {
+		return fmt.Errorf("CA bundle from the sign-in to %s (give --ca-bundle with the new path to 'nullify auth login' to replace it): %w", selected, err)
+	}
+	return client.TrustCABundle(saved)
 }
 
 // Root returns the root command, with every subcommand registered.

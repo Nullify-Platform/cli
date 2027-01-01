@@ -134,7 +134,7 @@ func TestEntraRefusesTheGroupsScope(t *testing.T) {
 			require.Equal(t, tt.want, len(r.results) == 1)
 			if tt.want {
 				require.Equal(t, statusFail, r.results[0].status)
-				require.Contains(t, r.results[0].fix, "identity.scopes: [openid, email, profile]")
+				require.Contains(t, r.results[0].fix, "identity.scopes: [openid, email, profile, offline_access]")
 			}
 		})
 	}
@@ -195,11 +195,13 @@ func TestSessionScopes(t *testing.T) {
 	}{
 		{name: "entra", issuer: entra, ttl: "1h", scopes: standard, supports: offline, want: true},
 		{name: "okta", issuer: "https://acme.okta.com", ttl: "1h", scopes: standard, supports: offline, want: true},
+		{name: "google without offline_access", issuer: "https://accounts.google.com", ttl: "1h", scopes: standard, supports: standard, want: true},
+		{name: "google with offline_access", issuer: "https://accounts.google.com", ttl: "1h", scopes: offline, supports: standard},
 		{name: "keycloak gives a refresh token without the scope", issuer: "https://sso.acme.example/realms/acme", ttl: "1h", scopes: standard, supports: offline},
 		{name: "a host that only ends like okta", issuer: "https://notokta.com", ttl: "1h", scopes: standard, supports: offline},
 		{name: "a list with the scope", issuer: entra, ttl: "1h", scopes: offline, supports: offline},
 		{name: "an issuer that does not list it", issuer: entra, ttl: "1h", scopes: standard, supports: standard},
-		{name: "no list", issuer: entra, ttl: "1h", supports: offline},
+		{name: "no list uses effective default scopes", issuer: entra, ttl: "1h", supports: offline, want: true},
 		{name: "an older chart", issuer: entra, scopes: standard, supports: offline},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

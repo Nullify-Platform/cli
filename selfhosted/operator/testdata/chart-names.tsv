@@ -12,6 +12,7 @@ configmap	llm
 configmap	loki
 configmap	operator
 configmap	params
+configmap	pkgfirewall-config
 configmap	prometheus
 configmap	sandbox-dns
 configmap	task-classes

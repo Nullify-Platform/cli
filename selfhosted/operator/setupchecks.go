@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
@@ -617,18 +618,23 @@ func (c *setupCheck) checkPostgresDatabases(r *report) {
 	if c.values == nil || c.installed || !c.values.UsesExternalPostgres() || c.values.PostgreSQL.External.Provision {
 		return
 	}
-	made := c.bootstrap || c.values.PostgreSQL.External.Bootstrap.MasterSecret != ""
-	switch {
-	case made && c.values.UsesRDSIAM():
-		r.skip(check, rdsSignInNote)
+	if c.values.UsesRDSIAM() {
+		if c.bootstrap || c.values.PostgreSQL.External.Bootstrap.MasterSecret != "" {
+			r.skip(check, rdsSignInNote)
+			return
+		}
+		r.add(checkResult{check: check, status: statusFail,
+			detail: "with postgresql.external.provision false the install does not create the databases, the extensions and the roles, and stops at the migrations when they do not exist",
+			fix:    "pass --postgres-master-password (and --postgres-master-user) so that setup creates them, or pass --postgres-databases-exist when you created them"})
 		return
-	case made:
-		r.skip(check, "the bootstrap Job of the install makes them, or you made them (--postgres-databases-exist)")
+	}
+	if c.bootstrap {
+		r.skip(check, "you created the databases and roles beforehand (--postgres-databases-exist)")
 		return
 	}
 	r.add(checkResult{check: check, status: statusFail,
 		detail: "with postgresql.external.provision false the install does not create the databases, the extensions and the roles, and stops at the migrations when they do not exist",
-		fix:    "pass --postgres-master-password (and --postgres-master-user) so that setup creates them, or pass --postgres-databases-exist when you created them"})
+		fix:    "create the databases, extensions and roles beforehand and pass --postgres-databases-exist, or set postgresql.external.provision: true (--postgres-provision true)"})
 }
 
 // checkPostgres connects to an external PostgreSQL server and checks its
@@ -741,12 +747,12 @@ func (c *setupCheck) checkObjectStore(ctx context.Context, r *report) {
 		return
 	}
 	endpoint := c.a.objectStoreEndpoint()
-	if _, err := c.net.Get(ctx, endpoint); notReached(err) {
+	if err := c.getWithPrivateCA(ctx, endpoint); notReached(err) {
 		r.add(notReachedFromHere(check, endpoint, err))
 		return
 	} else if err != nil {
 		r.add(checkResult{check: check, status: statusFail, detail: fmt.Sprintf("%s does not answer from this machine: %v", endpoint, err),
-			fix: "check --object-store-endpoint or --object-store-region and the firewall rules"})
+			fix: privateCAFix(err, "check --object-store-endpoint or --object-store-region and the firewall rules")})
 		return
 	}
 	if len(c.a.objectStoreCIDRs) > 0 {
@@ -809,9 +815,12 @@ func (c *setupCheck) checkSourceControl(ctx context.Context, r *report) {
 		c.checkSourceControlTLS(ctx, r, check, target)
 		return
 	}
-	if _, err := c.net.Get(ctx, target); err != nil {
+	if err := c.getWithPrivateCA(ctx, target); notReached(err) {
+		r.add(notReachedFromHere(check, target, err))
+		return
+	} else if err != nil {
 		r.add(checkResult{check: check, status: statusFail, detail: fmt.Sprintf("%s does not answer from this machine: %v", target, err),
-			fix: "check the URL and the firewall rules"})
+			fix: privateCAFix(err, "check the URL and the firewall rules")})
 		return
 	}
 	if cidrs := splitList(c.a.scmCIDRs); len(cidrs) > 0 {
@@ -847,7 +856,10 @@ func (c *setupCheck) checkSourceControlTLS(ctx context.Context, r *report, check
 	}
 	address := net.JoinHostPort(u.Hostname(), firstNonEmpty(u.Port(), "443"))
 	config := &tls.Config{ServerName: u.Hostname(), RootCAs: pool, MinVersion: tls.VersionTLS12}
-	if err := c.net.TLS(ctx, address, config); err != nil {
+	if err := c.net.TLS(ctx, address, config); notReached(err) {
+		r.add(notReachedFromHere(check, target, err))
+		return
+	} else if err != nil {
 		r.add(checkResult{check: check, status: statusFail, detail: fmt.Sprintf("TLS connection to %s from this machine with the CA of --scm-ca-file: %v", address, err),
 			fix: "check the URL and the firewall rules, and that --scm-ca-file is the CA that signed the server certificate"})
 		return
@@ -883,6 +895,9 @@ func (c *setupCheck) aiGatewayResult(ctx context.Context, address, flag string) 
 	if err == nil {
 		_, err = getJSON(ctx, client, address, nil)
 	}
+	if notReached(err) {
+		return notReachedFromHere(check, address, err)
+	}
 	if err != nil {
 		return checkResult{check: check, status: statusFail, detail: fmt.Sprintf("%s does not answer from this machine: %v", address, err),
 			fix: privateCAFix(err, "check --"+flag+" and the firewall rules")}
@@ -891,6 +906,29 @@ func (c *setupCheck) aiGatewayResult(ctx context.Context, address, flag string) 
 		return result
 	}
 	return checkResult{check: check, status: statusPass, detail: address + " answers from this machine"}
+}
+
+func (c *setupCheck) hasPrivateCA() bool {
+	if c.a != nil && (c.a.privateCAFile != "" || c.a.scmCAFile != "") {
+		return true
+	}
+	return c.values != nil && c.values.Advanced.Trust.CABundle != ""
+}
+
+func (c *setupCheck) getWithPrivateCA(ctx context.Context, target string) error {
+	if !c.hasPrivateCA() && c.net != nil {
+		if _, isReal := c.net.(netProber); !isReal {
+			_, err := c.net.Get(ctx, target)
+			return err
+		}
+	}
+	client, err := c.privateClient()
+	if err != nil {
+		return err
+	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	_, err = getJSON(ctx, client, target, nil)
+	return err
 }
 
 func splitList(value string) []string {

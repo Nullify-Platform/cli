@@ -193,9 +193,10 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 			}
 			if !o.confirmed {
 				warning := fmt.Sprintf("Rollback replaces the databases of release %s with backup %s: the data written since the backup is lost", k.release, o.stamp)
-				if err := refuseUnconfirmed(ctx, k, in, o.yes, o.confirmRelease, warning); err != nil {
+				if err := confirmDestructive(ctx, k, in, o.yes, o.confirmRelease, warning); err != nil {
 					return err
 				}
+				o.confirmed = true
 			}
 			if err := freeStaleRevision(ctx, k, prior, o.timeout, time.Now()); err != nil {
 				return err

@@ -229,6 +229,9 @@ func (s *settings) installLicenseBundle(cmd *cobra.Command, k *kube, o licenseIn
 		if source, err = s.planAISource(cmd, k, o, claims, ai); err != nil {
 			return err
 		}
+		if source != nil && !s.g.yes && noTerminal(cmd.InOrStdin()) {
+			return fmt.Errorf("%w: without a terminal, pass --yes with --apply; nothing changed", ErrNotConfirmed)
+		}
 	}
 	if err := installLicense(cmd.Context(), k, o, bundle); err != nil {
 		return err

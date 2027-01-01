@@ -73,6 +73,10 @@ const redacted = "REDACTED"
 var credentialModes = []string{"workloadIdentity", "webIdentity", "podIdentity", "profile", "secret"}
 
 func supportBundle(ctx context.Context, k *kube, output, since string, summaryOnly bool) error {
+	return supportBundleWithOptions(ctx, k, output, since, summaryOnly, false)
+}
+
+func supportBundleWithOptions(ctx context.Context, k *kube, output, since string, summaryOnly, includeSandboxLogs bool) error {
 	if _, err := os.Stat(output); err == nil {
 		return fmt.Errorf("%w: %s", ErrOutputExists, output)
 	}
@@ -91,7 +95,7 @@ func supportBundle(ctx context.Context, k *kube, output, since string, summaryOn
 	}
 	gz := gzip.NewWriter(file)
 	archive := tar.NewWriter(gz)
-	b := &bundle{k: k, archive: archive}
+	b := &bundle{k: k, archive: archive, includeSandboxLogs: includeSandboxLogs}
 
 	var collectErr error
 	if summaryOnly {
@@ -195,10 +199,11 @@ func releaseHealthSummary(ctx context.Context, k *kube) ([]byte, error) {
 }
 
 type bundle struct {
-	k        *kube
-	archive  *tar.Writer
-	files    int
-	failures []string
+	k                  *kube
+	archive            *tar.Writer
+	includeSandboxLogs bool
+	files              int
+	failures           []string
 	// firstErr is the error of the first failure.
 	firstErr error
 	// read is true when a read of the cluster worked.
@@ -255,9 +260,29 @@ func (b *bundle) collect(ctx context.Context, since string) {
 		b.kubectl(ctx, dir+"secret-names.txt", "get", "secret", "--namespace", namespace, "--output=name")
 		b.kubectl(ctx, dir+"events.txt", "get", "events", "--namespace", namespace, "--sort-by=.lastTimestamp")
 		b.kubectl(ctx, dir+"networkpolicies.yaml", "get", "networkpolicy", "--namespace", namespace, "--output=yaml")
+		b.kubectlOptional(ctx, dir+"ingresses.yaml", "get", "ingress", "--namespace", namespace, "--output=yaml")
+		b.kubectlOptional(ctx, dir+"httproutes.yaml", "get", "httproute", "--namespace", namespace, "--output=yaml")
+		b.kubectlOptional(ctx, dir+"gateways.yaml", "get", "gateway", "--namespace", namespace, "--output=yaml")
+		b.kubectlOptional(ctx, dir+"poddisruptionbudgets.yaml", "get", "poddisruptionbudget", "--namespace", namespace, "--output=yaml")
+		b.kubectlOptional(ctx, dir+"serviceaccounts.yaml", "get", "serviceaccount", "--namespace", namespace, "--output=yaml")
 		b.podDetails(ctx, namespace, dir, since)
 	}
 	b.kubectl(ctx, "namespaces/"+k.namespace+"/config.yaml", "get", "configmap", name(k.release, "config"), "--namespace", k.namespace, "--output=yaml")
+	b.kubectlOptional(ctx, "namespaces/"+k.namespace+"/llm-config.yaml", "get", "configmap", name(k.release, "llm"), "--namespace", k.namespace, "--ignore-not-found", "--output=yaml")
+	b.kubectlOptional(ctx, "namespaces/"+k.namespace+"/operator-config.yaml", "get", "configmap", name(k.release, "operator"), "--namespace", k.namespace, "--ignore-not-found", "--output=yaml")
+	b.kubectlOptional(ctx, "namespaces/"+k.namespace+"/pkgfirewall-config.yaml", "get", "configmap", name(k.release, "pkgfirewall-config"), "--namespace", k.namespace, "--ignore-not-found", "--output=yaml")
+	maint := maintenanceName(k.release)
+	b.kubectlOptional(ctx, "namespaces/"+k.namespace+"/maintenance-configmap.yaml", "get", "configmap", maint, "--namespace", k.namespace, "--ignore-not-found", "--output=yaml")
+	b.kubectlOptional(ctx, "namespaces/"+k.namespace+"/maintenance-lease.yaml", "get", "lease", maint, "--namespace", k.namespace, "--ignore-not-found", "--output=yaml")
+	b.kubectlOptional(ctx, "namespaces/"+k.namespace+"/cnpg-clusters.yaml", "get", "clusters.postgresql.cnpg.io", "--namespace", k.namespace, "--output=yaml")
+	b.kubectlOptional(ctx, "namespaces/"+k.namespace+"/cnpg-backups.yaml", "get", "backups.postgresql.cnpg.io", "--namespace", k.namespace, "--output=yaml")
+	b.kubectlOptional(ctx, "namespaces/"+k.namespace+"/cnpg-scheduledbackups.yaml", "get", "scheduledbackups.postgresql.cnpg.io", "--namespace", k.namespace, "--output=yaml")
+	b.kubectlOptional(ctx, "namespaces/"+k.namespace+"/cnpg-objectstores.yaml", "get", "objectstores.barmancloud.cnpg.io", "--namespace", k.namespace, "--output=yaml")
+	b.kubectlOptional(ctx, "namespaces/"+k.namespace+"/certificates.yaml", "get", "certificates.cert-manager.io", "--namespace", k.namespace, "--output=yaml")
+	b.kubectlOptional(ctx, "namespaces/"+k.namespace+"/certificaterequests.yaml", "get", "certificaterequests.cert-manager.io", "--namespace", k.namespace, "--output=yaml")
+	b.kubectlOptional(ctx, "cluster/clusterissuers.yaml", "get", "clusterissuers.cert-manager.io", "--output=yaml")
+	b.kubectlOptional(ctx, "cluster/validatingadmissionpolicies.yaml", "get", "validatingadmissionpolicy", "--selector", releaseSelector(k.release), "--output=yaml")
+	b.kubectlOptional(ctx, "cluster/validatingadmissionpolicybindings.yaml", "get", "validatingadmissionpolicybinding", "--selector", releaseSelector(k.release), "--output=yaml")
 	if ctx.Err() == nil {
 		b.alerts(ctx)
 	}
@@ -278,7 +303,8 @@ func (b *bundle) podDetails(ctx context.Context, namespace, dir, since string) {
 	var pods struct {
 		Items []struct {
 			Metadata struct {
-				Name string `json:"name"`
+				Name   string            `json:"name"`
+				Labels map[string]string `json:"labels"`
 			} `json:"metadata"`
 			Status struct {
 				Phase      string `json:"phase"`
@@ -308,6 +334,9 @@ func (b *bundle) podDetails(ctx context.Context, namespace, dir, since string) {
 		}
 		if !ready {
 			b.kubectl(ctx, dir+"describe/"+pod.Metadata.Name+".txt", "describe", "pod", pod.Metadata.Name, "--namespace", namespace)
+		}
+		if !b.includeSandboxLogs && pod.Metadata.Labels["nullify.io/job-class"] != "" {
+			continue
 		}
 		containers := slices.Concat(pod.Status.InitContainers, pod.Status.Containers, pod.Status.EphemeralContainers)
 		b.podLogs(ctx, namespace, dir+"logs/"+pod.Metadata.Name, since, pod.Metadata.Name, containers)
@@ -349,6 +378,28 @@ func (b *bundle) kubectl(ctx context.Context, path string, args ...string) {
 	}
 	out, err := b.k.kubectl(ctx, args...)
 	b.addRead(path, out, err)
+}
+
+func (b *bundle) kubectlOptional(ctx context.Context, path string, args ...string) {
+	if ctx.Err() != nil {
+		return
+	}
+	out, err := b.k.kubectl(ctx, args...)
+	if err != nil {
+		msg := strings.ToLower(err.Error())
+		if strings.Contains(msg, "not found") ||
+			strings.Contains(msg, "the server doesn't have a resource type") ||
+			strings.Contains(msg, "no matches for kind") {
+			return
+		}
+		b.addRead(path, out, err)
+		return
+	}
+	if len(bytes.TrimSpace(out)) == 0 {
+		return
+	}
+	b.read = true
+	b.add(path, redactSupportBundleOutput(out))
 }
 
 // logs adds the output of readLogs.

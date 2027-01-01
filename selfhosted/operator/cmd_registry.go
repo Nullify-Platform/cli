@@ -298,7 +298,7 @@ func managedPullSecret(k *kube, values *chartValues) string {
 
 // writePullSecrets gets a registry login with the licence credential, checks
 // it and writes it to the image pull Secret secretName of each namespace that
-// exists, and to the Secrets extra. The release namespace must exist.
+// exists, and to the Secrets extra. It ensures the release namespace exists.
 func (s *settings) writePullSecrets(ctx context.Context, k *kube, values *chartValues, secretName string, namespaces []string, extra ...extraPullSecret) (PullSecretPlan, error) {
 	plan := PullSecretPlan{Secrets: []string{}}
 	token, address, err := s.registryToken(ctx, k, values)
@@ -319,7 +319,11 @@ func (s *settings) writePullSecrets(ctx context.Context, k *kube, values *chartV
 	}
 	data, annotations := credential.SecretData()
 	for _, namespace := range namespaces {
-		if namespace != k.namespace {
+		if namespace == k.namespace {
+			if err := ensureNamespace(ctx, k); err != nil {
+				return plan, err
+			}
+		} else {
 			exists, err := namespaceExists(ctx, k, namespace)
 			if err != nil {
 				return plan, err

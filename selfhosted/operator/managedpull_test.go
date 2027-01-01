@@ -35,7 +35,8 @@ func TestManagedPullValues(t *testing.T) {
 			files: map[string]any{"advanced": map[string]any{"images": map[string]any{"pullCredentials": map[string]any{"enabled": false}}}}},
 		{name: "a mirror", registry: "mirror.example.com/nullify"},
 		{name: "a pull Secret of the values", registry: "registry.example.com", pullSecret: "nullify-registry-own"},
-		{name: "the chart of --chart", registry: "registry.example.com", ownChart: "./nullify-1.0.0.tgz"},
+		{name: "the chart of --chart with cached release", registry: "registry.example.com", ownChart: "./nullify-1.0.0.tgz", want: enabled},
+		{name: "the chart of --chart with customer mirror", registry: "mirror.example.com/nullify", ownChart: "./nullify-1.0.0.tgz"},
 		{name: "an air-gapped licence", registry: "registry.example.com", connectivity: profile.Airgapped},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

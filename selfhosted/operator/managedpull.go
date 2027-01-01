@@ -31,7 +31,7 @@ const managedPullNote = "Images: the release pulls from the Nullify registry, so
 // their choice when they set the pull credentials or the pull Secrets, and a
 // release that pulls from another registry (a mirror) needs none.
 func (s *settings) managedPullValues(claims LicenseClaims, values *chartValues, files map[string]any) (map[string]any, error) {
-	if !s.installProfileFor(claims).CanCallDistribution() || s.chart != "" {
+	if !s.installProfileFor(claims).CanCallDistribution() {
 		return nil, nil
 	}
 	if _, set := valuesAt(files, pullCredentialsEnabledPath); set {
@@ -41,11 +41,17 @@ func (s *settings) managedPullValues(claims LicenseClaims, values *chartValues, 
 	if images.PullCredentials.Enabled || len(images.PullSecrets) > 0 || images.Registry == "" {
 		return nil, nil
 	}
+	host := registryHost(images.Registry)
 	m, _, err := s.cachedRelease(values.chartVersion)
 	if err != nil {
-		return nil, fmt.Errorf("read release.json of chart %s: %w", values.chartVersion, err)
-	}
-	if !m.ServesFrom(registryHost(images.Registry)) {
+		if s.chart == "" {
+			return nil, fmt.Errorf("read release.json of chart %s: %w", values.chartVersion, err)
+		}
+		if !isDistributionECRHost(host, registryHost(values.releaseRegistry)) {
+			return nil, nil
+		}
+		m = nil
+	} else if !m.ServesFrom(host) {
 		return nil, nil
 	}
 	tokenService, err := s.distributionURL(claims)
@@ -53,15 +59,49 @@ func (s *settings) managedPullValues(claims LicenseClaims, values *chartValues, 
 		return nil, err
 	}
 
-	changed, err := regionImages(claims, m, images)
-	if err != nil {
-		return nil, err
+	var changed map[string]string
+	if m != nil {
+		changed, err = regionImages(claims, m, images)
+		if err != nil {
+			return nil, err
+		}
 	}
 	pull := map[string]any{"pullCredentials": map[string]any{"enabled": true, "tokenServiceURL": tokenService}}
 	for key, value := range changed {
 		pull[key] = value
 	}
 	return map[string]any{"advanced": map[string]any{"images": pull}}, nil
+}
+
+// isDistributionECRHost reports whether host is an Amazon ECR registry in one
+// of the Nullify distribution regions and, when released is set, belongs to the
+// same AWS account as the chart's default registry.
+func isDistributionECRHost(host, released string) bool {
+	match := ecrRegistry.FindStringSubmatch(host)
+	if match == nil || match[2] != "amazonaws.com" {
+		return false
+	}
+	inRegion := false
+	for _, awsRegion := range registryRegions {
+		if match[1] == awsRegion {
+			inRegion = true
+			break
+		}
+	}
+	if !inRegion {
+		return false
+	}
+	if released != "" && released != host {
+		if !ecrRegistry.MatchString(released) {
+			return false
+		}
+		hostAccount, _, _ := strings.Cut(host, ".")
+		releasedAccount, _, _ := strings.Cut(released, ".")
+		if hostAccount != releasedAccount {
+			return false
+		}
+	}
+	return true
 }
 
 // registryRegions are the AWS regions of the Nullify registries. A licence gets a login only for the registry of

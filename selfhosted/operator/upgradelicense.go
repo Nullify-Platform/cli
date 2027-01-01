@@ -291,6 +291,20 @@ func (s *settings) reapplyLicenseValues(ctx context.Context, cmd *cobra.Command,
 		}
 	}
 	secret := firstNonEmpty(values.License.ExistingSecret, name(k.release, "license"))
+	if claims, found, claimErr := releaseLicense(ctx, k, "", secret); claimErr == nil && found {
+		wantAirgapped := InstallProfileFromLicense(claims).IsAirgapped()
+		if !wantAirgapped && values.Advanced.AirGapped {
+			o.set = append(o.set, "advanced.airGapped=false")
+			if values.Advanced.NetworkPolicy.AllowExternalEgress != nil && !*values.Advanced.NetworkPolicy.AllowExternalEgress {
+				o.set = append(o.set, "advanced.networkPolicy.allowExternalEgress=true")
+			}
+		} else if wantAirgapped && !values.Advanced.AirGapped {
+			o.set = append(o.set, "advanced.airGapped=true")
+			if values.Advanced.NetworkPolicy.AllowExternalEgress != nil && *values.Advanced.NetworkPolicy.AllowExternalEgress {
+				o.set = append(o.set, "advanced.networkPolicy.allowExternalEgress=false")
+			}
+		}
+	}
 	if err := s.followLicenseRegion(ctx, k, values, secret, &o); err != nil {
 		return fmt.Errorf("%s: %w", fix, err)
 	}

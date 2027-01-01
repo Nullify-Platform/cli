@@ -46,6 +46,9 @@ type VersionReport struct {
 	// that this CLI trusts. It is empty when the CLI has no key, and then the
 	// CLI accepts no release.
 	ReleaseKeys []string `json:"releaseKeys"`
+	// VulnDataKeys are the SHA-256 fingerprints of the vulnerability data
+	// signing keys that this CLI trusts.
+	VulnDataKeys []string `json:"vulnDataKeys,omitempty"`
 	// Verdict is ok, update-available, cli-update-required,
 	// unsupported-facts, no-release-keys or unknown.
 	Verdict  string   `json:"verdict"`
@@ -117,6 +120,7 @@ func (s *settings) versionReport(cmd *cobra.Command) (VersionReport, error) {
 	}
 	if err == nil {
 		report.ReleaseKeys = fingerprints(keys.For(trust.PurposeRelease))
+		report.VulnDataKeys = fingerprints(keys.For(trust.PurposeVulnData))
 		if cache, err := s.releaseCache(); err == nil {
 			if index, err := cache.Index(keys, s.now()); err == nil {
 				if entry, ok := index.Latest(); ok && (report.Latest == "" || release.Compare(entry.Version, report.Latest) > 0) {

@@ -386,6 +386,7 @@ func updateNotesCommand(s *settings) *cobra.Command {
 			}
 
 			result := UpdateNotes{indexOrigin: checked.indexOrigin, From: from, To: to, Releases: []ReleaseNotes{}}
+			var missing []string
 			for _, entry := range entries {
 				m, err := cache.Manifest(keys, s.now(), entry.Version)
 				if errors.Is(err, release.ErrNotCached) && checked.channel != nil {
@@ -393,6 +394,10 @@ func updateNotesCommand(s *settings) *cobra.Command {
 					if downloaded, err = checked.channel.Download(cmd.Context(), entry.Version); err == nil {
 						m = downloaded.Manifest
 					}
+				}
+				if errors.Is(err, release.ErrNotCached) {
+					missing = append(missing, entry.Version)
+					continue
 				}
 				if err != nil {
 					return fmt.Errorf("read release %s: %w", entry.Version, err)
@@ -403,6 +408,12 @@ func updateNotesCommand(s *settings) *cobra.Command {
 				}
 				notes.SecurityFix = entry.SecurityFix
 				result.Releases = append(result.Releases, notes)
+			}
+			if len(result.Releases) == 0 && len(missing) > 0 {
+				return fmt.Errorf("read release %s: %w", missing[0], release.ErrNotCached)
+			}
+			if len(missing) > 0 {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "nullify selfhosted: warning: release notes for %s are not in the local cache and were skipped\n", strings.Join(missing, ", "))
 			}
 			return emit(cmd, result, func(w io.Writer) error { return printNotes(w, result) })
 		},

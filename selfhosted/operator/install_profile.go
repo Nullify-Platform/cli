@@ -229,12 +229,17 @@ func installProfileFromFacts(facts chartFacts) InstallProfile {
 	}
 }
 
-// InstallProfile returns the deployment profile derived from the chart facts.
+// InstallProfile returns the deployment profile derived from the chart facts
+// and air-gapped setting.
 func (v *chartValues) InstallProfile() InstallProfile {
 	if v == nil {
 		return InstallProfile{}
 	}
-	return installProfileFromFacts(v.facts)
+	p := installProfileFromFacts(v.facts)
+	if v.Advanced.AirGapped {
+		p.Connectivity = ConnectivityAirgapped
+	}
+	return p
 }
 
 // IsAirgapped reports whether the install runs offline without calls to Nullify.

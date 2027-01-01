@@ -16,7 +16,11 @@ func (c *setupCheck) checkAIKeyInputs(ctx context.Context, r *report) {
 		return
 	}
 	catalog := c.k.catalog()
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client, err := c.privateClient()
+	if err != nil {
+		client = &http.Client{Timeout: probeTimeout}
+	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	for _, provider := range c.values.AI.Providers {
 		ref := provider.Auth.APIKeySecret
 		if ref.Name != aiSecret {

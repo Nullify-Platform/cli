@@ -213,24 +213,68 @@ func (q *aiKeyRequest) worksWithoutKey(ctx context.Context, client *http.Client)
 	return err == nil && status == http.StatusOK
 }
 
-// aiKeyClient is the HTTP client of the key checks. It uses the proxy of this
-// machine and trusts the system roots and the CA of advanced.trust.caConfigMap.
-func aiKeyClient(ctx context.Context, k *kube, values *chartValues) *http.Client {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	if name := values.Advanced.Trust.CAConfigMap; name != "" {
+// defaultRootCAs returns a clone of the RootCAs configured on transport (such as
+// from --ca-bundle or NULLIFY_CA_BUNDLE), else the system certificate pool.
+func defaultRootCAs(transport *http.Transport) *x509.CertPool {
+	if transport != nil && transport.TLSClientConfig != nil && transport.TLSClientConfig.RootCAs != nil {
+		return transport.TLSClientConfig.RootCAs.Clone()
+	}
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		return x509.NewCertPool()
+	}
+	return pool
+}
+
+// appendClusterTrustRoots appends PEM certificates from advanced.trust.caBundle
+// and all .crt and .pem keys in advanced.trust.caConfigMap to pool.
+func appendClusterTrustRoots(ctx context.Context, k *kube, values *chartValues, pool *x509.CertPool) bool {
+	if values == nil {
+		return false
+	}
+	added := false
+	if bundle := values.Advanced.Trust.CABundle; bundle != "" {
+		if pool.AppendCertsFromPEM([]byte(bundle)) {
+			added = true
+		}
+	}
+	if name := values.Advanced.Trust.CAConfigMap; name != "" && k != nil {
 		var configMap struct {
 			Data map[string]string `json:"data"`
 		}
-		pool, err := x509.SystemCertPool()
-		if err != nil {
-			pool = x509.NewCertPool()
-		}
-		if k.getJSON(ctx, &configMap, "configmap", name) == nil && pool.AppendCertsFromPEM([]byte(configMap.Data["ca.crt"])) {
-			transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+		if k.getJSON(ctx, &configMap, "configmap", name) == nil {
+			for _, key := range sortedKeys(configMap.Data) {
+				if (strings.HasSuffix(key, ".crt") || strings.HasSuffix(key, ".pem")) && pool.AppendCertsFromPEM([]byte(configMap.Data[key])) {
+					added = true
+				}
+			}
 		}
 	}
+	return added
+}
+
+// clusterTrustTransport clones http.DefaultTransport (preserving any --ca-bundle
+// roots) and adds certificates from advanced.trust.caBundle and caConfigMap.
+func clusterTrustTransport(ctx context.Context, k *kube, values *chartValues) *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	pool := defaultRootCAs(transport)
+	if appendClusterTrustRoots(ctx, k, values, pool) {
+		config := &tls.Config{MinVersion: tls.VersionTLS12}
+		if transport.TLSClientConfig != nil {
+			config = transport.TLSClientConfig.Clone()
+		}
+		config.RootCAs = pool
+		transport.TLSClientConfig = config
+	}
+	return transport
+}
+
+// aiKeyClient is the HTTP client of the key checks. It uses the proxy of this
+// machine and trusts the system roots, --ca-bundle, and the CAs of
+// advanced.trust.caBundle and advanced.trust.caConfigMap.
+func aiKeyClient(ctx context.Context, k *kube, values *chartValues) *http.Client {
 	return &http.Client{
-		Transport:     transport,
+		Transport:     clusterTrustTransport(ctx, k, values),
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }

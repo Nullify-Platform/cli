@@ -49,6 +49,7 @@ var valuesAnswers = append([]valuesAnswer{
 	scalarAnswer("identity-mode", "identity.mode"),
 	scalarAnswer("oidc-issuer", "identity.issuerURL"),
 	scalarAnswer("oidc-client-id", "identity.clientId"),
+	scalarAnswer("google-domain", "identity.requiredClaims.hd"),
 	{flag: "dex-github-org", path: "identity.dex.connectors", read: dexGitHubOrg},
 	{flag: "gitlab-signin-client-id", path: "identity.dex.connectors", read: dexGitLabClientID},
 	scalarAnswer("github-base-url", "github.baseURL"),
@@ -501,6 +502,11 @@ func (a *answers) prefillFromValues(values map[string]any) {
 	a.temporalUser, _ = temporalUser.(string)
 	temporalSecret, _ := valuesAt(values, "advanced.temporal.postgresql.existingSecret")
 	a.temporalSecret, _ = temporalSecret.(string)
+	if createBuckets, ok := valuesAt(values, "objectStore.external.createBuckets"); ok {
+		if b, isBool := createBuckets.(bool); isBool {
+			a.storeCreateBuckets = &b
+		}
+	}
 	fields := a.answerFields()
 	for _, entry := range valuesAnswers {
 		value, ok := entry.read(values)

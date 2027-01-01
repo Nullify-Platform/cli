@@ -85,6 +85,13 @@ func diagnoseCommand(s *settings) *cobra.Command {
 			}
 			ctx, stop := interruptible(cmd.Context())
 			defer stop()
+			if values, _, err := installedValues(ctx, k); err == nil {
+				k = k.withJobs(values)
+			} else if jobs := jobsNamespaceOf(ctx, k); jobs != k.namespace {
+				copyK := *k
+				copyK.jobsNamespace = jobs
+				k = &copyK
+			}
 			checksErr := healthCheck(ctx, k)
 			if interruption(ctx) != nil {
 				return checksErr
@@ -115,6 +122,35 @@ func diagnose(ctx context.Context, k *kube, since time.Time, logLines int) Diagn
 	if pods, err := releasePods(ctx, k); err != nil {
 		diagnosis.Errors = append(diagnosis.Errors, "read the pods: "+err.Error())
 	} else {
+		seen := map[string]bool{}
+		for _, p := range pods.Items {
+			seen[p.Metadata.Namespace+"/"+p.Metadata.Name] = true
+		}
+		jobNamespaces := []string{}
+		if k.jobsNamespace != "" {
+			jobNamespaces = append(jobNamespaces, k.jobsNamespace)
+		}
+		recipeNS := k.namespace + "-recipe-sandbox"
+		if !slices.Contains(jobNamespaces, recipeNS) && recipeNS != k.namespace {
+			if _, nsErr := k.kubectl(ctx, "get", "namespace", recipeNS, "--output=name"); nsErr == nil {
+				jobNamespaces = append(jobNamespaces, recipeNS)
+			}
+		}
+		for _, ns := range jobNamespaces {
+			var jobPods podList
+			if err := k.in(ns).getJSON(ctx, &jobPods, "pods", "--selector", jobOwnerLabel+"="+k.release); err == nil {
+				for _, p := range jobPods.Items {
+					if p.Metadata.Namespace == "" {
+						p.Metadata.Namespace = ns
+					}
+					key := p.Metadata.Namespace + "/" + p.Metadata.Name
+					if !seen[key] {
+						seen[key] = true
+						pods.Items = append(pods.Items, p)
+					}
+				}
+			}
+		}
 		diagnosis.Pods = podProblems(ctx, k, pods, logLines)
 	}
 	events, err := releaseEvents(ctx, k, since, true)
@@ -181,7 +217,7 @@ func containerLog(ctx context.Context, k *kube, p pod, container string, logLine
 	if err != nil {
 		return nil, err
 	}
-	return lines(bytes.TrimSpace([]byte(redact.Text(string(out))))), nil
+	return lines(bytes.TrimSpace(redactBundleOutput(out))), nil
 }
 
 // failingContainer returns the container whose log says why the Pod is not
@@ -326,22 +362,58 @@ func rolloutCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			out, err := k.kubectlIn(cmd.Context(), "get", "deployment,statefulset,daemonset", "--selector", releaseSelector(k.release), "--output=name")
-			if err != nil {
-				return err
+			ctx, stop := interruptible(cmd.Context())
+			defer stop()
+			waitTimeout := timeout
+			if !cmd.Flags().Changed("timeout") {
+				if envTimeout := settingFromEnv(s.timeout, "K8S_TIMEOUT", ""); envTimeout != "" {
+					if parsed, parseErr := time.ParseDuration(envTimeout); parseErr == nil && parsed > 0 {
+						waitTimeout = parsed
+					}
+				}
+			}
+			namespaces := []string{k.namespace}
+			if jobs := jobsNamespaceOf(ctx, k); jobs != "" && jobs != k.namespace {
+				namespaces = append(namespaces, jobs)
 			}
 			r := &report{out: cmd.OutOrStdout(), table: true}
 			defer r.flush()
-			workloads := strings.Fields(string(out))
+			type targetWorkload struct {
+				namespace string
+				name      string
+			}
+			var workloads []targetWorkload
+			for _, ns := range namespaces {
+				out, err := k.in(ns).kubectlIn(ctx, "get", "deployment,statefulset,daemonset", "--selector", releaseSelector(k.release), "--output=name")
+				if err != nil {
+					if ns != k.namespace {
+						continue
+					}
+					return err
+				}
+				for _, w := range strings.Fields(string(out)) {
+					workloads = append(workloads, targetWorkload{namespace: ns, name: w})
+				}
+			}
 			if len(workloads) == 0 {
 				r.fail("rollout", "release "+k.release+" has no workloads in namespace "+k.namespace)
 			}
 			for _, workload := range workloads {
-				if _, err := k.kubectlIn(cmd.Context(), "rollout", "status", workload, "--timeout="+timeout.String()); err != nil {
-					r.add(checkResult{check: workload, status: statusFail, detail: err.Error(), fix: "nullify selfhosted diagnose"})
+				if err := checksInterrupted(ctx); err != nil {
+					return err
+				}
+				checkName := workload.name
+				if workload.namespace != k.namespace {
+					checkName = workload.namespace + "/" + workload.name
+				}
+				if _, err := k.in(workload.namespace).kubectlIn(ctx, "rollout", "status", workload.name, "--timeout="+waitTimeout.String()); err != nil {
+					if interruptErr := checksInterrupted(ctx); interruptErr != nil {
+						return interruptErr
+					}
+					r.add(checkResult{check: checkName, status: statusFail, detail: err.Error(), fix: "nullify selfhosted diagnose"})
 					continue
 				}
-				r.pass(workload, "rolled out")
+				r.pass(checkName, "rolled out")
 			}
 			return r.result()
 		},
@@ -397,7 +469,7 @@ func (s *settings) watchHealth(ctx context.Context, cmd *cobra.Command, k *kube,
 			if interruption(ctx) != nil {
 				return nil
 			}
-			envelope := run.envelope(s.commandName(cmd), err)
+			envelope := run.envelope(s.commandName(cmd), s.failed(cmd, nil, err))
 			envelope.Data = map[string]string{"checkedAt": s.now().UTC().Format(time.RFC3339)}
 			if err := writeEnvelope(sink.stdout, envelope); err != nil {
 				return err

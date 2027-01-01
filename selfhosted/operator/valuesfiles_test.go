@@ -89,7 +89,7 @@ func setupWithFlags(t *testing.T, responses []response, args ...string) *setupRu
 
 var eksAnswerFlags = []string{
 	"--domain", "acme.example", "--tls-mode", "upstream", "--ai-providers", "fireworks", "--fireworks-api-key", "fw-key",
-	"--dex-github-org", "acme", "--github-app-id", "1", "--github-client-id", "Iv1", "--github-owner-id", "2",
+	"--dex-github-org", "acme", "--github-app-id", "1", "--github-client-id", "Iv1", "--github-owner-id", "2", "--github-installation-id", "101",
 	"--github-private-key", "file:app.pem", "--github-webhook-secret", "hook", "--github-client-secret", "client",
 	"--admin-email", "admin@acme.example", "--kube-api-cidrs", "10.0.0.1/32", "--postgres-temporal-password", "temporal",
 }
@@ -139,7 +139,7 @@ func TestSetupMakesTheSecretOfAChangedAnswer(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 	appKey := encodeRSAKeyPEM(t, key)
-	flags := append(slices.Clone(eksAnswerFlags), "--github-app-slug", "nullify", "--github-owner-type", "Organization", "--github-installation-id", "101")
+	flags := append(slices.Clone(eksAnswerFlags), "--github-app-slug", "nullify", "--github-owner-type", "Organization")
 	flags[slices.Index(flags, "--github-private-key")+1] = "file:" + writeRSAKey(t, key)
 	made := []response{
 		secretGetResponse(githubAppSecret, map[string]string{"private-key": appKey, "webhook-secret": "hook", "client-secret": "client"}),

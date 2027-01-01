@@ -87,12 +87,15 @@ func (s *settings) clusterIsAirgapped(ctx context.Context, cmd *cobra.Command) (
 // releaseIsAirgapped reports whether the installed release never calls Nullify.
 // A cluster without the release has no air-gapped release.
 func releaseIsAirgapped(ctx context.Context, k *kube) (bool, error) {
-	_, raw, err := installedValues(ctx, k)
+	values, raw, err := installedValues(ctx, k)
 	if helmKnowsNoRelease(err) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("find out whether the release is air-gapped: %w", err)
+	}
+	if values.Advanced.AirGapped {
+		return true, nil
 	}
 	mode, _ := lookupValue(raw, []string{"billing", "mode"})
 	return mode == string(BillingModeOffline), nil
@@ -857,7 +860,14 @@ func maintenanceCommand(s *settings) *cobra.Command {
 						}
 						_, _ = fmt.Fprintf(k.stdout, "dry run: would %s of release %s. Add --apply\n", preview, k.release)
 					} else if err := run(cmd.Context(), k, s.timeoutValue()); err != nil {
-						return nil, err
+						if !isOutcome(err) {
+							return nil, err
+						}
+						state, stateErr := readMaintenanceState(cmd.Context(), k)
+						if stateErr != nil {
+							return nil, err
+						}
+						return map[string]any{"apply": apply, "maintenance": state}, err
 					}
 					state, err := readMaintenanceState(cmd.Context(), k)
 					return map[string]any{"apply": apply, "maintenance": state}, err

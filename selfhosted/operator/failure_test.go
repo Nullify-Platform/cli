@@ -158,7 +158,8 @@ func TestFailuresOfACommand(t *testing.T) {
 		{name: "a rolled back upgrade that a check failed", err: errors.Join(ErrRolledBack, ErrChecksFailed), code: "rolled-back", exit: 1, next: "nullify selfhosted health" + target},
 		{name: "a backup of another install", err: fmt.Errorf("%w: the backup is of install a", ErrSecretConflict), code: "secret-conflict", exit: ExitFailed},
 		{name: "a rollback that was not made", err: errors.Join(ErrNoAutoRollback, ErrTimeout), code: "not-rolled-back", exit: 1, next: "nullify selfhosted maintenance status" + target},
-		{name: "no confirmation", err: wrap(ErrNotConfirmed), code: "confirmation-needed", exit: 5, next: "nullify selfhosted upgrade" + target + " --to 1.2.3"},
+		{name: "no confirmation", err: wrap(ErrNotConfirmed), code: "confirmation-needed", exit: 5, next: "nullify selfhosted upgrade --apply" + target + " --to 1.2.3 --yes"},
+		{name: "not confirmable", err: wrap(ErrNotConfirmable), code: "confirmation-needed", exit: 5, next: "nullify selfhosted upgrade" + target + " --to 1.2.3"},
 		{name: "an unreachable cluster in an upgrade that keeps the lock", err: errors.Join(ErrClusterUnreachable, wrap(ErrMaintenanceKept)), code: "maintenance-kept", exit: ExitFailed, next: "nullify selfhosted maintenance status" + target},
 		{name: "an interrupted upgrade that keeps the lock", err: errors.Join(ErrInterrupted, wrap(ErrMaintenanceKept)), code: "interrupted", exit: ExitFailed, next: "nullify selfhosted maintenance status" + target},
 		{name: "a cluster that does not answer", err: wrap(ErrClusterUnreachable), code: "cluster-unreachable", exit: 3, retrySafe: true, next: "kubectl --context west cluster-info"},
@@ -319,7 +320,7 @@ func TestTheNextCommandHidesSettings(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var got *failure
-			require.ErrorAs(t, s.failed(cmd, []string{tt.arg}, ErrNotConfirmed), &got)
+			require.ErrorAs(t, s.failed(cmd, []string{tt.arg}, ErrNotConfirmable), &got)
 
 			require.Equal(t, tt.want, got.next)
 		})

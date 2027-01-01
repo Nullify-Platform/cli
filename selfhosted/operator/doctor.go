@@ -39,7 +39,7 @@ var guestKeyPattern = regexp.MustCompile(`^[A-Za-z0-9]{32,}\n?$`)
 // NetworkPolicy whenever they run. The Amazon VPC CNI is not one: its network
 // policy agent runs in every aws-node Pod but enforces only with
 // enableNetworkPolicy on (vpcCNI).
-var enforcingCNIs = []string{"calico", "cilium", "antrea", "weave-net", "kube-router", "azure-npm", "anetd", "canal"}
+var enforcingCNIs = []string{"calico", "cilium", "antrea", "weave-net", "kube-router", "azure-npm", "anetd", "canal", "ovnkube"}
 
 // nonEnforcingCNIs are network plugins that ignore NetworkPolicy.
 var nonEnforcingCNIs = []string{"kube-flannel", "flannel"}
@@ -812,7 +812,7 @@ func checkRuntimeClasses(ctx context.Context, k *kube, values *chartValues, r *r
 			fix := missingObjectFix(k, class.option, "runtimeclass", class.name)
 			if class.name == sandboxClass {
 				fix = firstNonEmpty(setupOf(values.Platform).sandboxSetup, fix) +
-					". An install with ai.enabled, features.sca, features.containers and features.autofix false needs no sandbox"
+					". An install with ai.enabled, features.sca, features.containers, features.autofix and features.agents false needs no sandbox"
 			}
 			r.add(checkResult{check: class.option, status: statusFail, detail: "RuntimeClass " + class.name + " does not exist", fix: fix})
 		case class.requireVM && slices.Contains(gvisorHandlers, string(handler)):
@@ -865,8 +865,12 @@ func checkLoadBalancers(ctx context.Context, k *kube, values *chartValues, r *re
 }
 
 func checkIngress(ctx context.Context, k *kube, values *chartValues, r *report) {
-	if class := values.ingressClass(k.catalog()); values.Ingress.Mode == "ingress" && class != "" && exists(ctx, k, r, "ingress.className", "ingressclass", class, false) {
-		r.pass("ingress.className", "IngressClass "+class+" exists")
+	if class := values.ingressClass(k.catalog()); values.Ingress.Mode == "ingress" && class != "" {
+		if class == "gce" || class == "gce-internal" {
+			r.skip("ingress.className", class+" uses the built-in GKE ingress controller annotation without an IngressClass object")
+		} else if exists(ctx, k, r, "ingress.className", "ingressclass", class, false) {
+			r.pass("ingress.className", "IngressClass "+class+" exists")
+		}
 	}
 	if issuer := values.TLS.CertManagerIssuer; values.routed() && values.TLS.Mode == "certManager" {
 		if issuer == "" {

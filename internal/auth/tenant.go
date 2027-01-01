@@ -150,6 +150,10 @@ func ListInstallOrgs(ctx context.Context, host, token string) (OrgList, error) {
 
 // fetchInstallOrgs also returns the organization that token belongs to.
 func fetchInstallOrgs(ctx context.Context, host, token string) (orgs []Org, current Org, err error) {
+	return fetchInstallOrgsWithFallback(ctx, host, token, nil)
+}
+
+func fetchInstallOrgsWithFallback(ctx context.Context, host, token string, fallbackQuery map[string]string) (orgs []Org, current Org, err error) {
 	var out struct {
 		Tenants []struct {
 			ID              string            `json:"id"`
@@ -163,12 +167,16 @@ func fetchInstallOrgs(ctx context.Context, host, token string) (orgs []Org, curr
 	}
 
 	for _, tenant := range out.Tenants {
-		key := orgKey("", tenant.QueryParameters)
+		params := tenant.QueryParameters
+		if len(params) == 0 && tenant.Current {
+			params = fallbackQuery
+		}
+		key := orgKey("", params)
 		if key == "" || tenant.ID == "" {
 			continue
 		}
 		org := Org{
-			Name: tenant.DisplayName, Provider: providerOf(key), Key: key, ID: tenant.QueryParameters[key],
+			Name: tenant.DisplayName, Provider: providerOf(key), Key: key, ID: params[key],
 			Tenant: tenant.ID, Host: strings.ToLower(apiHost(host)),
 		}
 		orgs = append(orgs, org)
@@ -187,7 +195,7 @@ func loginInstall(ctx context.Context, host, name string, feed *LoginInput, opts
 		if err != nil {
 			return nil, Org{}, err
 		}
-		orgs, org, err := fetchInstallOrgs(ctx, host, tokenResp.AccessToken)
+		orgs, org, err := fetchInstallOrgsWithFallback(ctx, host, tokenResp.AccessToken, tokenResp.QueryParameters)
 		if err != nil {
 			return nil, Org{}, fmt.Errorf("signed in, but could not list the organizations on %s: %w", host, err)
 		}

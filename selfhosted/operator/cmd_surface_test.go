@@ -119,14 +119,17 @@ func TestProfileFillsTheClusterSettings(t *testing.T) {
 	require.NoError(t, err)
 
 	calls := fakeTools(t, []response{
-		{match: "kubectl --context * get deployment,statefulset,daemonset *", out: "deployment.apps/acme-api\n"},
+		{match: "kubectl --context prod-ctx --namespace team get deployment,statefulset,daemonset *", out: "deployment.apps/acme-api\n"},
+		{match: "kubectl --context prod-ctx --namespace team-jobs get deployment,statefulset,daemonset *", out: ""},
 	})
 	out, _, err := runSelfhosted(t, Options{}, "rollout", "status", "--output", "json")
 	require.NoError(t, err)
 	e := decodeEnvelope(t, out)
 	require.Equal(t, []Check{{Check: "deployment.apps/acme-api", Status: statusPass, Detail: "rolled out"}}, e.Checks)
 	require.Equal(t, []string{
+		"helm --kube-context prod-ctx --namespace team get values acme --all --output json",
 		"kubectl --context prod-ctx --namespace team get deployment,statefulset,daemonset --selector app.kubernetes.io/instance=acme --output=name",
+		"kubectl --context prod-ctx --namespace team-jobs get deployment,statefulset,daemonset --selector app.kubernetes.io/instance=acme --output=name",
 		"kubectl --context prod-ctx --namespace team rollout status deployment.apps/acme-api --timeout=10m0s",
 	}, loggedCalls(t, calls))
 
@@ -134,7 +137,11 @@ func TestProfileFillsTheClusterSettings(t *testing.T) {
 	calls = fakeTools(t, nil)
 	_, _, err = runSelfhosted(t, Options{}, "rollout", "status", "--kube-context", "flag-ctx")
 	require.ErrorIs(t, err, ErrChecksFailed)
-	require.Equal(t, []string{"kubectl --context flag-ctx --namespace from-env get deployment,statefulset,daemonset --selector app.kubernetes.io/instance=nullify --output=name"}, loggedCalls(t, calls))
+	require.Equal(t, []string{
+		"helm --kube-context flag-ctx --namespace from-env get values nullify --all --output json",
+		"kubectl --context flag-ctx --namespace from-env get deployment,statefulset,daemonset --selector app.kubernetes.io/instance=nullify --output=name",
+		"kubectl --context flag-ctx --namespace from-env-jobs get deployment,statefulset,daemonset --selector app.kubernetes.io/instance=nullify --output=name",
+	}, loggedCalls(t, calls))
 }
 
 func TestApplyProfile(t *testing.T) {
@@ -279,7 +286,7 @@ func TestVersionVerdicts(t *testing.T) {
 	require.NoError(t, err)
 	var report VersionReport
 	dataOf(t, decodeEnvelope(t, out), &report)
-	require.Equal(t, VersionReport{CLI: "0.50.0", Installed: "1.1.0", Source: planeAPI, Latest: "1.2.0", ReleaseKeys: []string{f.signer.key.Fingerprint}, Verdict: VerdictUpdateAvailable}, report)
+	require.Equal(t, VersionReport{CLI: "0.50.0", Installed: "1.1.0", Source: planeAPI, Latest: "1.2.0", ReleaseKeys: []string{f.signer.key.Fingerprint}, VulnDataKeys: []string{f.signer.key.Fingerprint}, Verdict: VerdictUpdateAvailable}, report)
 
 	f.cacheRelease(t, "1.1.0")
 	opts.CLIVersion = "0.39.0"
@@ -1242,7 +1249,7 @@ func TestLogsFlags(t *testing.T) {
 func TestFileFlagsHaveNoShorthand(t *testing.T) {
 	testHome(t)
 	_, _, err := runSelfhosted(t, Options{}, "support-bundle", "-o", "x.tgz")
-	require.ErrorContains(t, err, "unknown shorthand flag: 'o'")
+	require.ErrorContains(t, err, "use text or json")
 	group := New(Options{})
 	for path, flag := range map[string]string{"install": "values-output", "config init": "values-output", "support-bundle": "file", "license usage export": "file"} {
 		cmd, _, err := group.Find(strings.Fields(path))
@@ -1381,6 +1388,9 @@ func TestUnknownSubcommandsExitNonZero(t *testing.T) {
 
 func TestVersionWithoutReleaseKeys(t *testing.T) {
 	testHome(t)
+	emptyKeyFile := filepath.Join(t.TempDir(), "empty-keys.pem")
+	require.NoError(t, os.WriteFile(emptyKeyFile, nil, 0o600))
+	t.Setenv(EnvReleaseKeyFile, emptyKeyFile)
 	fakeTools(t, []response{{match: "kubectl * get configmap nullify-operator -o json", out: `{"data":{"facts.json":"{\"version\":\"1.2.0\",\"factsSchema\":3}"}}`}})
 
 	out, _, err := runSelfhosted(t, Options{}, "version", "--kube-context", "c", "--output", "json")
@@ -1389,7 +1399,22 @@ func TestVersionWithoutReleaseKeys(t *testing.T) {
 	dataOf(t, decodeEnvelope(t, out), &report)
 	require.Equal(t, "1.2.0", report.Installed)
 	require.Empty(t, report.ReleaseKeys)
+	require.Empty(t, report.VulnDataKeys)
 	require.Equal(t, VerdictNoReleaseKeys, report.Verdict)
 	require.NotEmpty(t, report.Problems)
 	require.Contains(t, report.Problems[0], "no Nullify release signing key")
+}
+
+func TestVersionWithEmbeddedReleaseKeys(t *testing.T) {
+	testHome(t)
+	fakeTools(t, []response{{match: "kubectl * get configmap nullify-operator -o json", out: `{"data":{"facts.json":"{\"version\":\"1.2.0\",\"factsSchema\":3}"}}`}})
+
+	out, _, err := runSelfhosted(t, Options{}, "version", "--kube-context", "c", "--output", "json")
+	require.NoError(t, err)
+	var report VersionReport
+	dataOf(t, decodeEnvelope(t, out), &report)
+	require.Equal(t, "1.2.0", report.Installed)
+	require.NotEmpty(t, report.ReleaseKeys)
+	require.NotEmpty(t, report.VulnDataKeys)
+	require.Equal(t, VerdictOK, report.Verdict)
 }
