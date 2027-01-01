@@ -21,6 +21,11 @@ func renderedRelease(t *testing.T, values map[string]any) []response {
 	t.Helper()
 	facts := mustJSON(t, map[string]any{"version": "1.2.0", "factsSchema": 3, "values": values,
 		"requiredSecretKeys": map[string][]string{"nullify-generated": {"integrations-encryption-key", "job-token-key"}}})
+	return renderedReleaseWithFacts(t, facts)
+}
+
+func renderedReleaseWithFacts(t *testing.T, facts []byte) []response {
+	t.Helper()
 	return []response{
 		{match: "helm*list*", out: "[]"},
 		{match: "helm*", exit: 1, stderr: "Error: release: not found"},
@@ -108,6 +113,36 @@ func TestTheChartPublishesTheValuesThatTheCLIReads(t *testing.T) {
 	}
 
 	require.ElementsMatch(t, sortedKeys(notPublished), missing)
+}
+
+func TestGitHubCreateUsesPublicURLsPublishedByTheChart(t *testing.T) {
+	facts := mustJSON(t, map[string]any{
+		"version":     "1.2.0",
+		"factsSchema": 3,
+		"values": map[string]any{
+			"ingress":  map[string]any{"mode": "none"},
+			"webhooks": "relay",
+		},
+		"publicURL": map[string]string{
+			"ui":   "https://portal.acme.example:8443",
+			"api":  "https://portal.acme.example:8443/api",
+			"blob": "https://files.acme.example",
+			"dex":  "https://login.acme.example:9443",
+		},
+	})
+	fakeTools(t, renderedReleaseWithFacts(t, facts))
+
+	values, err := loadGitHubCommandValues(t.Context(), testKube(), &settings{})
+	require.NoError(t, err)
+	require.NotNil(t, values)
+	require.True(t, values.published)
+
+	cfg, err := resolveGitHubCreateConfig(&githubCreateOptions{name: "Nullify"}, values)
+	require.NoError(t, err)
+	manifest := buildGitHubAppManifest(cfg, "")
+	require.Equal(t, "https://portal.acme.example:8443", manifest.URL)
+	require.Equal(t, "https://portal.acme.example:8443/api/core/github/webhook", manifest.HookAttributes.URL)
+	require.Equal(t, []string{"https://login.acme.example:9443/dex/callback"}, manifest.CallbackURLs)
 }
 
 // errorText returns the text of err, or nothing.
