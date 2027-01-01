@@ -832,24 +832,49 @@ func TestDistributionClientPolicy(t *testing.T) {
 			require.Equal(t, tt.wantClient, client != nil)
 			if tt.wantClient {
 				require.True(t, client.PreferRegistryReplica)
+				require.False(t, client.DisableRegistryReplica)
 			}
 		})
 	}
 
-	t.Run("matches managed pull registry region when release values set it", func(t *testing.T) {
-		euValues := &chartValues{}
-		euValues.Advanced.Images.PullCredentials.Enabled = true
-		euValues.Advanced.Images.Registry = "123456789012.dkr.ecr.eu-central-1.amazonaws.com/nullify"
-		auValues := &chartValues{}
-		auValues.Advanced.Images.PullCredentials.Enabled = true
-		auValues.Advanced.Images.Registry = "123456789012.dkr.ecr.ap-southeast-2.amazonaws.com/nullify"
+	const (
+		primary = "123456789012.dkr.ecr.ap-southeast-2.amazonaws.com/nullify"
+		replica = "123456789012.dkr.ecr.eu-central-1.amazonaws.com/nullify"
+	)
+	for _, tt := range []struct {
+		name        string
+		saved       profile.Install
+		claims      LicenseClaims
+		registry    string
+		managed     bool
+		wantReplica bool
+	}{
+		{name: "EU profile without a licence region", saved: profile.Install{Region: "eu"}, wantReplica: true},
+		{name: "US profile through a proxy", saved: profile.Install{Region: "us", DistURL: "https://proxy.example.com"}, wantReplica: true},
+		{name: "managed pulls without a registry pin", saved: profile.Install{Region: "us"}, managed: true, wantReplica: true},
+		{name: "AU profile", saved: profile.Install{Region: "au"}},
+		{name: "no region despite a regional URL", saved: profile.Install{DistURL: "https://distribution.eu.nullify.ai"}},
+		{name: "licence region overrides the profile", saved: profile.Install{Region: "eu"}, claims: LicenseClaims{Region: "au"}},
+		{name: "managed primary overrides the licence", claims: connected, registry: primary, managed: true},
+		{name: "managed primary overrides the profile", saved: profile.Install{Region: "us"}, registry: primary, managed: true},
+		{name: "managed replica overrides the profile", saved: profile.Install{Region: "au"}, registry: replica, managed: true, wantReplica: true},
+		{name: "custom managed registry", saved: profile.Install{Region: "eu"}, registry: "mirror.example.com", managed: true},
+		{name: "unmanaged registry leaves the profile in effect", saved: profile.Install{Region: "eu"}, registry: primary, wantReplica: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := settings{g: globalOptions{hasProfile: true, profile: tt.saved}}
+			var values *chartValues
+			if tt.managed || tt.registry != "" {
+				values = &chartValues{}
+				values.Advanced.Images.Registry = tt.registry
+				values.Advanced.Images.PullCredentials.Enabled = tt.managed
+			}
 
-		euClient, err := (&settings{}).distributionClient(parsedLicense{bundle: bundle, claims: connected}, euValues, 0)
-		require.NoError(t, err)
-		require.True(t, euClient.PreferRegistryReplica)
+			client, err := s.distributionClient(parsedLicense{bundle: bundle, claims: tt.claims}, values, forOperation)
 
-		auClient, err := (&settings{}).distributionClient(parsedLicense{bundle: bundle, claims: connected}, auValues, 0)
-		require.NoError(t, err)
-		require.False(t, auClient.PreferRegistryReplica)
-	})
+			require.NoError(t, err)
+			require.Equal(t, tt.wantReplica, client.PreferRegistryReplica)
+			require.Equal(t, !tt.wantReplica, client.DisableRegistryReplica)
+		})
+	}
 }

@@ -95,7 +95,14 @@ another region.
 | `eu` | `https://billing.eu.nullify.ai` | `https://distribution.eu.nullify.ai` |
 | `us` | `https://billing.us.nullify.ai` | `https://distribution.us.nullify.ai` |
 
-`--dist-url` or the profile can set another distribution address.
+`--dist-url` or the profile can set another distribution address. If the licence
+has no region, the CLI uses the install profile's region for distribution.
+If neither names a region, supply a distribution address.
+
+When `advanced.images.pullCredentials.enabled` is true and the release names
+a registry in `advanced.images.registry`, that registry takes precedence for
+replica selection. Otherwise the CLI requests a replica for `eu` or `us`.
+It requests no replica for `au` or an unset region.
 
 ## First install: `setup`
 

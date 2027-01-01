@@ -421,28 +421,26 @@ func (s *settings) distributionClient(lic parsedLicense, values *chartValues, pu
 	if err != nil {
 		return nil, err
 	}
-	preferReplica := preferRegistryReplica(lic.claims, values)
+	preferReplica := preferRegistryReplica(p.Region, values)
 	client.PreferRegistryReplica = preferReplica
 	client.DisableRegistryReplica = !preferReplica
 	return client, nil
 }
 
-// preferRegistryReplica reports whether distribution should mint credentials
-// for the regional ECR replica (eu-central-1 or us-east-1) instead of the
-// primary AU registry (ap-southeast-2). When the release values already pin a
-// managed pull registry, match its ECR region so Helm/GitOps releases using
-// the chart default registry do not fail ExpectedRegistry validation.
-func preferRegistryReplica(claims LicenseClaims, values *chartValues) bool {
+// preferRegistryReplica uses the managed registry when the release names one.
+// Otherwise it uses the resolved install region.
+func preferRegistryReplica(installRegion string, values *chartValues) bool {
 	if values != nil {
 		if expected := strings.TrimSpace(values.managedPullRegistry()); expected != "" {
 			if match := ecrRegistry.FindStringSubmatch(strings.ToLower(expected)); match != nil {
-				return match[1] == "eu-central-1" || match[1] == "us-east-1"
+				return match[1] == registryRegions[region.EU] || match[1] == registryRegions[region.US]
 			}
 			return false
 		}
 	}
-	region := strings.ToLower(strings.TrimSpace(claims.RegionValue()))
-	return region == "eu" || region == "us"
+
+	r, err := region.Parse(installRegion)
+	return err == nil && (r == region.EU || r == region.US)
 }
 
 func (s *settings) distributionOptions() DistributionOptions {
