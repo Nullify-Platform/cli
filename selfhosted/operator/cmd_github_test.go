@@ -964,21 +964,62 @@ sys.exit(1)
 
 func TestGitHubAppCallbackUsesTheDexHostOfTheValues(t *testing.T) {
 	for _, tt := range []struct {
-		name  string
-		hosts map[string]string
-		want  string
+		name         string
+		hosts        map[string]string
+		publicDexURL string
+		factsDexURL  string
+		want         string
 	}{
 		{name: "the default host", want: "https://dex.nullify.acme.example/dex/callback"},
 		{name: "ingress.hosts.dex", hosts: map[string]string{"dex": "login.acme.example"}, want: "https://login.acme.example/dex/callback"},
+		{name: "advanced.publicURL.dex", publicDexURL: "https://auth.acme.example", want: "https://auth.acme.example/dex/callback"},
+		{name: "facts publicURL dex overrides ingress host", hosts: map[string]string{"dex": "login.acme.example"}, factsDexURL: "https://idp.acme.example", want: "https://idp.acme.example/dex/callback"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			values := &chartValues{Domain: "nullify.acme.example", Webhooks: "relay"}
 			values.Ingress.Hosts = tt.hosts
+			values.Advanced.PublicURL.Dex = tt.publicDexURL
+			if tt.factsDexURL != "" {
+				values.facts.PublicURL = map[string]string{"dex": tt.factsDexURL}
+			}
 
 			cfg, err := resolveGitHubCreateConfig(&githubCreateOptions{name: "Nullify"}, values)
 
 			require.NoError(t, err)
 			require.Equal(t, []string{tt.want}, buildGitHubAppManifest(cfg, "").CallbackURLs)
+		})
+	}
+}
+
+func TestValuesInitSupportsCloudSQLIAMAndAzureAD(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		platform string
+		provider string
+		auth     string
+	}{
+		{name: "GKE Cloud SQL IAM", platform: "gke", provider: "cloudsql", auth: "cloudSqlIam"},
+		{name: "AKS Azure AD", platform: "aks", provider: "azure", auth: "azureAd"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := answers{
+				platform:          tt.platform,
+				postgresMode:      string(PostgresModeExternal),
+				postgresProvider:  tt.provider,
+				postgresAuth:      tt.auth,
+				postgresHost:      "db.example.internal",
+				postgresPort:      "5432",
+				postgresSSLMode:   "verify-full",
+				postgresOwnerUser: "nullify_owner",
+			}
+			require.True(t, a.postgresTokenAuth())
+			require.True(t, a.cloudIdentity(tt.platform))
+			values := a.values()
+			pg := values["postgresql"].(map[string]any)["external"].(map[string]any)
+			require.Equal(t, tt.auth, pg["auth"])
+			require.Equal(t, false, pg["provision"])
+			_, hasSecret := pg["existingSecret"]
+			require.False(t, hasSecret)
 		})
 	}
 }

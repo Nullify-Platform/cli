@@ -567,6 +567,11 @@ type advancedValues struct {
 	Mocks struct {
 		Enabled bool `json:"enabled"`
 	} `json:"mocks"`
+	PublicURL struct {
+		App  string `json:"app"`
+		Dex  string `json:"dex"`
+		Blob string `json:"blob"`
+	} `json:"publicURL"`
 }
 
 // privateServers are source control servers of the customer: the ranges and the
@@ -1021,7 +1026,7 @@ func (v *chartValues) blobWorkloadIdentity() bool {
 // appURL is the origin of the web app; the API is at <appURL>/api.
 func (v *chartValues) appURL() string {
 	origins := v.facts.PublicURL
-	if app := firstNonEmpty(origins["ui"], origins["app"]); app != "" {
+	if app := firstNonEmpty(origins["ui"], origins["app"], v.Advanced.PublicURL.App); app != "" {
 		return app
 	}
 
@@ -1030,6 +1035,12 @@ func (v *chartValues) appURL() string {
 		return strings.TrimSuffix(api, "/api")
 	}
 	return api
+}
+
+// dexURL is the public origin of Dex when configured via advanced.publicURL.dex
+// or release facts.
+func (v *chartValues) dexURL() string {
+	return firstNonEmpty(v.facts.PublicURL["dex"], v.Advanced.PublicURL.Dex)
 }
 
 // mountedSecretKeys lists the keys of the observability Secrets that the

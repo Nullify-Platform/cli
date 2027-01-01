@@ -854,12 +854,19 @@ func resolveGitHubCreateConfig(o *githubCreateOptions, values *chartValues) (res
 		}
 	}
 
+	dexHostFromPublicURL := ""
+	if rawDex := v.dexURL(); rawDex != "" {
+		if u, err := url.Parse(rawDex); err == nil && u.Host != "" {
+			dexHostFromPublicURL = u.Host
+		}
+	}
+
 	return resolvedGitHubCreate{
 		org:           org,
 		name:          name,
 		baseURL:       baseURL,
 		domain:        domain,
-		dexHost:       firstNonEmpty(v.Ingress.Hosts["dex"], "dex."+domain),
+		dexHost:       firstNonEmpty(dexHostFromPublicURL, v.Ingress.Hosts["dex"], "dex."+domain),
 		webhookHost:   webhookHost,
 		webhooks:      webhooks,
 		identityMode:  identityMode,
