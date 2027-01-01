@@ -101,10 +101,9 @@ type chartValues struct {
 		AllowPublicApp bool `json:"allowPublicApp"`
 		Webhooks       struct {
 			// Public is auto, true or false.
-			Public         any    `json:"public"`
-			Host           string `json:"host"`
-			ClassName      string `json:"className"`
-			ProviderRanges bool   `json:"providerRanges"`
+			Public    any    `json:"public"`
+			Host      string `json:"host"`
+			ClassName string `json:"className"`
 			// Annotations of the public Ingress win over those of the chart.
 			Annotations map[string]string `json:"annotations"`
 		} `json:"webhooks"`

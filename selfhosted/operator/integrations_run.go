@@ -308,7 +308,7 @@ func runWebhookRoute(cmd *cobra.Command, run *integrationRun, p *prompter, e *in
 	if inbound < 0 {
 		return route, nil
 	}
-	if e.values != nil && e.values.Exposure.Webhooks.ProviderRanges {
+	if e.boolValue("exposure.webhooks.providerRanges") {
 		route["exposure.webhooks.providerRanges"] = false
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "NOTE: exposure.webhooks.providerRanges is true on the release, which restricts the public webhook host to GitHub and GitLab IP ranges and blocks %s webhooks: the command sets exposure.webhooks.providerRanges to false.\n", items[inbound].spec.title)
 	}

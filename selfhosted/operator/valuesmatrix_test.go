@@ -33,7 +33,7 @@ var matrixAnswers = map[string]string{
 	"scm-host": "bitbucket.acme.example", "azure-tenant-id": "00000000-0000-0000-0000-000000000002", "azure-organization-id": "00000000-0000-0000-0000-000000000003",
 	"azure-organization-name": "acme", "azure-devops-client-id": "00000000-0000-0000-0000-000000000001", "azure-collection-url": "https://tfs.acme.example/DefaultCollection",
 	"bedrock-region": "us-east-1",
-	"bedrock-models": "sonnet-5.5=us.anthropic.claude-sonnet-5-5-v1:0:3:15", "otlp-endpoint": "https://otlp.acme.example", "vulndb-bundle-version": "2026-11-30", "network-policy-covers-nodes": "true",
+	"bedrock-models": "sonnet-5.5=us.anthropic.claude-sonnet-5-5-v1:0:3:15", "otlp-endpoint": "https://otlp.acme.example", "vulndb-bundle-version": "2026-11-30", "network-policy-covers-nodes": "true", "image-registry": "registry.acme.example/nullify",
 }
 
 // answerAll answers every question as an operator does: with the choice of

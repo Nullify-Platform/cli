@@ -313,10 +313,7 @@ func (c *setupCheck) privateClient() (*http.Client, error) {
 	if err != nil {
 		pool = x509.NewCertPool()
 	}
-	added := false
-	if bundle != "" && pool.AppendCertsFromPEM([]byte(bundle)) {
-		added = true
-	}
+	added := bundle != "" && pool.AppendCertsFromPEM([]byte(bundle))
 	if configMap != "" && c.k != nil {
 		var cm struct {
 			Data map[string]string `json:"data"`

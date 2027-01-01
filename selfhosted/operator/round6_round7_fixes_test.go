@@ -214,8 +214,11 @@ func TestAirgappedAndOperationalFixes(t *testing.T) {
 		var stderr bytes.Buffer
 		cmd.SetErr(&stderr)
 		values := &chartValues{}
-		values.Exposure.Webhooks.ProviderRanges = true
-		e := integrationEnv{values: values, webhook: "https://hooks.example.com"}
+		e := integrationEnv{
+			values:   values,
+			computed: map[string]any{"exposure": map[string]any{"webhooks": map[string]any{"providerRanges": true}}},
+			webhook:  "https://hooks.example.com",
+		}
 		spec := integrationSpecs[slices.IndexFunc(integrationSpecs, func(s integrationSpec) bool { return s.name == "slack" })]
 		route, err := runWebhookRoute(cmd, &integrationRun{}, nil, &e, []*integrationItem{{spec: spec}})
 		require.NoError(t, err)
