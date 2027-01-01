@@ -48,8 +48,9 @@ func TestOwnersCommand(t *testing.T) {
 
 func TestLogsAndTracesCommands(t *testing.T) {
 	f := &fakeAPI{routes: []route{
-		ok("GET", "/admin/observability/sources", `{"sources":[{"connectionId":"conn-1","provider":"datadog","signals":["logs","traces"]}]}`),
-		ok("POST", "/admin/integrations/connections/conn-1/observability/search", `{"limited":false,"rows":[{"timestamp":"2026-12-19T00:00:00Z","service":"checkout","traceId":"0123456789abcdef","durationMs":412,"excerpt":"timeout calling stripe"}]}`),
+		ok("GET", "/admin/observability/sources", `{"sources":[{"connectionId":"conn-logs","provider":"loki","signals":["logs"]},{"connectionId":"conn-1","provider":"datadog","signals":["traces"]}]}`),
+		ok("POST", "/admin/integrations/connections/conn-logs/observability/search", `{"limited":false,"rows":[{"timestamp":"2026-12-19T00:00:00Z","service":"checkout","traceId":"0123456789abcdef","durationMs":412,"excerpt":"timeout calling stripe"}]}`),
+		ok("POST", "/admin/integrations/connections/conn-1/observability/search", `{"limited":false,"rows":[{"timestamp":"2026-12-19T00:00:00Z","service":"checkout","traceId":"0123456789abcdef0123456789abcdef","durationMs":412,"excerpt":"timeout calling stripe"},{"traceId":"0123456789abcdef0123456789abcdef","excerpt":"second span"}]}`),
 	}}
 	svc := f.service("acme/api", "")
 
@@ -58,12 +59,25 @@ func TestLogsAndTracesCommands(t *testing.T) {
 	require.Contains(t, res.Text, "timeout calling stripe")
 	require.Contains(t, res.Text, "412ms")
 	require.Contains(t, f.bodies[1], `"signal":"logs"`)
+	require.NotContains(t, f.bodies[1], `"traceId"`)
 
 	res, err = svc.Traces(context.Background(), "0123456789abcdef0123456789abcdef")
 	require.NoError(t, err)
 	require.Contains(t, res.Text, "trace=0123456789abcdef")
+	require.Contains(t, res.Text, `Trace "0123456789abcdef0123456789abcdef" (connection conn-1, rows: 2)`)
+	require.Contains(t, res.Text, "second span")
+	require.Equal(t, "POST /admin/integrations/connections/conn-1/observability/search", f.calls[len(f.calls)-1])
+	require.Contains(t, f.bodies[len(f.bodies)-1], `"signal":"trace"`)
+	require.Contains(t, f.bodies[len(f.bodies)-1], `"traceId":"0123456789abcdef0123456789abcdef"`)
+	require.Contains(t, f.bodies[len(f.bodies)-1], `"query":""`)
+	require.NotContains(t, f.bodies[len(f.bodies)-1], `trace_id=`)
+
+	res, err = svc.Traces(context.Background(), "service.name=checkout")
+	require.NoError(t, err)
+	require.Contains(t, res.Text, "trace=0123456789abcdef")
 	require.Contains(t, f.bodies[len(f.bodies)-1], `"signal":"traces"`)
-	require.Contains(t, f.bodies[len(f.bodies)-1], `"query":"trace_id=0123456789abcdef0123456789abcdef"`)
+	require.Contains(t, f.bodies[len(f.bodies)-1], `"query":"service.name=checkout"`)
+	require.NotContains(t, f.bodies[len(f.bodies)-1], `"traceId"`)
 
 	_, err = svc.Logs(context.Background(), "")
 	require.ErrorIs(t, err, ErrUsage)

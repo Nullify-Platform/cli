@@ -129,10 +129,7 @@ func applySetup(ctx context.Context, c *api.Client, plan setupPlan, opts Integra
 	if len(fields) != len(input) {
 		return View{}, errors.New("unknown or null field. Check the connector schema before retrying")
 	}
-	client := *c
-	transport := *c.HTTPClient
-	transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	client.HTTPClient = &transport
+	client := noRedirectClient(c)
 	var id, status string
 	var callErr error
 	switch {
@@ -162,6 +159,118 @@ func applySetup(ctx context.Context, c *api.Client, plan setupPlan, opts Integra
 	return newView(map[string]string{"providerId": plan.Provider, "capability": plan.Capability, "status": status, "id": id}, strings.TrimSpace(output.Cell(status, 40)+" "+output.Cell(id, 80)))
 }
 
+type integrationTestResult struct {
+	ConnectionID string `json:"connectionId"`
+	Healthy      bool   `json:"healthy"`
+	Status       string `json:"status,omitempty"`
+	LastError    string `json:"lastError,omitempty"`
+}
+
+type integrationDisconnectResult struct {
+	ConnectionID               string `json:"connectionId"`
+	Status                     string `json:"status"`
+	StoredSecretDeleted        bool   `json:"storedSecretDeleted,omitempty"`
+	NewLeasesBlocked           bool   `json:"newLeasesBlocked,omitempty"`
+	UpstreamRevocationRequired bool   `json:"upstreamRevocationRequired,omitempty"`
+	MaxOutstandingLeaseExpiry  string `json:"maxOutstandingLeaseExpiry,omitempty"`
+}
+
+// IntegrationsTest runs a live health check on an integration connection by ID.
+func IntegrationsTest(ctx context.Context, c *api.Client, connectionID string) (View, error) {
+	connectionID = strings.TrimSpace(connectionID)
+	if connectionID == "" {
+		return View{}, fmt.Errorf("%w: connection ID is required", ErrUsage)
+	}
+
+	result, err := noRedirectClient(c).CreateAdminIntegrationsConnectionsConnectionIdTest(ctx, api.CreateAdminIntegrationsConnectionsConnectionIdTestInput{
+		ConnectionID: connectionID,
+	})
+	if err != nil || result == nil {
+		return View{}, formatConnectionError("test", err)
+	}
+
+	out := integrationTestResult{
+		ConnectionID: connectionID,
+		Healthy:      result.Healthy != nil && *result.Healthy,
+		Status:       deref(result.Status),
+		LastError:    deref(result.LastError),
+	}
+
+	var text strings.Builder
+	state := "unhealthy"
+	if out.Healthy {
+		state = "healthy"
+	}
+	fmt.Fprintf(&text, "Connection %s is %s", output.Cell(out.ConnectionID, 80), state)
+	if out.Status != "" {
+		fmt.Fprintf(&text, " (%s)", output.Cell(out.Status, 40))
+	}
+	if !out.Healthy && out.LastError != "" {
+		fmt.Fprintf(&text, ": %s", output.Cell(out.LastError, 200))
+	} else {
+		text.WriteByte('.')
+	}
+	return newView(out, text.String())
+}
+
+// IntegrationsDisconnect disconnects an integration connection by ID.
+func IntegrationsDisconnect(ctx context.Context, c *api.Client, connectionID string) (View, error) {
+	connectionID = strings.TrimSpace(connectionID)
+	if connectionID == "" {
+		return View{}, fmt.Errorf("%w: connection ID is required", ErrUsage)
+	}
+
+	result, err := noRedirectClient(c).DeleteAdminIntegrationsConnectionsConnectionId(ctx, api.DeleteAdminIntegrationsConnectionsConnectionIdInput{
+		ConnectionID: connectionID,
+	})
+	if err != nil || result == nil {
+		return View{}, formatConnectionError("disconnect", err)
+	}
+
+	id := deref(result.ConnectionID)
+	if id == "" {
+		id = connectionID
+	}
+	status := deref(result.Status)
+	if status == "" {
+		status = "disconnected"
+	}
+	out := integrationDisconnectResult{
+		ConnectionID:               id,
+		Status:                     status,
+		StoredSecretDeleted:        result.StoredSecretDeleted != nil && *result.StoredSecretDeleted,
+		NewLeasesBlocked:           result.NewLeasesBlocked != nil && *result.NewLeasesBlocked,
+		UpstreamRevocationRequired: result.UpstreamRevocationRequired != nil && *result.UpstreamRevocationRequired,
+		MaxOutstandingLeaseExpiry:  deref(result.MaxOutstandingLeaseExpiry),
+	}
+
+	var text strings.Builder
+	fmt.Fprintf(&text, "Connection %s: %s", output.Cell(out.ConnectionID, 80), output.Cell(out.Status, 40))
+	if out.StoredSecretDeleted {
+		text.WriteString("\nStored credentials deleted.")
+	}
+	if out.NewLeasesBlocked {
+		text.WriteString("\nNew credential leases blocked.")
+	}
+	if out.MaxOutstandingLeaseExpiry != "" {
+		fmt.Fprintf(&text, "\nExisting leases expire by %s.", output.Cell(out.MaxOutstandingLeaseExpiry, 64))
+	}
+	if out.UpstreamRevocationRequired {
+		text.WriteString("\nRevoke the credential in the upstream provider to complete removal.")
+	}
+	return newView(out, text.String())
+}
+
+func noRedirectClient(c *api.Client) *api.Client {
+	client := *c
+	if c.HTTPClient != nil {
+		transport := *c.HTTPClient
+		transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client.HTTPClient = &transport
+	}
+	return &client
+}
+
 func formatSetupError(err error) error {
 	var apiErr *apierror.APIError
 	if errors.As(err, &apiErr) {
@@ -177,4 +286,21 @@ func formatSetupError(err error) error {
 		}
 	}
 	return errors.New("could not confirm the connection. Check permissions, fields and Settings → Connectors before retrying")
+}
+
+func formatConnectionError(action string, err error) error {
+	var apiErr *apierror.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.StatusCode {
+		case http.StatusNotFound:
+			return fmt.Errorf("could not %s connection (HTTP %d: connection not found; check the connection ID and %s)", action, apiErr.StatusCode, connectorSettings)
+		case http.StatusUnauthorized, http.StatusForbidden:
+			return fmt.Errorf("could not %s connection (HTTP %d: check permissions and %s before retrying)", action, apiErr.StatusCode, connectorSettings)
+		case http.StatusBadRequest, http.StatusUnprocessableEntity:
+			return fmt.Errorf("could not %s connection (HTTP %d: invalid connection ID or request; check %s before retrying)", action, apiErr.StatusCode, connectorSettings)
+		default:
+			return fmt.Errorf("could not %s connection (HTTP %d: check permissions and %s before retrying)", action, apiErr.StatusCode, connectorSettings)
+		}
+	}
+	return fmt.Errorf("could not %s connection. Check permissions and %s before retrying", action, connectorSettings)
 }

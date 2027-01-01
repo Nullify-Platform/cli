@@ -41,7 +41,44 @@ func init() {
 	linear := &cobra.Command{Use: "linear", Short: "List Linear teams visible to Nullify", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return runView(cmd, seccmd.LinearTeams) },
 	}
-	integrationsCmd.AddCommand(integrationsListCmd, slack, linear, integrationSetupCommand())
+	integrationsCmd.AddCommand(
+		integrationsListCmd,
+		slack,
+		linear,
+		integrationSetupCommand(),
+		integrationTestCommand(),
+		integrationDisconnectCommand(),
+	)
+}
+
+func integrationTestCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:     "test <connection-id>",
+		Short:   "Test an existing integration connection",
+		Long:    "Run a live health check against an existing integration connection by its connection ID.",
+		Example: "  nullify integrations test conn-123\n  nullify integrations test conn-123 -o json",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runView(cmd, func(ctx context.Context, c *api.Client) (seccmd.View, error) {
+				return seccmd.IntegrationsTest(ctx, c, args[0])
+			})
+		},
+	}
+}
+
+func integrationDisconnectCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:     "disconnect <connection-id>",
+		Short:   "Disconnect an existing integration connection",
+		Long:    "Disconnect an existing integration connection by its connection ID, deleting stored credentials and blocking new leases.",
+		Example: "  nullify integrations disconnect conn-123\n  nullify integrations disconnect conn-123 -o json",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runView(cmd, func(ctx context.Context, c *api.Client) (seccmd.View, error) {
+				return seccmd.IntegrationsDisconnect(ctx, c, args[0])
+			})
+		},
+	}
 }
 
 func integrationSetupCommand() *cobra.Command {

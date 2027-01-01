@@ -192,7 +192,7 @@ func (s *Service) Logs(ctx context.Context, line string) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	return s.runObservabilityCmd(ctx, "logs", connID, since, query)
+	return s.runObservabilityCmd(ctx, "logs", connID, since, query, "")
 }
 
 // Traces queries distributed traces from connected observability providers.
@@ -202,9 +202,9 @@ func (s *Service) Traces(ctx context.Context, line string) (Result, error) {
 		return Result{}, err
 	}
 	if hexTraceIDRe.MatchString(query) {
-		query = "trace_id=" + query
+		return s.runObservabilityCmd(ctx, "trace", connID, since, "", query)
 	}
-	return s.runObservabilityCmd(ctx, "traces", connID, since, query)
+	return s.runObservabilityCmd(ctx, "traces", connID, since, query, "")
 }
 
 func parseObservabilityArgs(line string, defaultSince time.Duration, usage string) (connID string, since time.Duration, query string, err error) {
@@ -242,7 +242,7 @@ func parseObservabilityArgs(line string, defaultSince time.Duration, usage strin
 	return connID, since, rest, nil
 }
 
-func (s *Service) runObservabilityCmd(ctx context.Context, signal, connID string, since time.Duration, query string) (Result, error) {
+func (s *Service) runObservabilityCmd(ctx context.Context, signal, connID string, since time.Duration, query, traceID string) (Result, error) {
 	c, err := s.deps.Client(ctx)
 	if err != nil {
 		return Result{}, err
@@ -259,10 +259,11 @@ func (s *Service) runObservabilityCmd(ctx context.Context, signal, connID string
 	}
 
 	now := time.Now().UTC()
-	out, err := c.CreateAdminIntegrationsConnectionsConnectionIdObservabilitySearch(ctx, api.CreateAdminIntegrationsConnectionsConnectionIdObservabilitySearchInput{
+	out, err := c.SearchObservability(ctx, api.SearchObservabilityInput{
 		ConnectionID: connID,
 		Signal:       signal,
 		Query:        query,
+		TraceID:      traceID,
 		Start:        now.Add(-since).Format(time.RFC3339),
 		End:          now.Format(time.RFC3339),
 	})
@@ -273,9 +274,13 @@ func (s *Service) runObservabilityCmd(ctx context.Context, signal, connID string
 	var b strings.Builder
 	shown := min(len(out.Rows), maxListRows)
 	if shown == 0 {
-		return Result{Text: fmt.Sprintf("No matching %s found for %q.", signal, safeCell(query, 120))}, nil
+		return Result{Text: fmt.Sprintf("No matching %s found for %q.", signal, safeCell(cmp.Or(query, traceID), 120))}, nil
 	}
-	fmt.Fprintf(&b, "%d %s matching %q (connection %s):\n", len(out.Rows), signal, safeCell(query, 80), safeCell(connID, 40))
+	if traceID != "" {
+		fmt.Fprintf(&b, "Trace %q (connection %s, rows: %d):\n", safeCell(traceID, 80), safeCell(connID, 40), len(out.Rows))
+	} else {
+		fmt.Fprintf(&b, "%d %s matching %q (connection %s):\n", len(out.Rows), signal, safeCell(query, 80), safeCell(connID, 40))
+	}
 	for _, row := range out.Rows[:shown] {
 		fmt.Fprintf(&b, "  %s\n", formatObservabilityRow(row))
 	}
@@ -325,7 +330,7 @@ func discoverObservabilityConnection(ctx context.Context, c *api.Client, signal 
 			fallback = id
 		}
 		for _, sig := range item.Signals {
-			if strings.EqualFold(sig, signal) {
+			if strings.EqualFold(sig, signal) || (strings.EqualFold(signal, "trace") && strings.EqualFold(sig, "traces")) {
 				return id, nil
 			}
 		}

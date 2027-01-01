@@ -91,3 +91,99 @@ func TestConnectorSetupGuardrails(t *testing.T) {
 		})
 	}
 }
+
+func TestIntegrationsTest(t *testing.T) {
+	t.Run("healthy connection", func(t *testing.T) {
+		f := &fakeAPI{routes: []route{
+			ok("POST", "/admin/integrations/connections/conn-123/test", `{"healthy":true,"status":"connected"}`),
+		}}
+		v, err := IntegrationsTest(t.Context(), f.client(), "conn-123")
+		require.NoError(t, err)
+		require.Equal(t, []string{"POST /admin/integrations/connections/conn-123/test"}, f.calls)
+		require.Contains(t, v.Text, "Connection conn-123 is healthy (connected).")
+		require.JSONEq(t, `{"connectionId":"conn-123","healthy":true,"status":"connected"}`, string(v.Data))
+	})
+
+	t.Run("unhealthy connection", func(t *testing.T) {
+		f := &fakeAPI{routes: []route{
+			ok("POST", "/admin/integrations/connections/conn-123/test", `{"healthy":false,"status":"error","lastError":"upstream 401 unauthorized"}`),
+		}}
+		v, err := IntegrationsTest(t.Context(), f.client(), "conn-123")
+		require.NoError(t, err)
+		require.Contains(t, v.Text, "Connection conn-123 is unhealthy (error): upstream 401 unauthorized")
+		require.JSONEq(t, `{"connectionId":"conn-123","healthy":false,"status":"error","lastError":"upstream 401 unauthorized"}`, string(v.Data))
+	})
+
+	t.Run("empty connection ID returns usage error", func(t *testing.T) {
+		f := &fakeAPI{}
+		_, err := IntegrationsTest(t.Context(), f.client(), "   ")
+		require.ErrorIs(t, err, ErrUsage)
+		require.Empty(t, f.calls)
+	})
+
+	for _, tc := range []struct {
+		name   string
+		status int
+		want   string
+	}{
+		{"not found", 404, "HTTP 404: connection not found"},
+		{"forbidden", 403, "HTTP 403: check permissions"},
+		{"bad request", 400, "HTTP 400: invalid connection ID or request"},
+		{"unprocessable entity", 422, "HTTP 422: invalid connection ID or request"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeAPI{routes: []route{
+				{method: "POST", path: "/admin/integrations/connections/conn-123/test", status: tc.status, body: `{"error":"secret-token-value"}`},
+			}}
+			_, err := IntegrationsTest(t.Context(), f.client(), "conn-123")
+			require.Error(t, err)
+			require.Contains(t, err.Error(), tc.want)
+			require.NotContains(t, err.Error(), "secret-token-value")
+		})
+	}
+}
+
+func TestIntegrationsDisconnect(t *testing.T) {
+	t.Run("success with full lifecycle flags", func(t *testing.T) {
+		f := &fakeAPI{routes: []route{
+			ok("DELETE", "/admin/integrations/connections/conn-123", `{"connectionId":"conn-123","status":"disconnected","storedSecretDeleted":true,"newLeasesBlocked":true,"upstreamRevocationRequired":true,"maxOutstandingLeaseExpiry":"2026-12-31T12:00:00Z"}`),
+		}}
+		v, err := IntegrationsDisconnect(t.Context(), f.client(), "conn-123")
+		require.NoError(t, err)
+		require.Equal(t, []string{"DELETE /admin/integrations/connections/conn-123"}, f.calls)
+		require.Contains(t, v.Text, "Connection conn-123: disconnected")
+		require.Contains(t, v.Text, "Stored credentials deleted.")
+		require.Contains(t, v.Text, "New credential leases blocked.")
+		require.Contains(t, v.Text, "Existing leases expire by 2026-12-31T12:00:00Z.")
+		require.Contains(t, v.Text, "Revoke the credential in the upstream provider to complete removal.")
+		require.JSONEq(t, `{"connectionId":"conn-123","status":"disconnected","storedSecretDeleted":true,"newLeasesBlocked":true,"upstreamRevocationRequired":true,"maxOutstandingLeaseExpiry":"2026-12-31T12:00:00Z"}`, string(v.Data))
+	})
+
+	t.Run("empty connection ID returns usage error", func(t *testing.T) {
+		f := &fakeAPI{}
+		_, err := IntegrationsDisconnect(t.Context(), f.client(), "")
+		require.ErrorIs(t, err, ErrUsage)
+		require.Empty(t, f.calls)
+	})
+
+	for _, tc := range []struct {
+		name   string
+		status int
+		want   string
+	}{
+		{"not found", 404, "HTTP 404: connection not found"},
+		{"forbidden", 403, "HTTP 403: check permissions"},
+		{"bad request", 400, "HTTP 400: invalid connection ID or request"},
+		{"unprocessable entity", 422, "HTTP 422: invalid connection ID or request"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeAPI{routes: []route{
+				{method: "DELETE", path: "/admin/integrations/connections/conn-123", status: tc.status, body: `{"error":"secret-token-value"}`},
+			}}
+			_, err := IntegrationsDisconnect(t.Context(), f.client(), "conn-123")
+			require.Error(t, err)
+			require.Contains(t, err.Error(), tc.want)
+			require.NotContains(t, err.Error(), "secret-token-value")
+		})
+	}
+}

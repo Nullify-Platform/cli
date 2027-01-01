@@ -88,17 +88,10 @@ func registerObservabilityTools(s *server.MCPServer, c *api.Client) {
 			if traceID == "" {
 				return toolError(errors.New("trace_id is required")), nil
 			}
-			query := traceID
-			if !strings.Contains(query, "=") && !strings.Contains(query, ":") {
-				query = "trace_id=" + traceID
+			if err := checkSecretInput("trace_id", traceID); err != nil {
+				return toolError(err), nil
 			}
-			forwarded := map[string]any{
-				"connection_id": getStringArg(args, "connection_id"),
-				"query":         query,
-				"start":         getStringArg(args, "start"),
-				"end":           getStringArg(args, "end"),
-			}
-			return runObservabilitySearch(ctx, c, forwarded, "traces", time.Hour)
+			return executeObservabilitySearch(ctx, c, args, "trace", "", traceID, time.Hour)
 		},
 	)
 }
@@ -111,6 +104,10 @@ func runObservabilitySearch(ctx context.Context, c *api.Client, args map[string]
 	if err := checkSecretInput("query", query); err != nil {
 		return toolError(err), nil
 	}
+	return executeObservabilitySearch(ctx, c, args, signal, query, "", defaultLookback)
+}
+
+func executeObservabilitySearch(ctx context.Context, c *api.Client, args map[string]any, signal, query, traceID string, defaultLookback time.Duration) (*mcp.CallToolResult, error) {
 	if defaultLookback > time.Hour {
 		defaultLookback = time.Hour
 	}
@@ -134,10 +131,11 @@ func runObservabilitySearch(ctx context.Context, c *api.Client, args map[string]
 		end = now.Format(time.RFC3339)
 	}
 
-	return wrapTyped(c.CreateAdminIntegrationsConnectionsConnectionIdObservabilitySearch(ctx, api.CreateAdminIntegrationsConnectionsConnectionIdObservabilitySearchInput{
+	return wrapTyped(c.SearchObservability(ctx, api.SearchObservabilityInput{
 		ConnectionID: connID,
 		Signal:       signal,
 		Query:        query,
+		TraceID:      traceID,
 		Start:        start,
 		End:          end,
 	}))
@@ -164,7 +162,7 @@ func resolveObservabilityConnectionID(ctx context.Context, c *api.Client, signal
 			fallback = id
 		}
 		for _, sig := range src.Signals {
-			if strings.EqualFold(sig, signal) {
+			if strings.EqualFold(sig, signal) || (strings.EqualFold(signal, "trace") && strings.EqualFold(sig, "traces")) {
 				return id, nil
 			}
 		}
