@@ -42,11 +42,27 @@ func checkLicenseSync(ctx context.Context, k *kube, values *chartValues, r *repo
 	next := sync.Next
 	sync.Next = ""
 	line := licenseSyncLine(sync)
+	if isTerminalLicenseSyncResult(sync.Result) {
+		fix := next
+		if fix == "" {
+			fix = "run nullify selfhosted license status and contact Nullify support"
+		}
+		r.add(checkResult{check: "licence sync", status: statusFail, detail: strings.TrimSuffix(line, ".") + ". The next sync updates this result", fix: fix})
+		return
+	}
 	if next == "" {
 		r.pass("licence sync", line)
 		return
 	}
 	r.add(checkResult{check: "licence sync", status: statusWarn, detail: strings.TrimSuffix(line, ".") + ". The next sync updates this result", fix: next})
+}
+
+func isTerminalLicenseSyncResult(result string) bool {
+	switch result {
+	case "install_revoked", "credential_refused", "current_licence_invalid", "fetched_licence_invalid":
+		return true
+	}
+	return false
 }
 
 // licenseSyncSecret returns the licence Secret that the licence sync of the

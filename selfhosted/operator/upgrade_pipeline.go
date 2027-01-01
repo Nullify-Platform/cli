@@ -491,7 +491,10 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 				return nil
 			}
 			if !o.yes {
-				_, _ = fmt.Fprintf(k.stdout, "Resume upgrade of release %s in namespace %s: mark %s failed and continue to chart %s. Type the release name (%s) to continue: ",
+				if noTerminal(in) {
+					return fmt.Errorf("%w: without a terminal, pass --yes with --apply; nothing changed", ErrNotConfirmed)
+				}
+				_, _ = fmt.Fprintf(k.stderr, "Resume upgrade of release %s in namespace %s: mark %s failed and continue to chart %s. Type the release name (%s) to continue: ",
 					k.release, k.namespace, pendingRev.describe(k), firstNonEmpty(target, "unknown"), k.release)
 				if err := untilDone(ctx.Done(), func() error { return confirm(in, k.release) }); err != nil {
 					return err
@@ -701,7 +704,10 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 			return err
 		}
 	} else if !o.yes && !pendingConfirmed {
-		_, _ = fmt.Fprintf(k.stdout, "Upgrade release %s in namespace %s to chart %s (%s): %s. Type the release name (%s) to continue: ",
+		if noTerminal(in) {
+			return fmt.Errorf("%w: without a terminal, pass --yes with --apply; nothing changed", ErrNotConfirmed)
+		}
+		_, _ = fmt.Fprintf(k.stderr, "Upgrade release %s in namespace %s to chart %s (%s): %s. Type the release name (%s) to continue: ",
 			k.release, k.namespace, firstNonEmpty(values.chartVersion, "unknown"), firstNonEmpty(j.Chart, o.release.chart.ref), strings.Join(o.steps(), ", "), k.release)
 		if err := untilDone(ctx.Done(), func() error { return confirm(in, k.release) }); err != nil {
 			return err
@@ -732,6 +738,11 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 	if o.resume && j.finished(stepUpgrade) {
 		if stopped, err = hasStoppedDeployments(ctx, k); err != nil {
 			return err
+		}
+		if !stopped {
+			if stopped, err = hasStoppedStatefulSets(ctx, k); err != nil {
+				return err
+			}
 		}
 	}
 	if stopped {
@@ -1191,7 +1202,7 @@ func (u *upgradeRun) clusterBackup(ctx context.Context) error {
 		return fmt.Errorf("%w: %w. The upgrade did not start, because this backup could not take it back", ErrBackupUnverified, err)
 	}
 	if !manifest.KeySecrets {
-		return fmt.Errorf("%w: backup %s does not hold the key Secrets. Set advanced.backup.recipient to a certificate (PEM) whose private key you keep. The upgrade did not start", ErrBackupUnverified, stamp)
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: warning: backup %s does not include the key Secrets. In-place rollback keeps the cluster Secrets intact, but keep an off-cluster copy with nullify selfhosted backup --skip-databases --apply\n", stamp)
 	}
 	if u.journal != nil {
 		u.journal.BackupStamp = stamp
@@ -1483,6 +1494,9 @@ func (u *upgradeRun) helmUpgrade(ctx context.Context) error {
 	if !u.o.noMaintenance {
 		if err := startDeployments(ctx, k, o.timeout, nil); err != nil {
 			return fmt.Errorf("start the Deployments that helm upgrade did not start: %w", err)
+		}
+		if err := startStatefulSets(ctx, k, o.timeout); err != nil {
+			return fmt.Errorf("start the StatefulSets that helm upgrade did not start: %w", err)
 		}
 	}
 	return status(ctx, k)

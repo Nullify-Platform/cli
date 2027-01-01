@@ -86,7 +86,7 @@ var (
 
 	// knownIngressClasses are the classes whose controller Pods the chart
 	// admits without ingress.allowFrom.
-	knownIngressClasses = []string{"nginx", "traefik"}
+	knownIngressClasses = []string{"nginx", "nginx-internal", "traefik"}
 	observeModes        = []string{"bundled", "otlp", "off"}
 
 	// anyNamespaceIngressPods are the classes whose default peers are Pods
@@ -165,6 +165,7 @@ type answers struct {
 	gitlabOAuthClientID  string
 	gitlabSigninClientID string
 	oidcIssuer           string
+	googleDomain         string
 	adminGroup           string
 	memberGroup          string
 	defaultRole          string
@@ -194,6 +195,7 @@ type answers struct {
 	storeRegion          string
 	storeEndpoint        string
 	storePathStyle       string
+	storeCreateBuckets   *bool
 	gcsSignerEmail       string
 	azureStorageAccount  string
 	bucketPrefix         string
@@ -548,6 +550,13 @@ func (a *answers) questions() []question {
 		qs = append(qs,
 			question{field: &a.oidcIssuer, flag: "oidc-issuer", prompt: "OIDC issuer URL"},
 			question{field: &a.oidcClientID, flag: "oidc-client-id", prompt: "OIDC client id", fallback: "nullify"},
+		)
+		if strings.EqualFold(hostOf(a.oidcIssuer), "accounts.google.com") {
+			qs = append(qs, question{field: &a.googleDomain, flag: "google-domain",
+				prompt: "Google Workspace domain whose members can sign in (identity.requiredClaims.hd)",
+				usage:  "Google Workspace domain: only accounts in this domain can sign in (identity.requiredClaims.hd)"})
+		}
+		qs = append(qs,
 			question{field: &a.adminGroup, flag: "admin-group", prompt: adminGroupPrompt(a.oidcIssuer), optional: !entraIssuer(a.oidcIssuer),
 				usage: "group of the OIDC issuer whose members are administrators (identity.roleMapping); with Microsoft Entra ID, the object id of the group, and required"},
 			question{field: &a.memberGroup, flag: "member-group", prompt: "Group whose members use Nullify with the role member (empty: map the groups later in identity.roleMapping)", optional: true,
@@ -569,7 +578,7 @@ func (a *answers) questions() []question {
 				usage: "workspace id of the tenant: the UUID of the workspace on Bitbucket Cloud, or a stable id that you choose for Bitbucket Data Center"},
 			question{field: &a.bitbucketWorkspaceName, flag: "bitbucket-workspace-name", prompt: "Name of the workspace in its URL (bitbucket.org/<workspace>)",
 				usage: "name of the workspace in the URL of Bitbucket Cloud, or the display name of the tenant for Bitbucket Data Center"},
-			question{field: &a.bitbucketAppKey, flag: "bitbucket-app-key", prompt: "Key of the Bitbucket Connect app (advanced.scm.bitbucket.appKey)", optional: true,
+			question{field: &a.bitbucketAppKey, flag: "bitbucket-app-key", prompt: "Key of the Bitbucket Connect app (advanced.scm.bitbucket.appKey)",
 				usage: "key of the Bitbucket Connect app (advanced.scm.bitbucket.appKey)"})
 	case scmAzureDevOps:
 		qs = append(qs,
@@ -590,7 +599,7 @@ func (a *answers) questions() []question {
 				prompt: "Personal access token of any person of the collection, to read its id one time; setup does not store it (empty: you type the id)"})
 		}
 		qs = append(qs,
-			question{field: &a.azureEntraTenantID, flag: "azure-tenant-id", prompt: "Tenant id of the Azure DevOps Server tenant (stable identifier)", optional: true,
+			question{field: &a.azureEntraTenantID, flag: "azure-tenant-id", prompt: "Tenant id of the Azure DevOps Server tenant (stable identifier)",
 				usage: "Entra tenant id of the Azure DevOps organization, or a stable tenant identifier for Azure DevOps Server"},
 			question{field: &a.azureOrganizationID, flag: "azure-organization-id", prompt: "Id of the collection (instanceId of <collection URL>/_apis/connectionData)", usage: azureOrganizationIDUsage},
 			question{field: &a.azureOrganizationName, flag: "azure-organization-name", prompt: "Name of the collection", fallback: name, usage: azureOrganizationNameUsage})
@@ -629,7 +638,7 @@ func (a *answers) questions() []question {
 			{field: &a.githubClientID, flag: "github-client-id", prompt: "GitHub App client id", optional: a.identityMode == "oidc" && a.valuesAnswered["github-app-id"]},
 			{field: &a.githubOwnerID, flag: "github-owner-id", prompt: "GitHub owner id of the organization or user (the tenant)"},
 			{field: &a.githubOwnerType, flag: "github-owner-type", prompt: "GitHub owner type", choices: ownerTypes, fallback: "Organization"},
-			{field: &a.githubInstallationID, flag: "github-installation-id", prompt: "GitHub App installation id on the tenant", optional: true},
+			{field: &a.githubInstallationID, flag: "github-installation-id", prompt: "GitHub App installation id on the tenant"},
 		}
 		if a.githubCreatePlanned() {
 			for i := range app {
@@ -776,7 +785,7 @@ func (a *answers) questions() []question {
 		question{field: &a.kubeAPICIDRs, flag: "kube-api-cidrs", prompt: "CIDRs of the Kubernetes API server, comma-separated (the kubernetes Service IP and its endpoints)"},
 		question{field: &a.features, flag: "features", prompt: "Feature changes as name=true|false, comma-separated (empty keeps the defaults)", optional: true},
 		question{field: &a.sandboxRuntimeClass, flag: "sandbox-runtime-class", prompt: "RuntimeClass of the sandbox Jobs (empty: the class of the platform)", optional: true},
-		question{field: &a.imageRegistry, flag: "image-registry", prompt: "Registry that mirrors the Nullify images (empty: the published registry)", optional: true,
+		question{field: &a.imageRegistry, flag: "image-registry", prompt: "Registry that mirrors the Nullify images (empty: the published registry)", optional: !a.airgapped(),
 			usage: "registry that nullify selfhosted images mirror --to filled: setup takes the Nullify images from it, and the third-party images from <registry>/nullify/third-party"},
 	)
 	if a.imageRegistry != "" {
@@ -913,7 +922,9 @@ func (a *answers) exposureValues() map[string]any {
 	if a.webhookAllowFrom != "" {
 		var peers []any
 		for _, cidr := range strings.Split(a.webhookAllowFrom, ",") {
-			peers = append(peers, map[string]any{"ipBlock": map[string]any{"cidr": cidr}})
+			if trimmed := strings.TrimSpace(cidr); trimmed != "" {
+				peers = append(peers, map[string]any{"ipBlock": map[string]any{"cidr": trimmed}})
+			}
 		}
 		webhooks["allowFrom"] = peers
 	}
@@ -1696,6 +1707,9 @@ func (a *answers) validate() error {
 	if strings.Contains(a.domain, "://") || strings.Contains(a.domain, "/") {
 		return invalid("--domain %q is a DNS name, not a URL", a.domain)
 	}
+	if a.googleDomain != "" && (strings.Contains(a.googleDomain, "://") || strings.Contains(a.googleDomain, "/")) {
+		return invalid("--google-domain %q is a domain name, not a URL", a.googleDomain)
+	}
 	emailOptional := a.valuesAnswered["admin-email"] || (a.identityMode == "oidc" && a.adminGroup != "")
 	if _, err := mail.ParseAddress(a.adminEmail); err != nil && (a.adminEmail != "" || !emailOptional) {
 		return invalid("--admin-email %q is not an email address", a.adminEmail)
@@ -1880,6 +1894,9 @@ func (a *answers) values() map[string]any {
 	if a.airgapped() && a.sbomImageMirror == "" {
 		features["containers"] = false
 	}
+	if a.autofixAutoDisabled(features) {
+		features["autofix"] = false
+	}
 	if len(features) > 0 {
 		values["features"] = features
 	}
@@ -1945,6 +1962,10 @@ func (a *answers) values() map[string]any {
 	if a.privateCIDRs != "" {
 		allowed, _ := networkPolicy["allowedEgressCIDRs"].([]string)
 		networkPolicy["allowedEgressCIDRs"] = uniqueCIDRs(append(slices.Clone(allowed), strings.Split(a.privateCIDRs, ",")...))
+	}
+	if a.airgapped() && len(a.objectStoreCIDRs) > 0 {
+		allowed, _ := networkPolicy["allowedEgressCIDRs"].([]string)
+		networkPolicy["allowedEgressCIDRs"] = uniqueCIDRs(append(slices.Clone(allowed), a.objectStoreCIDRs...))
 	}
 	if sandboxCIDRs = uniqueCIDRs(sandboxCIDRs); len(sandboxCIDRs) > 0 {
 		advanced["jobs"].(map[string]any)["sandboxAllowedEgressCIDRs"] = sandboxCIDRs
@@ -2196,6 +2217,9 @@ func (a *answers) signInText() string {
 func (a *answers) identityValues() map[string]any {
 	if a.identityMode == "oidc" {
 		identity := map[string]any{"mode": "oidc", "issuerURL": a.oidcIssuer, "clientId": a.oidcClientID, "clientSecretSecret": oidcSecret}
+		if a.googleDomain != "" {
+			identity["requiredClaims"] = map[string]any{"hd": a.googleDomain}
+		}
 		var mapping []any
 		for _, m := range a.givenGroups() {
 			mapping = roleMappingWith(mapping, m.group, m.role)
@@ -2389,6 +2413,9 @@ func (a *answers) nextSteps(k *kube) string {
 		if a.platform == "eks" && a.awsRoleARN == "" {
 			lines = append(lines, "  --aws-role-arn is empty: make an EKS Pod Identity association for each ServiceAccount of the release, or set the role for IRSA.")
 		}
+	}
+	if features, _ := a.featureValues(); a.autofixAutoDisabled(features) {
+		lines = append(lines, autofixAutoDisableNotice)
 	}
 	app := "https://" + a.domain
 	switch a.scm {
@@ -2630,7 +2657,7 @@ func answerFlags(f *pflag.FlagSet, a *answers) {
 func (a *answers) allQuestions() []question {
 	saved := *a
 	a.ai = [aiKindCount]aiAnswer{}
-	a.platform, a.profile, a.ingressMode, a.tlsMode, a.identityMode = "eks", string(ConnectivityAirgapped), "gateway", "certManager", "oidc"
+	a.platform, a.profile, a.ingressMode, a.tlsMode, a.identityMode, a.oidcIssuer = "eks", string(ConnectivityAirgapped), "gateway", "certManager", "oidc", "https://accounts.google.com"
 	a.postgresMode, a.storeMode, a.storeProvider = string(PostgresModeExternal), "external", "s3Compatible"
 	a.aiProviders, a.observabilityMode, a.createSecrets = strings.Join(aiKindNames(anyAIKind), ","), "otlp", false
 	a.imageRegistry = "registry.example.com"
@@ -2708,10 +2735,25 @@ func (a *answers) postgresTokenAuth() bool {
 	return (a.awsDatabase() && a.postgresAuth == "rdsIam") || a.postgresValuesAuth()
 }
 
+// storeCreatesBuckets reports whether the release creates its buckets in the
+// external object store.
+func (a *answers) storeCreatesBuckets() bool {
+	if !a.externalStore() {
+		return true
+	}
+	if a.storeWorkloadIdentity() {
+		return false
+	}
+	if a.storeCreateBuckets != nil {
+		return *a.storeCreateBuckets
+	}
+	return true
+}
+
 // chartBackup reports that the backup Job of the chart can run: it signs in
-// to PostgreSQL with a password and to the object store with access keys.
+// to PostgreSQL with a password and can create or manage the backup bucket.
 func (a *answers) chartBackup() bool {
-	return !a.postgresTokenAuth() && (!a.externalStore() || !a.storeWorkloadIdentity())
+	return !a.postgresTokenAuth() && (!a.externalStore() || (!a.storeWorkloadIdentity() && a.storeCreatesBuckets()))
 }
 
 // bundledTemporal reports the Temporal of the release.

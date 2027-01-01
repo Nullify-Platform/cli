@@ -2,6 +2,7 @@ package operator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -129,12 +130,19 @@ func keysRotateCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			values, computed, err := installedValues(cmd.Context(), k)
+			if err != nil {
+				return err
+			}
+			if err := r.checkRings(computed); err != nil {
+				return err
+			}
 			result := KeyRotation{Apply: apply, From: r.from}
 			for _, step := range r.steps {
 				result.Steps = append(result.Steps, step.String())
 			}
 			if apply {
-				if err := r.apply(cmd, s, k); err != nil {
+				if err := r.apply(cmd, s, k, values, computed); err != nil {
 					return err
 				}
 			}
@@ -186,7 +194,70 @@ func (r *keyRotation) plan() error {
 	return nil
 }
 
-func (r *keyRotation) apply(cmd *cobra.Command, s *settings, k *kube) error {
+func (r *keyRotation) purposes() []string {
+	i := slices.IndexFunc(keyPurposes, func(group []string) bool { return slices.Contains(group, r.purpose) })
+	if i < 0 {
+		return nil
+	}
+	return keyPurposes[i]
+}
+
+// checkRings verifies that every purpose in the rotation group is configured in
+// advanced.keys.rings on the installed release.
+func (r *keyRotation) checkRings(computed map[string]any) error {
+	if computed == nil {
+		return nil
+	}
+	raw, _ := valuesAt(computed, "advanced.keys.rings")
+	configured := configuredKeyRings(raw)
+	var missing []string
+	for _, purpose := range r.purposes() {
+		if !slices.Contains(configured, purpose) {
+			missing = append(missing, purpose)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	want := slices.Clone(configured)
+	for _, purpose := range missing {
+		if !slices.Contains(want, purpose) {
+			want = append(want, purpose)
+		}
+	}
+	return fmt.Errorf("%w: %s is not configured in advanced.keys.rings on this release. Enable the key ring first with nullify selfhosted config set 'advanced.keys.rings=[%s]' --apply, then run keys rotate again",
+		ErrInvalidOption, strings.Join(missing, ", "), strings.Join(want, ", "))
+}
+
+func configuredKeyRings(raw any) []string {
+	var configured []string
+	switch typed := raw.(type) {
+	case []any:
+		for _, item := range typed {
+			if s, ok := item.(string); ok {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					configured = append(configured, trimmed)
+				}
+			}
+		}
+	case []string:
+		for _, s := range typed {
+			if trimmed := strings.TrimSpace(s); trimmed != "" {
+				configured = append(configured, trimmed)
+			}
+		}
+	default:
+		for purpose, v := range asMap(raw) {
+			if v != nil && strings.TrimSpace(fmt.Sprint(v)) != "" {
+				configured = append(configured, purpose)
+			}
+		}
+		slices.Sort(configured)
+	}
+	return configured
+}
+
+func (r *keyRotation) apply(cmd *cobra.Command, s *settings, k *kube, values *chartValues, computed map[string]any) error {
 	ctx := cmd.Context()
 	record, err := k.installRecord(ctx)
 	if err != nil {
@@ -198,8 +269,12 @@ func (r *keyRotation) apply(cmd *cobra.Command, s *settings, k *kube) error {
 	if err := refuseUnfinished(ctx, k); err != nil {
 		return err
 	}
-	values, _, err := installedValues(ctx, k)
-	if err != nil {
+	if values == nil || computed == nil {
+		if values, computed, err = installedValues(ctx, k); err != nil {
+			return err
+		}
+	}
+	if err := r.checkRings(computed); err != nil {
 		return err
 	}
 	running, err := runningWork(ctx, k, values, func(job) bool { return false })
@@ -219,8 +294,16 @@ func (r *keyRotation) apply(cmd *cobra.Command, s *settings, k *kube) error {
 		for i := r.from; i <= len(r.steps); i++ {
 			step := r.steps[i-1]
 			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: step %d of %d: %s\n", i, len(r.steps), step)
-			if err := r.run(ctx, k, chart, step); err != nil {
-				return fmt.Errorf("step %d (%s): %w. The stored values stay readable. When the cause is fixed, continue with %s", i, step, err, r.continueCommand(i))
+			if err := r.run(ctx, k, chart, values, step); err != nil {
+				continueCmd := r.continueCommand(i)
+				msg := fmt.Errorf("step %d (%s): %w. The stored values stay readable. When the cause is fixed, continue with %s", i, step, err, continueCmd)
+				if cause := interruption(ctx); cause != nil || errors.Is(err, ErrInterrupted) {
+					if !errors.Is(msg, ErrInterrupted) && cause != nil {
+						msg = fmt.Errorf("%w: %w", cause, msg)
+					}
+					return &interruptedRun{err: msg, next: strings.TrimPrefix(continueCmd, "nullify selfhosted ")}
+				}
+				return msg
 			}
 		}
 		return nil
@@ -240,15 +323,28 @@ func (r *keyRotation) continueCommand(step int) string {
 	return command + " --apply"
 }
 
-func (r *keyRotation) run(ctx context.Context, k *kube, chart chartSource, step keyStep) error {
+func (r *keyRotation) run(ctx context.Context, k *kube, chart chartSource, values *chartValues, step keyStep) error {
 	if step.command == keyRestart {
 		workloads, err := matchingWorkloads(ctx, k, func(template map[string]any) bool {
-			return stringAt(template, "metadata", "labels", "nullify.io/workload") == "true"
+			if stringAt(template, "metadata", "labels", "nullify.io/workload") == "true" {
+				return true
+			}
+			comp := stringAt(template, "metadata", "labels", componentLabel)
+			return slices.Contains(relayComponents, comp) || slices.Contains(writerStatefulSetComponents, comp)
 		})
 		if err != nil {
 			return err
 		}
 		return restartReaders(ctx, k, workloads, r.timeout)
+	}
+	if step.command == keyRetire {
+		running, err := runningWork(ctx, k, values, func(job) bool { return false })
+		if err != nil {
+			return fmt.Errorf("read the running scans and tasks before retiring the old key version: %w", err)
+		}
+		if running != "" {
+			return fmt.Errorf("%w: %s. A Job that started during the rotation may still need the old key version. Wait until nullify selfhosted health shows no running work, and continue the rotation", ErrWorkRuns, running)
+		}
 	}
 
 	j, err := r.job(ctx, k, chart, step)

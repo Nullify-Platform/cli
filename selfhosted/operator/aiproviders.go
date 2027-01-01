@@ -566,6 +566,61 @@ func (a *answers) aiEntry(id aiKindID) map[string]any {
 	return entry
 }
 
+const autofixAutoDisableNotice = "Autofix: disabled (features.autofix: false) because the selected AI providers cannot back the AI gateway. Add an anthropic (API key), fireworks, or openai-compatible provider to enable autofix."
+
+// canBackAIGateway reports whether the selected AI configuration includes a
+// provider that the AI gateway (used by features.autofix) can call.
+func (a *answers) canBackAIGateway() bool {
+	if a.aiProviders == "" || a.aiProviderList() == nil || a.nullifyGateway() {
+		return true
+	}
+	for _, entry := range a.aiEntries() {
+		m := asMap(entry)
+		auth := asMap(m["auth"])
+		switch fmt.Sprint(m["type"]) {
+		case "anthropic":
+			if len(asMap(auth["apiKeySecret"])) > 0 {
+				return true
+			}
+		case "fireworks", "openai-compatible":
+			return true
+		}
+	}
+	return false
+}
+
+// autofixAutoDisabled reports whether features.autofix should be auto-disabled
+// because the selected AI providers cannot back the AI gateway and the operator
+// did not explicitly set features.autofix.
+func (a *answers) autofixAutoDisabled(features map[string]any) bool {
+	if _, explicit := features["autofix"]; explicit {
+		return false
+	}
+	return !a.canBackAIGateway()
+}
+
+// allCustomerGateways reports whether every AI provider entry is a private
+// gateway (openai-compatible or anthropic-compatible) configured with an API
+// key or request headers Secret.
+func allCustomerGateways(entries []any) bool {
+	if len(entries) == 0 {
+		return false
+	}
+	for _, item := range entries {
+		entry := asMap(item)
+		id, known := aiKindOf(fmt.Sprint(entry["type"]))
+		if !known || !aiKinds[id].private {
+			return false
+		}
+		hasHeaders := len(asMap(entry["headersSecret"])) > 0
+		hasAPIKey := len(asMap(asMap(entry["auth"])["apiKeySecret"])) > 0
+		if !hasHeaders && !hasAPIKey {
+			return false
+		}
+	}
+	return true
+}
+
 // aiValues are the ai values of the answers.
 func (a *answers) aiValues() map[string]any {
 	if a.aiProviders == "" {
@@ -574,9 +629,13 @@ func (a *answers) aiValues() map[string]any {
 	if a.aiProviderList() == nil {
 		return map[string]any{"enabled": false}
 	}
-	ai := map[string]any{"enabled": true, "providers": a.aiEntries()}
-	if a.nullifyGateway() {
+	entries := a.aiEntries()
+	ai := map[string]any{"enabled": true, "providers": entries}
+	switch {
+	case a.nullifyGateway():
 		ai["mode"] = string(AIModeNullifyGateway)
+	case a.installProfile().UsesCustomerGateway() || allCustomerGateways(entries):
+		ai["mode"] = string(AIModeCustomerGateway)
 	}
 	for _, role := range a.aiRoles() {
 		if *role.field != "" {

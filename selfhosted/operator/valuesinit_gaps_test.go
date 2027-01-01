@@ -325,7 +325,7 @@ func TestSetupWarnsWhenNothingCreatesTheDatabases(t *testing.T) {
 		{name: "IAM sign-in with the master password", auth: "rdsIam", bootstrap: true, want: statusSkip, wantDetail: "database_resource_id"},
 		{name: "IAM sign-in with a bootstrap Secret", auth: "rdsIam", secret: "master", want: statusSkip, wantDetail: "database_resource_id"},
 		{name: "password sign-in and own databases", auth: "password", want: statusFail, wantDetail: "does not create the databases"},
-		{name: "password sign-in with the master password", auth: "password", bootstrap: true, want: statusSkip, wantDetail: "the bootstrap Job"},
+		{name: "password sign-in with --postgres-databases-exist", auth: "password", bootstrap: true, want: statusSkip, wantDetail: "--postgres-databases-exist"},
 		{name: "password sign-in as an owner that makes the databases", auth: "password", provision: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

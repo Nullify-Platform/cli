@@ -43,6 +43,12 @@ type Options struct {
 	// identity providers for the integrations. Nil uses a client with a 1
 	// minute timeout.
 	VendorClient *http.Client
+	// RootFlags returns top-level --host and --output values from the parent
+	// CLI so flags placed before the selfhosted subcommand are preserved.
+	RootFlags func() (host, output string)
+	// PrepareHost loads per-host transport configuration (such as a saved
+	// sign-in CA bundle) once the selfhosted host is resolved.
+	PrepareHost func(ctx context.Context, host string) error
 }
 
 // LicenseAuthority checks a signed licence against the trusted licence keys.

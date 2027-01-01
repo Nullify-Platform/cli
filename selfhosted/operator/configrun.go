@@ -41,6 +41,9 @@ type configRun struct {
 // hold takes the Lease, applies the change, and undoes it when it fails.
 func (r *configRun) hold(ctx context.Context) error {
 	k := r.k
+	if r.valuesChange && !r.s.g.yes && noTerminal(r.cmd.InOrStdin()) {
+		return fmt.Errorf("%w: without a terminal, pass --yes with --apply; nothing changed", ErrNotConfirmed)
+	}
 	if err := refuseUnfinished(ctx, k); err != nil {
 		return err
 	}
@@ -119,7 +122,7 @@ func (r *configRun) apply(ctx context.Context) error {
 		return nil
 	}
 
-	upgrade := upgradeOptions{release: r.options, apply: true, postgresChange: r.postgres, allowRemovedValues: true, noBackup: true, noMaintenance: true, noteless: true, yes: r.s.g.yes, testTimeout: r.o.testTimeout, cliVersion: r.s.opts.CLIVersion, license: r.s.g.license}
+	upgrade := upgradeOptions{release: r.options, apply: true, postgresChange: r.postgres, allowRemovedValues: true, noBackup: true, noMaintenance: true, noteless: true, yes: r.s.g.yes, testTimeout: r.o.testTimeout, cliVersion: r.s.opts.CLIVersion}
 	runErr := runUpgrade(ctx, k, r.cmd.InOrStdin(), upgrade, nil)
 	if runErr != nil && !needsAction(runErr) {
 		if errors.Is(runErr, ErrNotConfirmed) || errors.Is(context.Cause(ctx), ErrLeaseLost) {

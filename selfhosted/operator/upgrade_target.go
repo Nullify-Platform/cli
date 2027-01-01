@@ -253,7 +253,7 @@ func confirmActions(ctx context.Context, k *kube, in io.Reader, to, accepted str
 	if yes || noTerminal(in) {
 		return fmt.Errorf("%w: do the required actions of the upgrade to %s that are listed above, then run the same command with --%s %s. Nothing changed", ErrPersonNeeded, to, acceptActionsFlag, to)
 	}
-	_, _ = fmt.Fprintf(k.stdout, "Are the required actions above done? Type the target release (%s) to continue: ", to)
+	_, _ = fmt.Fprintf(k.stderr, "Are the required actions above done? Type the target release (%s) to continue: ", to)
 	return untilDone(ctx.Done(), func() error { return confirm(in, to) })
 }
 

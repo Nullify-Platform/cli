@@ -1381,6 +1381,9 @@ func TestUnknownSubcommandsExitNonZero(t *testing.T) {
 
 func TestVersionWithoutReleaseKeys(t *testing.T) {
 	testHome(t)
+	emptyKeyFile := filepath.Join(t.TempDir(), "empty-keys.pem")
+	require.NoError(t, os.WriteFile(emptyKeyFile, nil, 0o600))
+	t.Setenv(EnvReleaseKeyFile, emptyKeyFile)
 	fakeTools(t, []response{{match: "kubectl * get configmap nullify-operator -o json", out: `{"data":{"facts.json":"{\"version\":\"1.2.0\",\"factsSchema\":3}"}}`}})
 
 	out, _, err := runSelfhosted(t, Options{}, "version", "--kube-context", "c", "--output", "json")
@@ -1389,7 +1392,22 @@ func TestVersionWithoutReleaseKeys(t *testing.T) {
 	dataOf(t, decodeEnvelope(t, out), &report)
 	require.Equal(t, "1.2.0", report.Installed)
 	require.Empty(t, report.ReleaseKeys)
+	require.Empty(t, report.VulnDataKeys)
 	require.Equal(t, VerdictNoReleaseKeys, report.Verdict)
 	require.NotEmpty(t, report.Problems)
 	require.Contains(t, report.Problems[0], "no Nullify release signing key")
+}
+
+func TestVersionWithEmbeddedReleaseKeys(t *testing.T) {
+	testHome(t)
+	fakeTools(t, []response{{match: "kubectl * get configmap nullify-operator -o json", out: `{"data":{"facts.json":"{\"version\":\"1.2.0\",\"factsSchema\":3}"}}`}})
+
+	out, _, err := runSelfhosted(t, Options{}, "version", "--kube-context", "c", "--output", "json")
+	require.NoError(t, err)
+	var report VersionReport
+	dataOf(t, decodeEnvelope(t, out), &report)
+	require.Equal(t, "1.2.0", report.Installed)
+	require.NotEmpty(t, report.ReleaseKeys)
+	require.NotEmpty(t, report.VulnDataKeys)
+	require.Equal(t, VerdictOK, report.Verdict)
 }

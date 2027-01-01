@@ -210,7 +210,7 @@ func rolloutNotes(ctx context.Context, k *kube, out io.Writer, shown map[string]
 		_, _ = fmt.Fprintf(out, "  pod %s: container %s crashed %d times: %s\n", c.pod, c.container, c.restarts, cause)
 		_, _ = fmt.Fprintf(out, "    the wait continues. To stop, press Ctrl-C, fix the cause and run the same command again; nullify selfhosted diagnose shows the log\n")
 	}
-	state := firstImportState(jobList{}, pods, k.release, now)
+	state := firstImportStateFor(jobList{}, pods, k.release, now, isVulnDataBundleMode(ctx, k))
 	if len(state.sources) == 0 {
 		return ""
 	}

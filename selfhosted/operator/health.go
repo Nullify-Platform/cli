@@ -118,7 +118,7 @@ func releaseChecks(ctx context.Context, k *kube, values *chartValues, o releaseC
 	pods, podsErr := releasePods(ctx, k)
 	checkWorkloadFacts(ctx, k, values, r)
 	checkRollout(ctx, k, r)
-	checkCronJobs(ctx, k, now, r)
+	checkCronJobsFor(ctx, k, now, o.upgrading, r)
 	checkPullCredentials(ctx, k, values, now, r)
 	checkObjectStoreUsers(ctx, k, values, r)
 	if podsErr != nil {
@@ -286,6 +286,16 @@ type wsProber interface {
 }
 
 func probeWebSocketHTTP(ctx context.Context, wsURL, origin string) (int, error) {
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	return probeWebSocketHTTPWithClient(ctx, client, wsURL, origin)
+}
+
+func probeWebSocketHTTPWithClient(ctx context.Context, client *http.Client, wsURL, origin string) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, wsURL, nil)
 	if err != nil {
 		return 0, err
@@ -297,12 +307,6 @@ func probeWebSocketHTTP(ctx context.Context, wsURL, origin string) (int, error) 
 	if origin != "" {
 		req.Header.Set("Origin", origin)
 	}
-	client := &http.Client{
-		Timeout: 10 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, err
@@ -312,7 +316,8 @@ func probeWebSocketHTTP(ctx context.Context, wsURL, origin string) (int, error) 
 }
 
 // checkWebSocket verifies that the public /ws WebSocket endpoint is routed and
-// accepts upgrade or auth challenges rather than returning 404 or 5xx.
+// accepts upgrade or auth challenges rather than returning 2xx/HTML, 3xx, 404,
+// or 5xx.
 func checkWebSocket(ctx context.Context, k *kube, values *chartValues, r *report) {
 	const check = "websocket"
 	address := values.appURL()
@@ -335,7 +340,14 @@ func checkWebSocket(ctx context.Context, k *kube, values *chartValues, r *report
 			status, err = k.opts.Network.Get(ctx, wsURL)
 		}
 	default:
-		status, err = probeWebSocketHTTP(ctx, wsURL, origin)
+		client := &http.Client{
+			Timeout:   10 * time.Second,
+			Transport: clusterTrustTransport(ctx, k, values),
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+		status, err = probeWebSocketHTTPWithClient(ctx, client, wsURL, origin)
 	}
 	switch {
 	case err != nil:
@@ -346,6 +358,9 @@ func checkWebSocket(ctx context.Context, k *kube, values *chartValues, r *report
 	case status == http.StatusNotFound:
 		r.add(checkResult{check: check, status: statusFail, detail: fmt.Sprintf("%s answered 404: the WebSocket route is not served", wsURL),
 			fix: "check the ingress or Gateway routes for /ws and verify the API Deployment is ready"})
+	case status >= http.StatusOK && status < http.StatusBadRequest:
+		r.add(checkResult{check: check, status: statusFail, detail: fmt.Sprintf("%s answered %d instead of a WebSocket upgrade or auth challenge: /ws may be hitting the UI fallback or a redirect", wsURL, status),
+			fix: "check the ingress or Gateway route for /ws so WebSocket upgrades reach the API service"})
 	case status >= http.StatusInternalServerError:
 		r.add(checkResult{check: check, status: statusFail, detail: fmt.Sprintf("%s answered %d: the load balancer could not reach or upgrade /ws", wsURL, status),
 			fix: "check ingress or Gateway WebSocket upgrade annotations, proxy timeouts, and ingress.allowFrom"})
@@ -561,9 +576,16 @@ func stoppedWorkloadsResult(k *kube, facts []workloadFact, list rolloutList, mod
 // step with kubectl create job --from. A CronJob that suspended itself when
 // its work was complete is healthy.
 func cronJobProblems(list cronJobList, now time.Time) []string {
+	return cronJobProblemsFor(list, now, false)
+}
+
+func cronJobProblemsFor(list cronJobList, now time.Time, upgrading bool) []string {
 	var problems []string
 	for _, item := range list.Items {
 		if component := item.Metadata.Labels["app.kubernetes.io/component"]; component == "keys" || component == backfillComponent {
+			continue
+		}
+		if upgrading && item.Metadata.Annotations[suspendAnnotation] != "" {
 			continue
 		}
 		s := item.Status
@@ -587,8 +609,11 @@ func cronJobProblems(list cronJobList, now time.Time) []string {
 			problems = append(problems, detail)
 		default:
 			anchor, _ := time.Parse(time.RFC3339, item.Metadata.CreationTimestamp)
-			if s.LastScheduleTime != nil {
+			if s.LastScheduleTime != nil && s.LastScheduleTime.After(anchor) {
 				anchor = *s.LastScheduleTime
+			}
+			if resumedAt, err := time.Parse(time.RFC3339, item.Metadata.Annotations[resumedAtAnnotation]); err == nil && resumedAt.After(anchor) {
+				anchor = resumedAt
 			}
 			if anchor.IsZero() {
 				continue
@@ -639,12 +664,16 @@ func cronJobNext(schedule, zone string, after time.Time) (time.Time, error) {
 }
 
 func checkCronJobs(ctx context.Context, k *kube, now time.Time, r *report) {
+	checkCronJobsFor(ctx, k, now, false, r)
+}
+
+func checkCronJobsFor(ctx context.Context, k *kube, now time.Time, upgrading bool, r *report) {
 	var list cronJobList
 	if err := k.getJSON(ctx, &list, "cronjob", "--selector", releaseSelector(k.release)); err != nil {
 		r.fail("cron jobs", err.Error())
 		return
 	}
-	if problems := cronJobProblems(list, now); len(problems) > 0 {
+	if problems := cronJobProblemsFor(list, now, upgrading); len(problems) > 0 {
 		name, _, _ := strings.Cut(problems[0], " ")
 		r.add(checkResult{check: "cron jobs", status: statusWarn, detail: strings.Join(problems, "; "),
 			fix: "nullify selfhosted logs " + name + " shows why its last run failed; nullify selfhosted maintenance status shows the operation that suspended a CronJob and how to end it"})
@@ -1177,8 +1206,8 @@ func (n releaseNotice) resultFor(now time.Time, bundleMode bool) checkResult {
 		read += "; the last read failed: " + cell(n.Problem)
 	}
 	upgrade := "nullify selfhosted upgrade shows the path to a newer release"
-	refresh := "connected: correct the cause of the failed read, for example the egress to the distribution service, and the daily CronJob vulndb-release-index reads the index again; with offline bundles: import the newest one with nullify selfhosted vulndata import"
-	firstRead := "connected: the first read comes with the next daily run of the CronJob vulndb-release-index; with offline bundles: import one with nullify selfhosted vulndata import"
+	refresh := "correct the cause of the failed read, for example the egress to the distribution service, and the daily CronJob vulndb-release-index reads the index again"
+	firstRead := "the first read comes with the next daily run of the CronJob vulndb-release-index"
 	if bundleMode {
 		refresh = "import the newest offline bundle with nullify selfhosted vulndata import; the CronJob vulndb-bundle reads the index on its schedule"
 		firstRead = "import an offline bundle with nullify selfhosted vulndata import; the CronJob vulndb-bundle reads the index on its schedule"

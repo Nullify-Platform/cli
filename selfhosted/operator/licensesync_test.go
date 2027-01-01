@@ -29,7 +29,13 @@ func TestCheckLicenseSync(t *testing.T) {
 		{name: "current, with a step", billing: "local", annotation: `{"at":"2026-12-17T01:00:00Z","result":"current","next":"install the licence file that Nullify sent"}`,
 			want: []checkResult{{check: "licence sync", status: statusWarn, detail: "current at 2026-12-17T01:00:00Z. The next sync updates this result", fix: "install the licence file that Nullify sent"}}},
 		{name: "refused", billing: "local", annotation: `{"at":"2026-12-17T01:00:00Z","result":"credential_refused","message":"401","next":"install it"}`,
-			want: []checkResult{{check: "licence sync", status: statusWarn, detail: "credential refused at 2026-12-17T01:00:00Z: 401. The next sync updates this result", fix: "install it"}}},
+			want: []checkResult{{check: "licence sync", status: statusFail, detail: "credential refused at 2026-12-17T01:00:00Z: 401. The next sync updates this result", fix: "install it"}}},
+		{name: "revoked without next", billing: "local", annotation: `{"at":"2026-12-17T01:00:00Z","result":"install_revoked"}`,
+			want: []checkResult{{check: "licence sync", status: statusFail, detail: "install revoked at 2026-12-17T01:00:00Z. The next sync updates this result", fix: "run nullify selfhosted license status and contact Nullify support"}}},
+		{name: "current licence invalid", billing: "local", annotation: `{"at":"2026-12-17T01:00:00Z","result":"current_licence_invalid","next":"reinstall"}`,
+			want: []checkResult{{check: "licence sync", status: statusFail, detail: "current licence invalid at 2026-12-17T01:00:00Z. The next sync updates this result", fix: "reinstall"}}},
+		{name: "fetched licence invalid", billing: "local", annotation: `{"at":"2026-12-17T01:00:00Z","result":"fetched_licence_invalid","next":"check"}`,
+			want: []checkResult{{check: "licence sync", status: statusFail, detail: "fetched licence invalid at 2026-12-17T01:00:00Z. The next sync updates this result", fix: "check"}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

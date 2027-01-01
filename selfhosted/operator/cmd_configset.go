@@ -631,7 +631,7 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	if o.license != nil {
 		options.licenseValues, removeLicenseValues, err = o.license.valuesFile()
 	} else {
-		removeLicenseValues, err = addLicenseValues(ctx, k, s.g.license, &options, nil)
+		removeLicenseValues, err = addLicenseValues(ctx, k, "", &options, nil)
 	}
 	if err != nil {
 		return err
@@ -796,7 +796,11 @@ func workloadProblems(ctx context.Context, k *kube, manifest []byte) (problems [
 	if err != nil {
 		return nil, "", err
 	}
-	stopped, err := hasStoppedDeployments(ctx, k)
+	stoppedDeployments, err := hasStoppedDeployments(ctx, k)
+	if err != nil {
+		return nil, "", err
+	}
+	stoppedStatefulSets, err := hasStoppedStatefulSets(ctx, k)
 	if err != nil {
 		return nil, "", err
 	}
@@ -810,8 +814,11 @@ func workloadProblems(ctx context.Context, k *kube, manifest []byte) (problems [
 	}
 
 	_, problems, importing = openRollouts(ctx, k, list)
-	if stopped {
+	if stoppedDeployments {
 		problems = append(problems, "a maintenance run stopped Deployments")
+	}
+	if stoppedStatefulSets {
+		problems = append(problems, "a maintenance run stopped StatefulSets")
 	}
 	found := map[string]bool{"": true}
 	for _, item := range list.Items {

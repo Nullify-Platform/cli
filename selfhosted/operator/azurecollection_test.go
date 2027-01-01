@@ -93,17 +93,17 @@ func TestConnectedSystems(t *testing.T) {
 		secrets []string
 	}{
 		{name: "Bitbucket Cloud", answers: connected(func(a *answers) {
-			a.scm, a.bitbucketWorkspaceID, a.bitbucketWorkspaceName = scmBitbucketCloud, "{1f2e}", "acme"
+			a.scm, a.bitbucketWorkspaceID, a.bitbucketWorkspaceName, a.bitbucketAppKey = scmBitbucketCloud, "{1f2e}", "acme", "nullify-bb-app"
 		}), want: map[string]any{"github.enabled": false, "advanced.tenant.provider": "Bitbucket", "advanced.tenant.bitbucket.workspaceId": "1f2e",
-			"advanced.scm.bitbucket.enabled": true, "exposure.webhooks.host": "hooks.nullify.example.com"}},
+			"advanced.scm.bitbucket.enabled": true, "advanced.scm.bitbucket.appKey": "nullify-bb-app", "exposure.webhooks.host": "hooks.nullify.example.com"}},
 		{name: "Azure DevOps Services", answers: connected(func(a *answers) {
 			a.scm, a.azureEntraTenantID, a.azureOrganizationID, a.azureOrganizationName, a.azureDevOpsClientID = scmAzureDevOps, entra, organization, "acme", "client"
 		}), want: map[string]any{"advanced.tenant.provider": "Azure", "advanced.tenant.azureDevOps.tenantId": entra, "advanced.scm.azureDevOps.enabled": true,
 			"advanced.scm.azureDevOps.existingSecret": azureDevOpsSecret, "exposure.webhooks.host": "hooks.nullify.example.com"}, secrets: []string{azureDevOpsSecret}},
 		{name: "Azure DevOps Server", answers: connected(func(a *answers) {
-			a.scm, a.azureCollectionURL, a.azureOrganizationID, a.scmCIDRs = scmAzureDevOpsServer, "https://tfs.example.com/Main", organization, "10.20.0.0/24"
+			a.scm, a.azureCollectionURL, a.azureEntraTenantID, a.azureOrganizationID, a.scmCIDRs = scmAzureDevOpsServer, "https://tfs.example.com/Main", entra, organization, "10.20.0.0/24"
 			a.webhookClass, a.webhookAllowFrom, a.scmCAFile = "", "", "/etc/example/tfs-ca.pem"
-		}), want: map[string]any{"advanced.tenant.azureDevOps.organizationName": "Main", "advanced.tenant.azureDevOps.tenantId": nil,
+		}), want: map[string]any{"advanced.tenant.azureDevOps.organizationName": "Main", "advanced.tenant.azureDevOps.tenantId": entra,
 			"advanced.scm.azureDevOpsServer.hosts": nil, "advanced.scm.azureDevOpsServer.privateCIDRs": []any{"10.20.0.0/24"},
 			"advanced.trust.caConfigMap": "azure-devops-ca", "exposure.webhooks.host": nil}, secrets: []string{"azure-devops-ca"}},
 	} {

@@ -15,8 +15,9 @@ import (
 // The annotations that keep the state from before the restore until it is
 // done, so a second run after a failed restore puts the original state back.
 const (
-	suspendAnnotation  = "nullify.io/suspend-before-restore"
-	replicasAnnotation = "nullify.io/replicas-before-restore"
+	suspendAnnotation   = "nullify.io/suspend-before-restore"
+	resumedAtAnnotation = "nullify.io/resumed-at"
+	replicasAnnotation  = "nullify.io/replicas-before-restore"
 )
 
 // maintenanceLabel marks the Pod template of a Deployment that keeps serving
@@ -543,12 +544,18 @@ func resumeCronJobs(ctx context.Context, k *kube) error {
 	if err := k.getJSON(ctx, &list, "cronjobs", "--selector", ownedSelector(k.release)); err != nil {
 		return fmt.Errorf("list the CronJobs: %w", err)
 	}
+	now := time.Now().UTC().Format(time.RFC3339)
 	for _, item := range list.Items {
 		saved := item.Metadata.Annotations[suspendAnnotation]
 		if saved == "" {
 			continue
 		}
-		if err := k.patch(ctx, "cronjob/"+item.Metadata.Name, map[string]any{suspendAnnotation: nil}, map[string]any{"suspend": saved == "true" && item.Spec.Suspend}); err != nil {
+		suspend := saved == "true" && item.Spec.Suspend
+		annotations := map[string]any{suspendAnnotation: nil}
+		if !suspend {
+			annotations[resumedAtAnnotation] = now
+		}
+		if err := k.patch(ctx, "cronjob/"+item.Metadata.Name, annotations, map[string]any{"suspend": suspend}); err != nil {
 			return fmt.Errorf("resume CronJob %s: %w", item.Metadata.Name, err)
 		}
 	}
@@ -680,6 +687,25 @@ func hasStoppedDeployments(ctx context.Context, k *kube) (bool, error) {
 		return false, fmt.Errorf("list the Deployments of release %s: %w", k.release, err)
 	}
 	for _, item := range list.Items {
+		if item.Spec.Replicas == 0 && item.Metadata.Annotations[replicasAnnotation] != "" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// hasStoppedStatefulSets reports whether a stop of the workloads left a
+// StatefulSet of the release without replicas.
+func hasStoppedStatefulSets(ctx context.Context, k *kube) (bool, error) {
+	var list deploymentList
+	if err := k.getJSON(ctx, &list, "statefulset", "--selector", ownedSelector(k.release)); err != nil {
+		return false, fmt.Errorf("list the StatefulSets of release %s: %w", k.release, err)
+	}
+	for _, item := range list.Items {
+		comp := firstNonEmpty(item.Spec.Template.Metadata.Labels[componentLabel], item.Metadata.Labels[componentLabel])
+		if slices.Contains(excludedStatefulSetComponents, comp) {
+			continue
+		}
 		if item.Spec.Replicas == 0 && item.Metadata.Annotations[replicasAnnotation] != "" {
 			return true, nil
 		}

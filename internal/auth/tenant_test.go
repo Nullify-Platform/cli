@@ -164,3 +164,75 @@ func TestResolveOrgOnAnInstall(t *testing.T) {
 		})
 	}
 }
+
+func TestInstallLoginFallsBackToTokenQueryParameters(t *testing.T) {
+	port := 0
+	srv := newAuthServer(t, nil)
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/cli/config":
+			_, _ = w.Write([]byte(`{"auth_host":"nullify.example.com"}`))
+		case "/auth/cli/session":
+			var body struct{ Port int }
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			port = body.Port
+			_ = json.NewEncoder(w).Encode(cliSessionResponse{SessionID: "sid", AuthURL: srv.URL + "/auth/cli/start?session_id=sid"})
+		case "/auth/cli/start":
+			callback := url.Values{"session_id": {"sid"}, "redemption_secret": {testRedemptionSecret}}
+			http.Redirect(w, r, "http://127.0.0.1:"+strconv.Itoa(port)+"/callback?"+callback.Encode(), http.StatusFound)
+		case "/auth/cli/token":
+			_ = json.NewEncoder(w).Encode(cliTokenResponse{
+				AccessToken:     "nxa_testtoken",
+				ExpiresIn:       3600,
+				QueryParameters: map[string]string{"githubOwnerId": "42"},
+			})
+		case "/auth/tenants":
+			_ = json.NewEncoder(w).Encode(map[string]any{"tenants": []map[string]any{
+				{"id": "GitHub-42", "displayName": "acme", "current": true},
+			}})
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+	})
+	stubBrowser(t)
+
+	require.NoError(t, Login(t.Context(), testInstall, InstallationPicker{}))
+	tenant, err := SelectedTenant(testInstall)
+	require.NoError(t, err)
+	require.Equal(t, "GitHub-42", tenant)
+	orgs, err := StoredOrgs(testInstall)
+	require.NoError(t, err)
+	require.Len(t, orgs, 1)
+	require.Equal(t, "githubOwnerId", orgs[0].Key)
+	require.Equal(t, "42", orgs[0].ID)
+}
+
+func TestRevokeLoginSelfHostedBearerToken(t *testing.T) {
+	var gotMethod, gotPath, gotAuth string
+	newAuthServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"signedOut":true}`))
+	}))
+
+	require.NoError(t, SaveCredentials(Credentials{
+		tenantLoginKey(testInstall, "GitHub-1"): {
+			AccessToken:     "nxa_session_abc",
+			ExpiresAt:       time.Now().Add(time.Hour).Unix(),
+			Installation:    "acme",
+			QueryParameters: map[string]string{"githubOwnerId": "1"},
+		},
+	}))
+	require.NoError(t, UpdateHostConfig(testInstall, func(hc HostConfig) HostConfig {
+		hc.AuthHost = apiHost(testInstall)
+		hc.Tenant = "GitHub-1"
+		return hc
+	}))
+
+	require.NoError(t, RevokeLogin(t.Context(), testInstall))
+	require.Equal(t, http.MethodPost, gotMethod)
+	require.Equal(t, "/auth/logout", gotPath)
+	require.Equal(t, "Bearer nxa_session_abc", gotAuth)
+}

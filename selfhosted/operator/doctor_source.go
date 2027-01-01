@@ -333,7 +333,7 @@ func checkSourceEndpoint(ctx context.Context, values *chartValues, endpoint scmE
 	private := onPrivateNetwork(host, addrs)
 	_, parseErr := netip.ParseAddr(host)
 	literal := parseErr == nil
-	if private && values.Advanced.Trust.CAConfigMap == "" {
+	if private && values.Advanced.Trust.CAConfigMap == "" && values.Advanced.Trust.CABundle == "" {
 		r.add(checkResult{check: "advanced.trust.caConfigMap", status: statusWarn, detail: host + " is on a private network: its certificate usually comes from a private CA, which the install does not trust",
 			fix: "put the CA certificate in a ConfigMap with a ca.crt key and set advanced.trust.caConfigMap"})
 	}

@@ -182,8 +182,14 @@ func (s *settings) failed(cmd *cobra.Command, args []string, err error) error {
 		return f
 	}
 	switch class.err {
-	case ErrNotConfirmable, ErrNotConfirmed:
+	case ErrNotConfirmable:
 		f.next = s.sameCommand(cmd, args, "apply", "yes")
+	case ErrNotConfirmed:
+		if cmd.Flags().Lookup("confirm-release") != nil && strings.Contains(err.Error(), "typed text is not the value") {
+			f.next = s.sameCommand(cmd, args, "apply", "yes")
+			break
+		}
+		f.next = s.sameCommand(cmd, args, "yes") + " --yes"
 	case errHookJobRuns:
 		if flag := cmd.Flags().Lookup("confirm-release"); flag != nil && flag.Changed {
 			f.next = s.sameCommand(cmd, args, "apply", "yes")
@@ -294,7 +300,8 @@ func (s *settings) usageFailure(cmd *cobra.Command, err error) error {
 // flag that does not parse are not read, so the command line decides.
 func jsonRequested(args []string) bool {
 	for i, arg := range args {
-		if arg == "--output="+OutputJSON || (arg == "--output" && i+1 < len(args) && args[i+1] == OutputJSON) {
+		if arg == "--output="+OutputJSON || arg == "-o="+OutputJSON || arg == "-o"+OutputJSON ||
+			((arg == "--output" || arg == "-o") && i+1 < len(args) && args[i+1] == OutputJSON) {
 			return true
 		}
 	}

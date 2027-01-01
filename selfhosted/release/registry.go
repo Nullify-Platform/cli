@@ -53,10 +53,11 @@ func (r Registry) RemoteOptions(ctx context.Context) []remote.Option {
 	if auth == nil {
 		auth = authn.Anonymous
 	}
-	options := []remote.Option{remote.WithContext(ctx), remote.WithAuth(auth)}
-	if r.Transport != nil {
-		options = append(options, remote.WithTransport(r.Transport))
+	transport := r.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
 	}
+	options := []remote.Option{remote.WithContext(ctx), remote.WithAuth(auth), remote.WithTransport(transport)}
 	return options
 }
 
@@ -89,7 +90,7 @@ func (c *Channel) SourceRegistry(ctx context.Context, m *Manifest) (Registry, er
 	registry := toRegistry(token)
 	login.inner = registry.Transport
 	if login.inner == nil {
-		login.inner = remote.DefaultTransport
+		login.inner = http.DefaultTransport
 	}
 	registry.Auth, registry.Transport = login, login
 	return registry, nil

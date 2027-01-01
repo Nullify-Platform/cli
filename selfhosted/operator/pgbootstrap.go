@@ -39,6 +39,9 @@ func newPostgresBootstrap(user, passwordInput string, values *chartValues) (*pos
 	if values.PostgreSQL.External.Provision {
 		return nil, fmt.Errorf("%w: --postgres-master-password needs postgresql.external.provision false (--postgres-provision false): with true, the owner role makes the databases and the roles", ErrInvalidOption)
 	}
+	if !values.UsesRDSIAM() {
+		return nil, fmt.Errorf("%w: --postgres-master-password is only for AWS RDS IAM sign-in (postgresql.external.auth rdsIam): with password sign-in, set postgresql.external.provision true (--postgres-provision true) or create the databases and roles beforehand and pass --postgres-databases-exist", ErrInvalidOption)
+	}
 	user = firstNonEmpty(user, "postgres")
 	if err := refuseOwnerAsMaster(user, values); err != nil {
 		return nil, err
@@ -141,7 +144,7 @@ var postgresExtensions = []string{"vector", "pg_trgm", "btree_gin", "btree_gist"
 // user. The SQL makes what the bootstrap Job of the chart makes.
 func databaseSteps(k *kube, a *answers, values *chartValues) []string {
 	external := values.PostgreSQL.External
-	if !values.UsesExternalPostgres() || external.Provision || external.Bootstrap.MasterSecret != "" || a.postgresMaster {
+	if !values.UsesExternalPostgres() || external.Provision || (values.UsesRDSIAM() && (external.Bootstrap.MasterSecret != "" || a.postgresMaster)) {
 		return nil
 	}
 
@@ -179,7 +182,10 @@ func databaseSteps(k *kube, a *answers, values *chartValues) []string {
 				fmt.Sprintf("kubectl --context %s --namespace %s create secret generic %s --from-file=%s=<file with the password>", k.context, k.namespace, secret, temporalPasswordKey))
 		}
 	}
-	return append(steps, "Or pass --postgres-master-user and --postgres-master-password: then setup makes the roles, the databases and the extensions.")
+	if values.UsesRDSIAM() {
+		return append(steps, "Or pass --postgres-master-user and --postgres-master-password: then setup makes the roles, the databases and the extensions.")
+	}
+	return append(steps, "Or set postgresql.external.provision: true (--postgres-provision true) so the owner role creates the databases, the roles and the extensions.")
 }
 
 // serverSQL returns the statements for one PostgreSQL server of the release.
@@ -227,7 +233,11 @@ func releaseSQL(values *chartValues, databases []string, maintenance string) []s
 	ownerRole := firstNonEmpty(values.PostgreSQL.External.OwnerUser, "postgres")
 	owner, app := quoteIdentifier(ownerRole), quoteIdentifier(values.Advanced.PostgreSQL.Roles.App)
 
-	sql := []string{createRole(ownerRole, " CREATEDB CREATEROLE", !token)}
+	ownerAttrs := ""
+	if values.PostgreSQL.External.Provision {
+		ownerAttrs = " CREATEDB CREATEROLE"
+	}
+	sql := []string{createRole(ownerRole, ownerAttrs, !token)}
 	signIn := []string{owner}
 	for _, role := range slices.Compact(slices.Sorted(maps.Values(passwords))) {
 		if role != ownerRole {
@@ -257,6 +267,20 @@ func releaseSQL(values *chartValues, databases []string, maintenance string) []s
 	sql = append(sql, `\connect `+quoteIdentifier(maintenance), "GRANT "+owner+" TO CURRENT_USER;")
 	for _, database := range databases {
 		sql = append(sql, "ALTER DATABASE "+quoteIdentifier(database)+" OWNER TO "+owner+";")
+	}
+	if appDB := values.Advanced.PostgreSQL.Databases.App; slices.Contains(databases, appDB) {
+		readonly := quoteIdentifier(passwords["readonly-password"])
+		sql = append(sql,
+			`\connect `+quoteIdentifier(appDB),
+			"SET ROLE "+owner+";",
+			"CREATE SCHEMA IF NOT EXISTS nullify_release;",
+			"CREATE TABLE IF NOT EXISTS nullify_release.backfill_sets (key text PRIMARY KEY, completed_at timestamptz NOT NULL DEFAULT now());",
+			"GRANT USAGE ON SCHEMA nullify_release TO "+app+", "+readonly+";",
+			"GRANT SELECT ON nullify_release.backfill_sets TO "+app+", "+readonly+";",
+			"ALTER DEFAULT PRIVILEGES IN SCHEMA nullify_release GRANT SELECT ON TABLES TO "+app+", "+readonly+";",
+			"RESET ROLE;",
+			`\connect `+quoteIdentifier(maintenance),
+		)
 	}
 	sql = append(sql, "REVOKE "+owner+" FROM CURRENT_USER;")
 	if token {

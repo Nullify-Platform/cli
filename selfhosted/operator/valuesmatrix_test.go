@@ -19,10 +19,10 @@ import (
 // matrixAnswers are the answers to the questions that have no default.
 var matrixAnswers = map[string]string{
 	"domain": "nullify.acme.example", "admin-email": "admin@acme.example", "kube-api-cidrs": "10.96.0.1/32,10.0.0.10/32",
-	"github-app-id": "42", "github-client-id": "Iv1.acme", "github-owner-id": "123", "dex-github-org": "acme",
+	"github-app-id": "42", "github-client-id": "Iv1.acme", "github-owner-id": "123", "github-installation-id": "987654", "dex-github-org": "acme",
 	"github-base-url": "https://github.acme.example", "scm-cidrs": "10.20.0.20/32", "gitlab-group-id": "9", "gitlab-group-name": "acme",
-	"gitlab-base-url": "https://gitlab.acme.example", "gitlab-signin-client-id": "signin", "bitbucket-workspace-id": "acme-dc", "bitbucket-workspace-name": "Acme",
-	"oidc-issuer": "https://sso.acme.example", "tls-issuer": "letsencrypt", "gateway-parent": "gateways/private", "webhook-gateway-parent": "gateways/public",
+	"gitlab-base-url": "https://gitlab.acme.example", "gitlab-signin-client-id": "signin", "bitbucket-workspace-id": "acme-dc", "bitbucket-workspace-name": "Acme", "bitbucket-app-key": "nullify-bb-app",
+	"oidc-issuer": "https://sso.acme.example", "google-domain": "acme.example", "tls-issuer": "letsencrypt", "gateway-parent": "gateways/private", "webhook-gateway-parent": "gateways/public",
 	"ingress-class": "openshift-nullify-internal", "ingress-peer-cidrs": "10.0.0.0/19", "ingress-peer-namespace": "ingress-private", "webhook-ingress-class": "nginx-public", "webhook-allow-from": "10.0.128.0/23",
 	"postgres-mode": "internal", "object-store-mode": "internal", "postgres-host": "db.acme.example", "postgres-aws-region": "us-east-1", "postgres-ca-file": "/etc/acme/db-ca.pem",
 	"object-store-region": "us-east-1", "object-store-endpoint": "https://s3.acme.example", "bucket-prefix": "acme-nullify",

@@ -125,9 +125,10 @@ func TestReplaceData(t *testing.T) {
 				kctl + "rollout status statefulset/nullify-gitmirror-shard --timeout=10m",
 				listCronJobs,
 				kctl + `patch cronjob/nullify-backup --type=merge --patch {"metadata":{"annotations":{"nullify.io/suspend-before-restore":null}},"spec":{"suspend":true}}`,
-				kctl + `patch cronjob/nullify-vulndb-osv --type=merge --patch {"metadata":{"annotations":{"nullify.io/suspend-before-restore":null}},"spec":{"suspend":false}}`,
+				kctl + `patch cronjob/nullify-vulndb-osv --type=merge --patch {"metadata":{"annotations":{"nullify.io/resumed-at":"<RFC3339>","nullify.io/suspend-before-restore":null}},"spec":{"suspend":false}}`,
 			})},
 	}
+	resumedAtStamp := regexp.MustCompile(`"nullify\.io/resumed-at":"[^"]+"`)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			log := fakeTools(t, append([]response{{match: listBackfill, out: noItems}}, tt.responses...))
@@ -138,7 +139,11 @@ func TestReplaceData(t *testing.T) {
 			err := replaceData(t.Context(), k, values, restoreOptions{chart: chartSource{ref: "/chart"}, timeout: tt.timeout}, func(context.Context) error { return tt.load },
 				func(_ string, run func() error) error { return run() })
 			require.ErrorIs(t, err, tt.wantErr)
-			require.Equal(t, tt.wantCalls, loggedCalls(t, log))
+			got := loggedCalls(t, log)
+			for i, call := range got {
+				got[i] = resumedAtStamp.ReplaceAllString(call, `"nullify.io/resumed-at":"<RFC3339>"`)
+			}
+			require.Equal(t, tt.wantCalls, got)
 		})
 	}
 }

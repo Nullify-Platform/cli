@@ -67,7 +67,7 @@ func (c *setupCheck) checkEntraScopes(r *report) {
 	}
 	r.add(checkResult{check: "oidc scopes", status: statusFail,
 		detail: "identity.scopes has groups, which is not a scope of Microsoft Entra ID: every sign-in would fail",
-		fix:    "set identity.scopes: [openid, email, profile] in a values file and pass it with -f. The groups come from the groups claim of the app registration"})
+		fix:    "set identity.scopes: [openid, email, profile, offline_access] in a values file and pass it with -f. The groups come from the groups claim of the app registration"})
 }
 
 // checkSessionScopes adds the row of sessionScopes. An issuer that this
@@ -85,26 +85,35 @@ func checkSessionScopes(ctx context.Context, values *chartValues, r *report) {
 	}
 }
 
-// needsOfflineAccess reports an issuer that gives a refresh token only for
-// the scope offline_access: Microsoft Entra ID and Okta. Others, such as
-// Keycloak, give one without it, and the scope then makes a session that a
-// sign-out does not end.
+func googleIssuer(issuer string) bool {
+	return strings.EqualFold(hostOf(issuer), "accounts.google.com")
+}
+
+// needsOfflineAccess reports an issuer that gives a refresh token only when
+// offline access is requested: Microsoft Entra ID, Okta, and Google. Others,
+// such as Keycloak, give one without it, and the scope then makes a session
+// that a sign-out does not end.
 func needsOfflineAccess(issuer string) bool {
 	host := strings.ToLower(hostOf(issuer))
-	return entraIssuer(issuer) || slices.ContainsFunc([]string{".okta.com", ".oktapreview.com", ".okta-emea.com"}, func(domain string) bool { return strings.HasSuffix(host, domain) })
+	return entraIssuer(issuer) || googleIssuer(issuer) || slices.ContainsFunc([]string{".okta.com", ".oktapreview.com", ".okta-emea.com"}, func(domain string) bool { return strings.HasSuffix(host, domain) })
 }
 
 // sessionScopes warns when identity.scopes leaves out offline_access and an
-// issuer that needs it lists it. The release then gets no refresh token,
+// issuer that needs it supports it. The release then gets no refresh token,
 // cannot ask the issuer about a person again, and ends the session after
 // uncheckedTTL.
 func sessionScopes(values *chartValues, document oidcDocument) (checkResult, bool) {
 	identity, ttl := values.Identity, values.Advanced.Identity.Session.UncheckedTTL
-	if ttl == "" || len(identity.Scopes) == 0 || slices.Contains(identity.Scopes, offlineAccess) ||
-		!needsOfflineAccess(identity.IssuerURL) || !slices.Contains(document.ScopesSupported, offlineAccess) {
+	effectiveScopes := identity.Scopes
+	if len(effectiveScopes) == 0 {
+		effectiveScopes = supportedScopes(document)
+	}
+	supportsOffline := slices.Contains(document.ScopesSupported, offlineAccess) || googleIssuer(identity.IssuerURL)
+	if ttl == "" || slices.Contains(effectiveScopes, offlineAccess) ||
+		!needsOfflineAccess(identity.IssuerURL) || !supportsOffline {
 		return checkResult{}, false
 	}
-	scopes := append(slices.Clone(identity.Scopes), offlineAccess)
+	scopes := append(slices.Clone(effectiveScopes), offlineAccess)
 	return checkResult{check: "oidc scopes", status: statusWarn,
 		detail: "identity.scopes has no " + offlineAccess + ", so the issuer gives no refresh token and people sign in again after " + ttl + " (advanced.identity.session.uncheckedTTL)",
 		fix: "let the client use refresh tokens at the issuer, then run nullify selfhosted config set 'identity.scopes=[" + strings.Join(scopes, ", ") + "]' --apply and test a sign-in. " +
@@ -187,12 +196,20 @@ func (c *setupCheck) signInRequest(ctx context.Context, client *http.Client, doc
 	if len(scopes) == 0 {
 		scopes = supportedScopes(document)
 	}
+	googleOffline := googleIssuer(c.values.Identity.IssuerURL) && slices.Contains(scopes, offlineAccess)
+	if googleOffline {
+		scopes = slices.DeleteFunc(slices.Clone(scopes), func(s string) bool { return s == offlineAccess })
+	}
 	query := target.Query()
 	for key, value := range map[string]string{
 		"client_id": c.values.Identity.ClientID, "redirect_uri": redirectURI, "response_type": "code", "scope": strings.Join(scopes, " "),
 		"state": rand.Text(), "nonce": rand.Text(), "code_challenge": rand.Text() + rand.Text()[:17], "code_challenge_method": "S256",
 	} {
 		query.Set(key, value)
+	}
+	if googleOffline {
+		query.Set("access_type", "offline")
+		query.Set("prompt", "consent")
 	}
 	target.RawQuery = query.Encode()
 
@@ -292,15 +309,29 @@ func (c *setupCheck) privateClient() (*http.Client, error) {
 			files = append(files, file)
 		}
 	}
-	if configMap != "" && len(files) == 0 {
-		return client, nil
-	}
-
 	pool, err := x509.SystemCertPool()
 	if err != nil {
 		pool = x509.NewCertPool()
 	}
-	pool.AppendCertsFromPEM([]byte(bundle))
+	added := false
+	if bundle != "" && pool.AppendCertsFromPEM([]byte(bundle)) {
+		added = true
+	}
+	if configMap != "" && c.k != nil {
+		var cm struct {
+			Data map[string]string `json:"data"`
+		}
+		if c.k.getJSON(context.Background(), &cm, "configmap", configMap) == nil {
+			for _, key := range sortedKeys(cm.Data) {
+				if (strings.HasSuffix(key, ".crt") || strings.HasSuffix(key, ".pem")) && pool.AppendCertsFromPEM([]byte(cm.Data[key])) {
+					added = true
+				}
+			}
+		}
+	}
+	if configMap != "" && !added && len(files) == 0 {
+		return client, nil
+	}
 	for _, file := range files {
 		raw, err := os.ReadFile(file)
 		if err != nil {
