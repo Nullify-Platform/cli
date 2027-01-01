@@ -990,36 +990,3 @@ func TestGitHubAppCallbackUsesTheDexHostOfTheValues(t *testing.T) {
 		})
 	}
 }
-
-func TestValuesInitSupportsCloudSQLIAMAndAzureAD(t *testing.T) {
-	for _, tt := range []struct {
-		name     string
-		platform string
-		provider string
-		auth     string
-	}{
-		{name: "GKE Cloud SQL IAM", platform: "gke", provider: "cloudsql", auth: "cloudSqlIam"},
-		{name: "AKS Azure AD", platform: "aks", provider: "azure", auth: "azureAd"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			a := answers{
-				platform:          tt.platform,
-				postgresMode:      string(PostgresModeExternal),
-				postgresProvider:  tt.provider,
-				postgresAuth:      tt.auth,
-				postgresHost:      "db.example.internal",
-				postgresPort:      "5432",
-				postgresSSLMode:   "verify-full",
-				postgresOwnerUser: "nullify_owner",
-			}
-			require.True(t, a.postgresTokenAuth())
-			require.True(t, a.cloudIdentity(tt.platform))
-			values := a.values()
-			pg := values["postgresql"].(map[string]any)["external"].(map[string]any)
-			require.Equal(t, tt.auth, pg["auth"])
-			require.Equal(t, false, pg["provision"])
-			_, hasSecret := pg["existingSecret"]
-			require.False(t, hasSecret)
-		})
-	}
-}

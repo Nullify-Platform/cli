@@ -421,7 +421,9 @@ func (s *settings) distributionClient(lic parsedLicense, values *chartValues, pu
 	if err != nil {
 		return nil, err
 	}
-	client.PreferRegistryReplica = preferRegistryReplica(lic.claims, values)
+	preferReplica := preferRegistryReplica(lic.claims, values)
+	client.PreferRegistryReplica = preferReplica
+	client.DisableRegistryReplica = !preferReplica
 	return client, nil
 }
 

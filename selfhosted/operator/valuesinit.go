@@ -673,12 +673,6 @@ func (a *answers) questions() []question {
 				ownerDefault = postgresIAMOwner
 				qs = append(qs, question{field: &a.postgresAWSRegion, flag: "postgres-aws-region", prompt: "AWS region of the database"})
 			}
-		} else if a.gcpDatabase() {
-			qs = append(qs, question{field: &a.postgresAuth, flag: "postgres-auth", prompt: "PostgreSQL sign-in: password, or cloudSqlIam (a Cloud SQL IAM token from the workload identity)",
-				choices: []string{"password", "cloudSqlIam"}, fallback: "password"})
-		} else if a.azureDatabase() {
-			qs = append(qs, question{field: &a.postgresAuth, flag: "postgres-auth", prompt: "PostgreSQL sign-in: password, or azureAd (a Microsoft Entra ID token from the workload identity)",
-				choices: []string{"password", "azureAd"}, fallback: "password"})
 		}
 		qs = append(qs,
 			question{field: &a.postgresHost, flag: "postgres-host", prompt: "PostgreSQL host"},
@@ -1891,10 +1885,6 @@ func (a *answers) values() map[string]any {
 		}
 		if a.awsDatabase() && a.postgresAuth == "rdsIam" {
 			external["auth"], external["awsRegion"] = "rdsIam", a.postgresAWSRegion
-		} else if a.gcpDatabase() && a.postgresAuth == "cloudSqlIam" {
-			external["auth"] = "cloudSqlIam"
-		} else if a.azureDatabase() && a.postgresAuth == "azureAd" {
-			external["auth"] = "azureAd"
 		}
 		values["postgresql"].(map[string]any)["external"] = external
 	}
@@ -2742,22 +2732,11 @@ func (a *answers) awsDatabase() bool {
 	return a.usesExternalPostgres() && slices.Contains([]string{"rds", "aurora"}, a.postgresProvider)
 }
 
-func (a *answers) gcpDatabase() bool {
-	return a.usesExternalPostgres() && slices.Contains([]string{"cloudsql", "alloydb"}, a.postgresProvider)
-}
-
-func (a *answers) azureDatabase() bool {
-	return a.usesExternalPostgres() && a.postgresProvider == "azure"
-}
-
 // postgresTokenAuth is true when the release signs in to PostgreSQL with an
 // IAM token of the cloud. Then the release has no password Secret, and advanced.backup
 // is off: the chart backs up only with password sign-in.
 func (a *answers) postgresTokenAuth() bool {
-	return (a.awsDatabase() && a.postgresAuth == "rdsIam") ||
-		(a.gcpDatabase() && a.postgresAuth == "cloudSqlIam") ||
-		(a.azureDatabase() && a.postgresAuth == "azureAd") ||
-		a.postgresValuesAuth()
+	return (a.awsDatabase() && a.postgresAuth == "rdsIam") || a.postgresValuesAuth()
 }
 
 // storeCreatesBuckets reports whether the release creates its buckets in the
@@ -2851,9 +2830,7 @@ func (a *answers) cloudIdentity(platform string) bool {
 	if a.platform != platform {
 		return false
 	}
-	database := (platform == "eks" && a.awsDatabase() && a.postgresAuth == "rdsIam") ||
-		(platform == "gke" && a.gcpDatabase() && a.postgresAuth == "cloudSqlIam") ||
-		(platform == "aks" && a.azureDatabase() && a.postgresAuth == "azureAd")
+	database := platform == "eks" && a.awsDatabase() && a.postgresAuth == "rdsIam"
 	return database || a.storeCloud() == platform || slices.ContainsFunc(a.aiKindIDs(), func(id aiKindID) bool {
 		return aiKinds[id].platform == platform && a.aiSignIn(id) == signInWorkloadIdentity
 	})
