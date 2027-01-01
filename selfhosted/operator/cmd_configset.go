@@ -631,7 +631,7 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	if o.license != nil {
 		options.licenseValues, removeLicenseValues, err = o.license.valuesFile()
 	} else {
-		removeLicenseValues, err = addLicenseValues(ctx, k, "", &options, nil)
+		removeLicenseValues, err = addLicenseValues(ctx, k, s.g.license, &options, nil)
 	}
 	if err != nil {
 		return err

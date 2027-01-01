@@ -85,7 +85,7 @@ func releaseDownloadCommand(s *settings) *cobra.Command {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "nullify selfhosted: warning: %v\n", err)
 			}
 			result := releaseFiles(downloaded.Manifest, downloaded.Dir)
-			if !noChart {
+			if !noChart && !withBundle {
 				if result.Chart, err = ch.FetchChart(cmd.Context(), downloaded.Manifest); err != nil {
 					return err
 				}

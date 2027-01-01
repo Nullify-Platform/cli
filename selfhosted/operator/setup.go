@@ -1946,6 +1946,9 @@ func (r *setupRun) saveProfile() string {
 	if r.s.g.host != "" {
 		p.Host = r.s.g.host
 	}
+	if r.s.g.distURL != "" {
+		p.DistURL = r.s.g.distURL
+	}
 	if err := f.Put(p, true); err != nil {
 		_, _ = fmt.Fprintf(r.cmd.ErrOrStderr(), "nullify selfhosted: install profile not saved: %v\n", err)
 		return ""

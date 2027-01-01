@@ -100,7 +100,7 @@ func (c LicenseClaims) ConnectivityValue() string {
 
 // RegionValue returns the region of the licence: au, eu, us or empty.
 func (c LicenseClaims) RegionValue() string {
-	if c.Region == "" && c.Deployment != nil {
+	if c.Deployment != nil && c.Deployment.Region != "" {
 		return c.Deployment.Region
 	}
 	return c.Region

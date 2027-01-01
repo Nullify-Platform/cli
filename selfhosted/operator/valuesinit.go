@@ -473,6 +473,10 @@ func (a *answers) questions() []question {
 		aiDefault = aiKinds[aiOpenAICompatible].name
 	}
 
+	profileFallback := "minimal"
+	if a.installProfile().IsAirgapped() {
+		profileFallback = "airgapped"
+	}
 	qs := []question{
 		{field: &a.platform, flag: "platform", prompt: "Platform of the cluster", choices: platforms,
 			usage: "eks, gke, aks, oke, iks, ack, openshift or onprem (nullify selfhosted setup detects it): the defaults of the ingress class, storage class, sandbox runtime class and workload identity"},
@@ -482,7 +486,7 @@ func (a *answers) questions() []question {
 				"an admin connects each Bitbucket and Azure DevOps in the web app after the install"},
 		{field: &a.sandboxDNSIP, flag: "sandbox-dns-ip", prompt: "Fixed ClusterIP of the sandbox DNS resolver (empty: the cluster assigns one)", optional: true,
 			usage: "optional fixed ClusterIP of the sandbox DNS resolver, a free IP address of the Service CIDR; required only with Firecracker sandboxes (advanced.sandbox.runtime firecracker)", flagOnly: true},
-		{field: &a.profile, flag: "profile", prompt: "Profile", choices: scaffoldProfiles, fallback: "minimal",
+		{field: &a.profile, flag: "profile", prompt: "Profile", choices: scaffoldProfiles, fallback: profileFallback,
 			usage: "minimal (internal PostgreSQL and object store, one replica of each component), production (your PostgreSQL and object store) or airgapped"},
 		{field: &a.domain, flag: "domain", prompt: "Base DNS name (the app and the API at <domain>, the object store at blob.<domain>)"},
 		{field: &a.webhooks, flag: "webhooks", prompt: "Webhooks of GitHub and the other git servers", choices: webhookModes, fallback: a.webhooksDefault(),
