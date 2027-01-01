@@ -234,7 +234,13 @@ func (c *Channel) DownloadBundle(ctx context.Context, version, architecture, dir
 		return "", fmt.Errorf("create %s: %w", dir, err)
 	}
 	path := filepath.Join(dir, name)
+	initialLink := links[name]
+	usedInitial := false
 	link := func(ctx context.Context) (Download, error) {
+		if !usedInitial {
+			usedInitial = true
+			return initialLink, nil
+		}
 		downloads, err := c.Client.Downloads(ctx, version, ArtifactBundle)
 		if err != nil {
 			return Download{}, err

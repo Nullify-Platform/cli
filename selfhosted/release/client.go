@@ -63,6 +63,9 @@ type Client struct {
 	base  *url.URL
 	creds Credentials
 	http  *http.Client
+	// PreferRegistryReplica requests the regional ECR replica even when the
+	// distribution URL goes through a custom proxy or PrivateLink hostname.
+	PreferRegistryReplica bool
 	// stall and retryWait are the limits of FetchLargeFile.
 	stall     time.Duration
 	retryWait func(idle int) time.Duration
@@ -172,6 +175,9 @@ func (c *Client) RegistryToken(ctx context.Context) (RegistryToken, error) {
 }
 
 func (c *Client) prefersRegistryReplica() bool {
+	if c.PreferRegistryReplica {
+		return true
+	}
 	host := strings.ToLower(c.base.Hostname())
 	return strings.HasPrefix(host, "distribution.eu.") || strings.HasPrefix(host, "distribution.us.")
 }

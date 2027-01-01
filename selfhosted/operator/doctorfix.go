@@ -177,7 +177,7 @@ func (s *settings) licenseFix(ctx context.Context, k *kube) (*DoctorFix, func(co
 		}
 		detail = "renew: " + detail
 	}
-	fix := &DoctorFix{Name: "license", Safe: true, Detail: detail, Command: "nullify selfhosted license install " + s.g.license + " --apply"}
+	fix := &DoctorFix{Name: "license", Safe: true, Detail: detail, Command: "nullify selfhosted license install " + shellWord(s.g.license) + " --apply"}
 	run := func(ctx context.Context) error {
 		refs, err := readReleaseSecrets(ctx, k)
 		if err != nil {
@@ -202,7 +202,7 @@ func (s *settings) licenseFix(ctx context.Context, k *kube) (*DoctorFix, func(co
 	}
 	settings, err := licenseSettings(kept)
 	if err != nil {
-		show := "nullify selfhosted license show " + s.g.license
+		show := "nullify selfhosted license show " + shellWord(s.g.license)
 		if kept.ID != lic.claims.ID {
 			show = "nullify selfhosted license show" + k.clusterFlags("--kube-context") + " --namespace " + shellWord(k.namespace) + " --release " + shellWord(k.release)
 		}

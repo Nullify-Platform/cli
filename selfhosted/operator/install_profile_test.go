@@ -785,6 +785,12 @@ func TestDistributionClientPolicy(t *testing.T) {
 		wantErr    error
 	}{
 		{
+			name:       "custom distribution host with deployment region",
+			settings:   &settings{g: globalOptions{distURL: "https://proxy.example.com"}},
+			claims:     LicenseClaims{Connectivity: "connected", Deployment: &LicenseDeployment{Region: "us"}},
+			wantClient: true,
+		},
+		{
 			name:       "connected profile with connected licence",
 			settings:   &settings{},
 			claims:     connected,
@@ -824,6 +830,9 @@ func TestDistributionClientPolicy(t *testing.T) {
 			client, err := tt.settings.distributionClient(parsedLicense{bundle: bundle, claims: tt.claims}, nil, tt.purpose)
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.wantClient, client != nil)
+			if tt.wantClient {
+				require.True(t, client.PreferRegistryReplica)
+			}
 		})
 	}
 }

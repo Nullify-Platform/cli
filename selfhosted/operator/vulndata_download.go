@@ -153,7 +153,7 @@ func (s *settings) downloadVulnData(ctx context.Context, client *release.Client,
 	}
 
 	partial := filepath.Join(dir, ".vuln-data.tar.part")
-	if err := fetchVulnDataBundle(ctx, client, version, links[".tar"].Name, partial, src.bundle, described); err != nil {
+	if err := fetchVulnDataBundle(ctx, client, version, links[".tar"], partial, src.bundle, described); err != nil {
 		return VulnDataDownload{}, err
 	}
 	verified, err := s.verifyVulnData(src)
@@ -264,23 +264,28 @@ func (s *settings) downloadDBSnapshot(ctx context.Context, client *release.Clien
 
 // fetchVulnDataBundle downloads the bundle name, which the verified descriptor describes, to path. It keeps
 // the received data in partial, so a second run continues a download that stopped.
-func fetchVulnDataBundle(ctx context.Context, client *release.Client, version, name, partial, path string, described VulnDataImport) error {
+func fetchVulnDataBundle(ctx context.Context, client *release.Client, version string, initial release.Download, partial, path string, described VulnDataImport) error {
 	sum, err := release.ParseSHA256File([]byte(described.SHA256))
 	if err != nil {
 		return fmt.Errorf("read the descriptor: %w", err)
 	}
 
+	usedInitial := false
 	link := func(ctx context.Context) (release.Download, error) {
+		if !usedInitial && initial.URL != "" {
+			usedInitial = true
+			return initial, nil
+		}
 		downloads, err := client.Downloads(ctx, version, release.ArtifactVulnData)
 		if err != nil {
 			return release.Download{}, err
 		}
 		for _, d := range downloads {
-			if d.Name == name {
+			if d.Name == initial.Name {
 				return d, nil
 			}
 		}
-		return release.Download{}, fmt.Errorf("%w: %s; a newer bundle can have replaced it", release.ErrNotPublished, name)
+		return release.Download{}, fmt.Errorf("%w: %s; a newer bundle can have replaced it", release.ErrNotPublished, initial.Name)
 	}
 	return client.FetchLargeFile(ctx, path, release.LargeFile{Version: described.ID, Partial: partial, SHA256: sum, Link: link})
 }

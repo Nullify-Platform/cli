@@ -309,16 +309,24 @@ func (s *settings) renderChart(cmd *cobra.Command, set []string, licence []licen
 	return capture(cmd.Context(), nil, "helm template", "helm", append(args, o.helmValues()...)...)
 }
 
-// chartWithoutCluster returns the chart of --chart, else the newest cached release.
+// chartWithoutCluster returns the chart of --chart, else the requested or newest cached release.
 func (s *settings) chartWithoutCluster() (chartSource, error) {
 	chart, err := resolveChart(s.chart, s.version)
 	if !errors.Is(err, ErrNoChart) {
 		return chart, err
 	}
 
-	m, cache, cacheErr := s.cachedRelease("")
+	wantVersion := strings.TrimPrefix(strings.TrimSpace(s.version), "v")
+	m, cache, cacheErr := s.cachedRelease(wantVersion)
 	if cacheErr != nil {
 		return chartSource{}, fmt.Errorf("%w (and no cached release: %w)", err, cacheErr)
+	}
+	raw, err := cache.ReadFile(m.Version, release.ChartArchiveName(m.Version))
+	if err != nil {
+		return chartSource{}, err
+	}
+	if err := release.CheckChartArchive(m, raw); err != nil {
+		return chartSource{}, err
 	}
 	dir, err := cache.Dir(m.Version)
 	if err != nil {

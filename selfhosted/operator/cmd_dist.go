@@ -417,7 +417,14 @@ func (s *settings) distributionClient(lic parsedLicense, values *chartValues, pu
 		return nil, fmt.Errorf("%w: %s has no credential. A renewal file has none: the credential of the first licence file of this installation stays valid, "+
 			"and license install keeps it in the licence Secret. Pass that first file", ErrLicenseInvalid, firstNonEmpty(s.g.license, "the licence"))
 	}
-	return release.NewClient(address.url, release.Credentials{License: lic.bundle.License, Credential: lic.bundle.Credential}, s.distributionOptions().HTTPClient)
+	client, err := release.NewClient(address.url, release.Credentials{License: lic.bundle.License, Credential: lic.bundle.Credential}, s.distributionOptions().HTTPClient)
+	if err != nil {
+		return nil, err
+	}
+	if region := strings.ToLower(strings.TrimSpace(lic.claims.RegionValue())); region == "eu" || region == "us" {
+		client.PreferRegistryReplica = true
+	}
+	return client, nil
 }
 
 func (s *settings) distributionOptions() DistributionOptions {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
@@ -33,7 +34,18 @@ func bootstrap(ctx context.Context, k *kube, values *chartValues, wait time.Dura
 		return r.result()
 	}
 	defer box.stop(ctx)
-	if _, err := box.output(ctx, "wget", "-q", "-T", "10", "-O", "/dev/null", "http://"+name(k.release, "api")+":8080/readyz"); err != nil {
+	if values.Advanced.InternalTLS.Enabled {
+		status, _, err := getForwarded(ctx, k, "svc/"+name(k.release, "api"), "8080", "/readyz")
+		if err != nil || status != http.StatusOK {
+			detail := fmt.Sprintf("GET /readyz returned HTTP %d", status)
+			if err != nil {
+				detail = "GET /readyz failed: " + err.Error()
+			}
+			r.fail("api ready", detail)
+		} else {
+			r.pass("api ready", "")
+		}
+	} else if _, err := box.output(ctx, "wget", "-q", "-T", "10", "-O", "/dev/null", "http://"+name(k.release, "api")+":8080/readyz"); err != nil {
 		r.fail("api ready", "GET /readyz failed: "+err.Error())
 	} else {
 		r.pass("api ready", "")

@@ -173,9 +173,17 @@ func vulndataImportCommand(s *settings) *cobra.Command {
 				if store, err = installedVulnDataStore(cmd.Context(), k); err != nil {
 					return err
 				}
+			} else if apply {
+				if k, err = s.kube(cmd); err != nil {
+					return err
+				}
 			}
 			result.Bucket, result.Prefix = store.bucket, store.bundlePrefix
-			result.Location = "s3://" + result.Bucket + "/" + strings.Trim(result.Prefix, "/") + "/"
+			if trimmedPrefix := strings.Trim(result.Prefix, "/"); trimmedPrefix != "" {
+				result.Location = "s3://" + result.Bucket + "/" + trimmedPrefix + "/"
+			} else {
+				result.Location = "s3://" + result.Bucket + "/"
+			}
 			if dbSnapshot != "" {
 				keys, err := s.releaseKeys()
 				if err != nil {
@@ -282,7 +290,7 @@ func (s *settings) verifyVulnData(src vulnDataSources) (VulnDataImport, error) {
 	var signedAt time.Time
 	switch {
 	case src.releaseVersion != "":
-		result, signedAt, err = s.vulnDataOfRelease(keys, src.releaseVersion)
+		result, signedAt, err = s.vulnDataOfRelease(keys, strings.TrimPrefix(strings.TrimSpace(src.releaseVersion), "v"))
 	case src.descriptor != "":
 		result, signedAt, err = vulnDataOfDescriptor(keys, s.now(), src.descriptor, src.descriptorSignature)
 	default:
@@ -548,7 +556,8 @@ func vulnDataRequestJob(release string, template podTemplate, id, contentDigest 
 	if len(suffix) > 20 {
 		suffix = suffix[len(suffix)-20:]
 	}
-	jobName := strings.Trim(fmt.Sprintf("%s-vulndb-request-%s", release, strings.ReplaceAll(suffix, ".", "-")), "-")
+	cleanSuffix := strings.NewReplacer(".", "-", "_", "-").Replace(suffix)
+	jobName := strings.Trim(fmt.Sprintf("%s-vulndb-request-%s", release, cleanSuffix), "-")
 	if len(jobName) > 63 {
 		jobName = strings.Trim(jobName[:63], "-")
 	}
