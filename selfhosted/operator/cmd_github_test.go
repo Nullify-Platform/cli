@@ -962,6 +962,56 @@ sys.exit(1)
 	require.ErrorIs(t, statErr, os.ErrNotExist, "patch temp file must be removed on error")
 }
 
+func TestGitHubCreatePublicURLsWithoutIngress(t *testing.T) {
+	file := writeOverlay(t, `ingress: {mode: none}
+webhooks: relay
+advanced:
+  publicURL:
+    app: https://portal.acme.example:8443/
+    dex: https://login.acme.example:9443/
+`)
+	values, err := loadGitHubCommandValues(t.Context(), nil, &settings{values: []string{file}})
+	require.NoError(t, err)
+
+	opts := &githubCreateOptions{name: "Nullify"}
+	cfg, err := resolveGitHubCreateConfig(opts, values)
+	require.NoError(t, err)
+	manifest := buildGitHubAppManifest(cfg, "")
+	require.Equal(t, "https://portal.acme.example:8443", manifest.URL)
+	require.Equal(t, "https://portal.acme.example:8443/api/core/github/webhook", manifest.HookAttributes.URL)
+	require.Equal(t, []string{"https://login.acme.example:9443/dex/callback"}, manifest.CallbackURLs)
+
+	values.facts.PublicURL = map[string]string{"api": "https://live.acme.example/api", "dex": "https://idp.acme.example"}
+	cfg, err = resolveGitHubCreateConfig(opts, values)
+	require.NoError(t, err)
+	manifest = buildGitHubAppManifest(cfg, "")
+	require.Equal(t, "https://live.acme.example", manifest.URL)
+	require.Equal(t, []string{"https://idp.acme.example/dex/callback"}, manifest.CallbackURLs)
+}
+
+func TestGitHubCreateChecksOnlyThePublicURLsItUses(t *testing.T) {
+	values := &chartValues{Webhooks: "relay"}
+	values.Advanced.PublicURL.App = "http://portal.acme.example"
+	values.Advanced.PublicURL.Dex = "https://login.acme.example/subpath"
+	opts := &githubCreateOptions{name: "Nullify"}
+
+	_, err := resolveGitHubCreateConfig(opts, values)
+	require.ErrorIs(t, err, ErrInvalidOption)
+	require.ErrorContains(t, err, "publicURL.app")
+
+	opts.domain = "nullify.acme.example"
+	_, err = resolveGitHubCreateConfig(opts, values)
+	require.ErrorIs(t, err, ErrInvalidOption)
+	require.ErrorContains(t, err, "publicURL.dex")
+
+	opts.identityMode = "oidc"
+	cfg, err := resolveGitHubCreateConfig(opts, values)
+	require.NoError(t, err)
+	manifest := buildGitHubAppManifest(cfg, "")
+	require.Equal(t, "https://nullify.acme.example", manifest.URL)
+	require.Empty(t, manifest.CallbackURLs)
+}
+
 func TestGitHubAppCallbackUsesTheDexHostOfTheValues(t *testing.T) {
 	for _, tt := range []struct {
 		name         string

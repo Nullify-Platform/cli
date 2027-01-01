@@ -813,6 +813,12 @@ func resolveGitHubCreateConfig(o *githubCreateOptions, values *chartValues) (res
 	}
 
 	domain := strings.TrimSpace(firstNonEmpty(o.domain, domainFromValues))
+	if domain == "" && v.Advanced.PublicURL.App != "" {
+		domain, err = githubPublicHost("advanced.publicURL.app", v.Advanced.PublicURL.App)
+		if err != nil {
+			return resolvedGitHubCreate{}, err
+		}
+	}
 	if domain == "" {
 		return resolvedGitHubCreate{}, fmt.Errorf("%w: --domain is required (or provide it via -f values.yaml or an installed release)", ErrInvalidOption)
 	}
@@ -854,10 +860,11 @@ func resolveGitHubCreateConfig(o *githubCreateOptions, values *chartValues) (res
 		}
 	}
 
-	dexHostFromPublicURL := ""
-	if rawDex := v.dexURL(); rawDex != "" {
-		if u, err := url.Parse(rawDex); err == nil && u.Host != "" {
-			dexHostFromPublicURL = u.Host
+	dexHost := firstNonEmpty(v.Ingress.Hosts["dex"], "dex."+domain)
+	if rawDex := v.dexURL(); identityMode == "dex" && rawDex != "" {
+		dexHost, err = githubPublicHost("publicURL.dex", rawDex)
+		if err != nil {
+			return resolvedGitHubCreate{}, err
 		}
 	}
 
@@ -866,7 +873,7 @@ func resolveGitHubCreateConfig(o *githubCreateOptions, values *chartValues) (res
 		name:          name,
 		baseURL:       baseURL,
 		domain:        domain,
-		dexHost:       firstNonEmpty(dexHostFromPublicURL, v.Ingress.Hosts["dex"], "dex."+domain),
+		dexHost:       dexHost,
 		webhookHost:   webhookHost,
 		webhooks:      webhooks,
 		identityMode:  identityMode,
@@ -876,6 +883,14 @@ func resolveGitHubCreateConfig(o *githubCreateOptions, values *chartValues) (res
 		scmCAFile:     strings.TrimSpace(o.scmCAFile),
 		valuesOutput:  strings.TrimSpace(o.valuesOutput),
 	}, nil
+}
+
+func githubPublicHost(key, raw string) (string, error) {
+	origin, err := normalizeHTTPSOrigin(raw)
+	if err != nil {
+		return "", fmt.Errorf("%w: %s must be an HTTPS origin without a path, query or fragment", ErrInvalidOption, key)
+	}
+	return strings.TrimPrefix(origin, "https://"), nil
 }
 
 func normalizeHTTPSOrigin(raw string) (string, error) {

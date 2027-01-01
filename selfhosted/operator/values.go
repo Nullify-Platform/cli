@@ -1026,7 +1026,7 @@ func (v *chartValues) blobWorkloadIdentity() bool {
 // appURL is the origin of the web app; the API is at <appURL>/api.
 func (v *chartValues) appURL() string {
 	origins := v.facts.PublicURL
-	if app := firstNonEmpty(origins["ui"], origins["app"], v.Advanced.PublicURL.App); app != "" {
+	if app := firstNonEmpty(origins["ui"], origins["app"]); app != "" {
 		return app
 	}
 

@@ -685,6 +685,29 @@ On a release that signs people in through Dex, an OIDC sign-in provider replaces
 
 Slack, Linear, Jira and Teams call the install from the internet (an air-gapped release has Teams without this). When the release has no public webhook host, give `--webhook-host`, also with relay webhooks. The command then sets the rest of the public route as setup does, and names each flag that is missing before it changes anything: `--webhook-ingress-class` (the internet-facing class, on platforms without a public class such as aks, oke, ack and onprem), `--webhook-gateway-parent` (with `ingress.mode: gateway`) and `--webhook-allow-from` (the CIDRs of the internet-facing load balancer, except for the classes whose peers the chart knows). When the private class is `nginx` or `traefik`, a public controller of the same kind would match the private peers, so the command sets `ingress.allowFrom` to the namespace of the private controller (`--ingress-peer-namespace`) and says so. When `exposure.webhooks.public` is `false`, the command sets it to `auto`.
 
+#### GitHub App URLs behind your own proxy
+
+With `ingress.mode: none`, give `nullify selfhosted github create -f values.yaml`
+the public HTTPS origins of the app and Dex. Include the port if needed and
+leave out the path, query and fragment.
+
+```yaml
+ingress:
+  mode: none
+webhooks: relay
+advanced:
+  publicURL:
+    app: https://nullify.example.com
+    dex: https://login.example.com:8443
+```
+
+The app origin supplies the domain when neither `--domain` nor `domain` is set.
+With Dex, the example gives the callback URL
+`https://login.example.com:8443/dex/callback`. Without `-f`, the command uses
+the installed release and prefers its published URLs over `advanced.publicURL`.
+If neither source gives a Dex origin, it uses `ingress.hosts.dex`, then
+`dex.<domain>`. Preview the URLs without `--apply`.
+
 #### The GitHub App from another machine
 
 `github create --replace` makes a new App and saves its keys. On an installed
