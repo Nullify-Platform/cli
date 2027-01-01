@@ -71,6 +71,42 @@ func TestPrefillFromValues(t *testing.T) {
 	require.True(t, a.valuesAnswered["ingress-peer-namespace"], "a peer list answers the namespace question too")
 }
 
+func TestServerValuesAnswerOnlyWithConfiguredRanges(t *testing.T) {
+	for _, tt := range []struct {
+		server string
+		flag   string
+		value  string
+	}{
+		{"bitbucketDataCenter", "scm-host", "bitbucket.example.com"},
+		{"azureDevOpsServer", "azure-collection-url", "https://azure.example.com/DefaultCollection"},
+	} {
+		t.Run(tt.server, func(t *testing.T) {
+			files := map[string]any{}
+			path := "advanced.scm." + tt.server
+			setPath(files, path+".hosts", []any{})
+			setPath(files, path+".privateCIDRs", []any{})
+			a := &answers{}
+			a.prefillFromValues(files)
+			require.False(t, a.valuesAnswered[tt.flag])
+
+			setPath(files, path+".privateCIDRs", []any{"10.20.0.0/24"})
+			a.prefillFromValues(files)
+			require.True(t, a.valuesAnswered[tt.flag])
+			require.Empty(t, *a.answerFields()[tt.flag])
+			require.Equal(t, "10.20.0.0/24", a.scmCIDRs)
+
+			cmd := &cobra.Command{}
+			answerFlags(cmd.Flags(), a)
+			require.NoError(t, cmd.Flags().Set(tt.flag, tt.value))
+			a.prefillFromValues(files)
+			require.Equal(t, tt.value, *a.answerFields()[tt.flag])
+			wizard := map[string]any{}
+			setPath(wizard, path+".privateCIDRs", a.serverCIDRs())
+			require.Empty(t, a.flagOverrides(cmd.Flags(), files, wizard))
+		})
+	}
+}
+
 // setupWithFlags returns a setup run whose answer flags are parsed from args.
 // The cluster answers with the responses.
 func setupWithFlags(t *testing.T, responses []response, args ...string) *setupRun {
