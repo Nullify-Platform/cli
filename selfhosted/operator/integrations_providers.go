@@ -253,11 +253,16 @@ func gitlabPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error
 			if list, ok := raw.([]any); ok {
 				for _, entry := range list {
 					if m, ok := entry.(map[string]any); ok {
-						if g, ok := valuesAt(m, "gitlab.groupName"); ok {
-							if s, ok := g.(string); ok && strings.TrimSpace(s) != "" {
-								group = strings.TrimSpace(s)
-								break
+						for _, key := range []string{"gitlabGroupName", "gitlab.groupName"} {
+							if g, ok := valuesAt(m, key); ok {
+								if s, ok := g.(string); ok && strings.TrimSpace(s) != "" {
+									group = strings.TrimSpace(s)
+									break
+								}
 							}
+						}
+						if group != "" {
+							break
 						}
 					}
 				}

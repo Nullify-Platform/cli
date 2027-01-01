@@ -430,4 +430,4 @@ func (s *settings) applyProfile(explicit bool) error {
 
 // errAirgapped is returned when a command needs Nullify and the install
 // profile or the licence is air-gapped.
-var errAirgapped = errors.New("the install is air-gapped: this command calls Nullify; use the offline bundle (nullify selfhosted bundle import) instead, or nullify selfhosted release download --bundle on a connected machine")
+var errAirgapped = errors.New("the install is air-gapped: this command calls Nullify; use the offline bundle (nullify selfhosted bundle import) instead, or nullify selfhosted release download --bundle --arch <amd64|arm64> on a connected machine")

@@ -171,8 +171,8 @@ func checkOneGitHubApp(ctx context.Context, k *kube, values *chartValues, source
 	r.pass(githubSecretCheck, fmt.Sprintf("Secret %s has private-key, webhook-secret and client-secret (App %s)", secretName, appID))
 
 	baseURL := strings.TrimSuffix(firstNonEmpty(values.GitHub.BaseURL, githubCom), "/")
-	isGitHubCom := strings.EqualFold(baseURL, githubCom)
-	dexSecretName, dexKeyName, usesDexGitHub := dexGitHubConnectorSecret(values, !isGitHubCom)
+	isSaaSGitHub := isGitHubCom(baseURL)
+	dexSecretName, dexKeyName, usesDexGitHub := dexGitHubConnectorSecret(values, !strings.EqualFold(baseURL, githubCom))
 	usesDexGitHub = usesDexGitHub && !source.own
 	if usesDexGitHub {
 		checkGitHubDexSecret(ctx, k, secretName, data["client-secret"], dexSecretName, dexKeyName, r)
@@ -187,8 +187,8 @@ func checkOneGitHubApp(ctx context.Context, k *kube, values *chartValues, source
 	}
 
 	airGapped := values.Advanced.AirGapped || values.InstallProfile().IsAirgapped()
-	if airGapped && isGitHubCom {
-		r.skip(githubAppCheck, "the install is air-gapped: skipping live GitHub.com API checks")
+	if airGapped && isSaaSGitHub {
+		r.skip(githubAppCheck, "the install is air-gapped: skipping live hosted GitHub API checks")
 		return
 	}
 

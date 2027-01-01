@@ -33,6 +33,7 @@ func TestGitHubWebhookURLIsAWebhookIngressRoute(t *testing.T) {
 		{name: "webhook host set public", host: "hooks.acme.example", public: true, want: "https://hooks.acme.example/api/core/github/webhook"},
 		{name: "webhook ingress not public", host: "hooks.acme.example", public: false, want: "https://nullify.acme.example/api/core/github/webhook"},
 		{name: "GitHub.com by its URL", github: "https://github.com/", host: "hooks.acme.example", want: "https://hooks.acme.example/api/core/github/webhook"},
+		{name: "GitHub Enterprise Cloud data residency", github: "https://acme.ghe.com", host: "hooks.acme.example", want: "https://hooks.acme.example/api/core/github/webhook"},
 		{name: "a spelling that the chart does not take for GitHub.com", github: "https://GitHub.com", host: "hooks.acme.example", want: "https://nullify.acme.example/api/core/github/webhook"},
 		{name: "GitHub Enterprise Server uses the private host", github: "https://github.acme.example", host: "hooks.acme.example", want: "https://nullify.acme.example/api/core/github/webhook"},
 		{name: "no webhook ingress", want: "https://nullify.acme.example/api/core/github/webhook"},

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -138,10 +139,14 @@ func (v *chartValues) publicWebhookHost() bool {
 	return v.Exposure.Webhooks.Host != "" && (!ok || public)
 }
 
+var githubGHEComPattern = regexp.MustCompile(`^https://[a-z0-9-]+\.ghe\.com$`)
+
 // isGitHubCom reports whether the chart takes the base URL of the GitHub
-// settings for GitHub.com, which an empty one is too.
+// settings for hosted GitHub SaaS (GitHub.com or GitHub Enterprise Cloud with
+// data residency at https://<slug>.ghe.com), which an empty URL is too.
 func isGitHubCom(baseURL string) bool {
-	return strings.TrimSuffix(firstNonEmpty(baseURL, githubCom), "/") == githubCom
+	trimmed := strings.TrimSuffix(firstNonEmpty(baseURL, githubCom), "/")
+	return trimmed == githubCom || githubGHEComPattern.MatchString(trimmed)
 }
 
 // isGitLabCom reports whether the chart takes the base URL of the GitLab
