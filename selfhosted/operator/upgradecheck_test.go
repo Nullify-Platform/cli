@@ -104,3 +104,55 @@ func TestUpgradeRefusesToMoveADataStore(t *testing.T) {
 		})
 	}
 }
+
+func TestUpgradeCheckSupportWindow(t *testing.T) {
+	index := &release.Index{
+		SchemaVersion: release.IndexSchemaV1,
+		Releases: []release.IndexEntry{
+			{Version: "1.3.0"},
+			{Version: "1.2.0", SupportedUntil: "2026-06-01"},
+		},
+	}
+
+	check := compareIndex(index, "1.2.0")
+	require.Equal(t, "2026-06-01", check.SupportedUntil)
+	require.False(t, check.Unsupported)
+
+	var futureOut strings.Builder
+	check.print(&futureOut)
+	require.Contains(t, futureOut.String(), "Nullify supports 1.2.0 until 2026-06-01.")
+	require.NotContains(t, futureOut.String(), "support window of 1.2.0 has ended")
+
+	check.Unsupported = true
+	var pastOut strings.Builder
+	check.print(&pastOut)
+	require.Contains(t, pastOut.String(), "The support window of 1.2.0 has ended: upgrade to 1.3.0.")
+
+	upToDate := UpgradeCheck{Installed: "1.2.0", Latest: "1.2.0", UpToDate: true, SupportedUntil: "2026-06-01", Unsupported: true}
+	var eolOut strings.Builder
+	upToDate.print(&eolOut)
+	require.Contains(t, eolOut.String(), "The support window of 1.2.0 has ended: ask Nullify for a licence that allows a newer release.")
+}
+
+func TestGitHubDataResidencyHelpers(t *testing.T) {
+	a := &answers{scm: scmGitHub, githubBaseURL: "https://acme.ghe.com", webhooks: "direct", ingressMode: "ingress"}
+	require.True(t, a.saasWebhooks())
+
+	ghes := &answers{scm: scmGitHub, githubBaseURL: "https://github.acme.internal", webhooks: "direct", ingressMode: "ingress"}
+	require.False(t, ghes.saasWebhooks())
+
+	_, err := resolveGitHubCreateConfig(&githubCreateOptions{
+		domain:        "nullify.acme.example",
+		githubBaseURL: "https://acme.ghe.com",
+		webhooks:      "direct",
+	}, nil)
+	require.ErrorIs(t, err, ErrInvalidOption)
+	require.ErrorContains(t, err, "--webhook-host is required for https://acme.ghe.com")
+}
+
+func TestCloudModuleAdditionalPlatforms(t *testing.T) {
+	for _, platform := range []string{"eks", "gke", "aks", "oke", "iks", "ack", "openshift"} {
+		require.Equal(t, platform, cloudModule(&chartValues{Platform: platform}))
+	}
+	require.Empty(t, cloudModule(&chartValues{Platform: "generic"}))
+}

@@ -73,9 +73,13 @@ func (c *setupCheck) outboundAddresses(downloads string) []SetupOutbound {
 	for _, target := range c.egressTargets() {
 		add(target.url, fromCluster, target.use)
 	}
-	if c.values.GitHub.Enabled && strings.TrimSuffix(c.values.GitHub.BaseURL, "/") == githubCom {
-		add(githubCom, fromCluster, "repository clones")
-		add("https://codeload.github.com", fromCluster, "repository archives")
+	if c.values.GitHub.Enabled {
+		githubBase := strings.TrimSuffix(firstNonEmpty(c.values.GitHub.BaseURL, githubCom), "/")
+		if isHostedGitHub(githubBase) {
+			add(githubAPIURL(githubBase), fromCluster, useSourceControl)
+			add(githubBase, fromCluster, "repository clones")
+			add("https://codeload."+hostOf(githubBase), fromCluster, "repository archives")
+		}
 	}
 
 	images := c.values.Advanced.Images

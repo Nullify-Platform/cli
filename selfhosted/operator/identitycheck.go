@@ -239,7 +239,7 @@ func cloudModule(values *chartValues) string {
 		return "aks"
 	}
 	switch values.Platform {
-	case "eks", "gke", "aks":
+	case "eks", "gke", "aks", "oke", "iks", "ack", "openshift":
 		return values.Platform
 	}
 	return ""

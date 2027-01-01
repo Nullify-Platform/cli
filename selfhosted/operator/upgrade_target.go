@@ -79,6 +79,11 @@ type UpgradeCheck struct {
 	RequiredActions []RequiredAction `json:"requiredActions,omitempty"`
 	// Withdrawn is why Nullify withdrew the installed release.
 	Withdrawn string `json:"withdrawn,omitempty"`
+	// SupportedUntil is the last day of support of the installed release (YYYY-MM-DD). It is empty while its
+	// support window is open.
+	SupportedUntil string `json:"supportedUntil,omitempty"`
+	// Unsupported is true when the support window of the installed release has ended.
+	Unsupported bool `json:"unsupported,omitempty"`
 	// Values is the result of upgrade --check when it renders the chart of
 	// Next with the values of the install: accepted, refused or notRendered.
 	Values string `json:"values,omitempty"`
@@ -198,6 +203,9 @@ func checkUpgrade(ctx context.Context, k *kube, src releaseSource, now time.Time
 		return UpgradeCheck{}, fmt.Errorf("%w. On an air-gapped install, import the release bundle first: nullify selfhosted bundle import <nullify-<version>-offline-<arch>.tar>", err)
 	}
 	check := compareIndex(index, installed)
+	if check.SupportedUntil != "" {
+		check.Unsupported = check.SupportedUntil < now.UTC().Format("2006-01-02")
+	}
 	check.indexOrigin = newIndexOrigin(src.Origin(), index, now)
 	if check.Next != "" {
 		check.RequiredActions = requiredActions(ctx, src, index, installed, check.Next)
@@ -331,6 +339,7 @@ func compareIndex(index *release.Index, installed string) UpgradeCheck {
 	check := UpgradeCheck{Installed: installed, UpToDate: true}
 	if entry, ok := index.Entry(installed); ok {
 		check.Withdrawn = entry.Withdrawn
+		check.SupportedUntil = entry.SupportedUntil
 	}
 	latest, ok := index.Latest()
 	if ok {
@@ -363,17 +372,29 @@ func (c UpgradeCheck) print(w io.Writer) {
 	if c.Withdrawn != "" {
 		_, _ = fmt.Fprintln(w, withdrawnWarning(c.Installed, c.Withdrawn, c.Next))
 	}
+	if c.SupportedUntil != "" && !c.Unsupported {
+		_, _ = fmt.Fprintf(w, "Nullify supports %s until %s.\n", c.Installed, c.SupportedUntil)
+	}
 	if c.NoPath {
 		_, _ = fmt.Fprintf(w, "No upgrade path from release %s: release %s, the newest release of the licence, upgrades only from %s or later, and no release of the licence upgrades from %s. Ask Nullify for a release that upgrades from %s.\n",
 			c.Installed, c.Latest, c.MinUpgradeFrom, c.Installed, c.Installed)
+		if c.Unsupported {
+			_, _ = fmt.Fprintf(w, "The support window of %s has ended.\n", c.Installed)
+		}
 		return
 	}
 	if c.UpToDate && c.IndexStale {
 		_, _ = fmt.Fprintf(w, "The %s has no release after %s. %s\n", c.describe(), c.Installed, staleIndexNote)
+		if c.Unsupported {
+			_, _ = fmt.Fprintf(w, "The support window of %s has ended.\n", c.Installed)
+		}
 		return
 	}
 	if c.UpToDate {
 		_, _ = fmt.Fprintf(w, "Release %s is up to date (the newest release of the licence is %s; %s).\n", c.Installed, firstNonEmpty(c.Latest, c.Installed), c.describe())
+		if c.Unsupported {
+			_, _ = fmt.Fprintf(w, "The support window of %s has ended: ask Nullify for a licence that allows a newer release.\n", c.Installed)
+		}
 		return
 	}
 	security := ""
@@ -381,6 +402,9 @@ func (c UpgradeCheck) print(w io.Writer) {
 		security = " It includes security fixes."
 	}
 	_, _ = fmt.Fprintf(w, "Release %s is installed; release %s is available (%s).%s\n", c.Installed, c.Next, c.describe(), security)
+	if c.Unsupported {
+		_, _ = fmt.Fprintf(w, "The support window of %s has ended: upgrade to %s.\n", c.Installed, c.Next)
+	}
 	if c.IndexStale {
 		_, _ = fmt.Fprintln(w, staleIndexNote)
 	}

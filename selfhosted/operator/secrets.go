@@ -1046,7 +1046,46 @@ func initSecretsChecked(ctx context.Context, k *kube, values *chartValues, guard
 	if len(incomplete) > 0 {
 		return fmt.Errorf("%w: %s", ErrSecretIncomplete, strings.Join(incomplete, "; "))
 	}
+	if err := syncMinioCAConfigMap(ctx, k, values); err != nil {
+		return err
+	}
 	return writeReadonlyURL(ctx, k, values)
+}
+
+// syncMinioCAConfigMap writes ConfigMap <release>-minio-ca with ca.crt from the
+// MinIO TLS Secret when Gateway API fronts the bundled MinIO BackendTLSPolicy.
+func syncMinioCAConfigMap(ctx context.Context, k *kube, values *chartValues) error {
+	if values.ObjectStore.Mode != "internal" || !values.ObjectStore.Internal.TLS.Enabled || values.Ingress.Mode != "gateway" {
+		return nil
+	}
+	secretName := firstNonEmpty(values.ObjectStore.Internal.TLS.ExistingSecret, name(k.release, "minio-tls"))
+	_, data, found, err := readSecret(ctx, k, secretName)
+	if err != nil {
+		return err
+	}
+	if !found || len(data["ca.crt"]) == 0 {
+		return nil
+	}
+	cmName := name(k.release, "minio-ca")
+	labels, annotations := secretMetadata(k.release)
+	manifest, err := json.Marshal(map[string]any{
+		"apiVersion": "v1",
+		"kind":       "ConfigMap",
+		"metadata": map[string]any{
+			"name":        cmName,
+			"namespace":   k.namespace,
+			"labels":      labels,
+			"annotations": annotations,
+		},
+		"data": map[string]string{"ca.crt": string(data["ca.crt"])},
+	})
+	if err != nil {
+		return fmt.Errorf("encode ConfigMap %s: %w", cmName, err)
+	}
+	if err := k.apply(ctx, manifest); err != nil {
+		return fmt.Errorf("write ConfigMap %s: %w", cmName, err)
+	}
+	return nil
 }
 
 // secretLabels are the labels of every Secret and ConfigMap that the CLI
