@@ -78,12 +78,15 @@ func valuePaths(prefix string, values reflect.Type) []string {
 // TestTheChartPublishesTheValuesThatTheCLIReads compares chartValues and the
 // values that commands look up by path with the list of the chart.
 func TestTheChartPublishesTheValuesThatTheCLIReads(t *testing.T) {
-	const credential, removed = "it can hold a credential", "the chart has no such value"
+	const credential, removed, inFacts = "it can hold a credential", "the chart has no such value", "published in facts.json publicURL"
 	notPublished := map[string]string{
 		"exposure.webhooks.annotations":         credential,
 		"ingress.annotations":                   credential,
 		"observability.otlp.endpoint":           credential,
 		"advanced.proxy.httpsProxy":             credential,
+		"advanced.publicURL.app":                inFacts,
+		"advanced.publicURL.dex":                inFacts,
+		"advanced.publicURL.blob":               inFacts,
 		"advanced.scm.bitbucket.baseURL":        removed,
 		"advanced.scm.bitbucket.existingSecret": removed,
 		"advanced.scm.azureDevOps.baseURL":      removed,
