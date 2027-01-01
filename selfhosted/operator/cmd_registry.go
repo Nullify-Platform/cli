@@ -66,7 +66,15 @@ func registryLoginCommand(s *settings) *cobra.Command {
 			default:
 				return fmt.Errorf("%w: --tool %q: use helm, docker or none", ErrInvalidOption, tool)
 			}
-			token, _, err := s.registryToken(cmd.Context(), nil, nil)
+			var k *kube
+			var values *chartValues
+			if candidate, kubeErr := s.kube(cmd); kubeErr == nil {
+				k = candidate
+				if v, _, vErr := installedValues(cmd.Context(), k); vErr == nil {
+					values = v
+				}
+			}
+			token, _, err := s.registryToken(cmd.Context(), k, values)
 			if err != nil {
 				return withDistributionFix(err)
 			}

@@ -138,7 +138,11 @@ func renderUpgrade(ctx context.Context, k *kube, src releaseSource, to string, o
 		return err
 	}
 	defer removeLicenseValues()
-	_, err = plannedRelease(ctx, k, o.release, true)
+	installed := true
+	if record, recErr := k.installRecord(ctx); recErr == nil && record != recordHelm {
+		installed = false
+	}
+	_, err = plannedRelease(ctx, k, o.release, installed)
 	return err
 }
 

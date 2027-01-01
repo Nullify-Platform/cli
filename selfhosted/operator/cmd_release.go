@@ -534,6 +534,9 @@ func imagesMirrorCommand(s *settings) *cobra.Command {
 			for _, name := range skipped {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "skip %s: advanced.images.overrides replaces it\n", name)
 			}
+			if strings.Contains(to, "://") {
+				return fmt.Errorf("%w: --to %q must be a registry host and optional path without a URL scheme (for example registry.example.com/nullify)", ErrInvalidOption, to)
+			}
 			host, prefix, _ := strings.Cut(strings.TrimSuffix(to, "/"), "/")
 			target := offline.Target{Prefix: prefix, Registry: release.Registry{Host: host, Insecure: insecure, Auth: keychainAuth(host)}}
 			list := ImageList{Version: m.Version, Target: to, Images: imageRows(m.ImageList())}
