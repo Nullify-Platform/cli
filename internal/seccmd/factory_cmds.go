@@ -271,13 +271,16 @@ func (s *Service) runObservabilityCmd(ctx context.Context, signal, connID string
 		return Result{}, fmt.Errorf("search %s: %w", signal, err)
 	}
 
-	target := cmp.Or(query, traceID)
 	var b strings.Builder
 	shown := min(len(out.Rows), maxListRows)
 	if shown == 0 {
-		return Result{Text: fmt.Sprintf("No matching %s found for %q.", signal, safeCell(target, 120))}, nil
+		return Result{Text: fmt.Sprintf("No matching %s found for %q.", signal, safeCell(cmp.Or(query, traceID), 120))}, nil
 	}
-	fmt.Fprintf(&b, "%d %s matching %q (connection %s):\n", len(out.Rows), signal, safeCell(target, 80), safeCell(connID, 40))
+	if traceID != "" {
+		fmt.Fprintf(&b, "Trace %q (connection %s, rows: %d):\n", safeCell(traceID, 80), safeCell(connID, 40), len(out.Rows))
+	} else {
+		fmt.Fprintf(&b, "%d %s matching %q (connection %s):\n", len(out.Rows), signal, safeCell(query, 80), safeCell(connID, 40))
+	}
 	for _, row := range out.Rows[:shown] {
 		fmt.Fprintf(&b, "  %s\n", formatObservabilityRow(row))
 	}
