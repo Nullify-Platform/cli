@@ -132,7 +132,8 @@ type configChangeOptions struct {
 	brief bool
 	// license is the licence that the caller installs with the change. Its
 	// settings count, and not those of the installed licence.
-	license *newLicense
+	license     *newLicense
+	licensePath string
 }
 
 // dropUnchangedSecrets reads each Secret that the change writes, and leaves
@@ -404,6 +405,10 @@ func configSetCommand(s *settings) *cobra.Command {
 				changes[key] = normalizeYAML(value)
 				order = append(order, key)
 			}
+
+			if cmd.Flags().Changed("license") {
+				o.licensePath = s.g.license
+			}
 			return s.changeConfig(cmd, o, append(order, aiKeys...), func(values map[string]any) {
 				for _, key := range order {
 					setPath(values, key, changes[key])
@@ -631,7 +636,7 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	if o.license != nil {
 		options.licenseValues, removeLicenseValues, err = o.license.valuesFile()
 	} else {
-		removeLicenseValues, err = addLicenseValues(ctx, k, s.g.license, &options, nil)
+		removeLicenseValues, err = addLicenseValues(ctx, k, o.licensePath, &options, nil)
 	}
 	if err != nil {
 		return err

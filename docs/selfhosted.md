@@ -598,6 +598,8 @@ The request body is
 
 ### Configuration
 
+When you give `config set --license <file>` a newer licence for the same install, Helm renders the change with the billing and AI settings that licence specifies. The command does not install the licence or switch all network settings. Use `license install` to install the renewal. A saved profile path alone does not select a replacement licence for the render.
+
 `setup`, `install` and `config init --license` follow the AI source of the licence. When the licence takes the models from the Nullify AI gateway, `--ai-providers` is `nullify` (the default; no key) and the tier models are those that the gateway serves; an unknown id is refused with the list. When it allows only your own gateway, `--ai-providers` is `openai-compatible`, `anthropic-compatible`, both, or `off`.
 
 `setup`, `config init`, `config set` and `license install` take the same providers, comma-separated with the primary first. The names are those of `ai.providers` in the chart. A values file sets `vertex-gemini` and models of your own.

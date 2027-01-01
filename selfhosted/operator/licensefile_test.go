@@ -55,6 +55,8 @@ func TestLicenseSettings(t *testing.T) {
 			want: map[string]any{"billing": map[string]any{"mode": "remote", "cloud": map[string]any{"url": "https://billing.example.com"}}, "ai": map[string]any{"mode": "nullifyGateway"}}},
 		{name: "region sets the region and leaves the URL empty", claims: LicenseClaims{Region: "eu"},
 			want: map[string]any{"billing": map[string]any{"cloud": map[string]any{"region": "eu", "url": ""}}}},
+		{name: "the deployment region takes precedence", claims: LicenseClaims{Region: "au", Deployment: &LicenseDeployment{Region: "eu"}},
+			want: map[string]any{"billing": map[string]any{"cloud": map[string]any{"region": "eu", "url": ""}}}},
 		{name: "licence v4 profile", claims: LicenseClaims{Region: "us", Deployment: &LicenseDeployment{Connectivity: "airgapped"}},
 			want: map[string]any{"billing": map[string]any{"mode": "offline", "cloud": map[string]any{"region": "us", "url": ""}}}},
 		{name: "a test stack URL clears the region", claims: LicenseClaims{Region: "au", Deployment: &LicenseDeployment{Connectivity: "connected", Region: "au",
