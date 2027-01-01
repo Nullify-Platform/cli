@@ -139,7 +139,10 @@ func renderUpgrade(ctx context.Context, k *kube, src releaseSource, to string, o
 	}
 	defer removeLicenseValues()
 	installed := true
-	if record, recErr := k.installRecord(ctx); recErr == nil && record != recordHelm {
+	if record, recErr := k.installRecord(ctx); recErr == nil && record == recordFacts {
+		if len(o.release.values) == 0 {
+			return errors.New("pass the GitOps values files with -f to check the installed values")
+		}
 		installed = false
 	}
 	_, err = plannedRelease(ctx, k, o.release, installed)

@@ -29,10 +29,14 @@ func TestUpgradeCheckRendersTheNextChart(t *testing.T) {
 		name     string
 		src      releaseSource
 		helm     response
+		gitOps   bool
+		values   []string
 		want     string
 		wantText string
 		wantCode int
 	}{
+		{name: "GitOps with values", src: src, gitOps: true, values: []string{writeFile(t, t.TempDir(), "gitops.yaml", "{}")}, want: valuesAccepted, wantText: "accepts the values", wantCode: ExitUpdateAvailable},
+		{name: "GitOps without values", src: src, gitOps: true, want: valuesUnknown, wantText: "with -f", wantCode: ExitUpdateAvailable},
 		{name: "the chart accepts the values", src: src, want: valuesAccepted, wantText: "accepts the values", wantCode: ExitUpdateAvailable},
 		{name: "the chart refuses the values", src: src, want: valuesRefused, wantText: "2 problems in the values", wantCode: ExitValuesRefused,
 			helm: response{match: "helm*--dry-run=client*", stderr: "Error: execution error at (nullify/templates/validate.yaml:1:1): 2 problems in the values", exit: 1}},
@@ -43,13 +47,19 @@ func TestUpgradeCheckRendersTheNextChart(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var extra []response
+			if tt.gitOps {
+				extra = append(extra,
+					response{match: "helm*list*", out: "[]"},
+					response{match: "kubectl*get configmaps*nullify-operator*", out: "configmap/nullify-operator"},
+				)
+			}
 			if tt.helm.match != "" {
 				extra = append(extra, tt.helm)
 			}
 			calls := fakeToolsWithInput(t, upgradeResponses(t, "", extra...))
 			check := UpgradeCheck{Installed: "1.2.0", Latest: "1.3.0", Next: "1.3.0", Path: []string{"1.3.0"}}
 
-			check.renderNext(t.Context(), testKube(), tt.src, upgradeOptions{cliVersion: "0.44.0"})
+			check.renderNext(t.Context(), testKube(), tt.src, upgradeOptions{cliVersion: "0.44.0", release: releaseOptions{values: tt.values}})
 
 			require.Equal(t, tt.want, check.Values)
 			var out strings.Builder
@@ -58,9 +68,14 @@ func TestUpgradeCheckRendersTheNextChart(t *testing.T) {
 			var outcome *outcomeError
 			require.ErrorAs(t, check.outcome(), &outcome)
 			require.Equal(t, tt.wantCode, outcome.ExitCode())
-			for _, call := range loggedCalls(t, calls) {
+			log := loggedCalls(t, calls)
+			if tt.gitOps && len(tt.values) > 0 {
+				require.Contains(t, strings.Join(log, "\n"), " install nullify ")
+				require.Contains(t, strings.Join(log, "\n"), "--values "+tt.values[0])
+			}
+			for _, call := range log {
 				require.NotContains(t, call, " apply ")
-				if strings.Contains(call, " upgrade ") {
+				if strings.Contains(call, " upgrade ") || strings.Contains(call, " install ") {
 					require.Contains(t, call, "--dry-run=client")
 				}
 			}

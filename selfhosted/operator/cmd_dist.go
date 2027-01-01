@@ -421,7 +421,7 @@ func (s *settings) distributionClient(lic parsedLicense, values *chartValues, pu
 	if err != nil {
 		return nil, err
 	}
-	if region := strings.ToLower(strings.TrimSpace(lic.claims.Region)); region == "eu" || region == "us" {
+	if region := strings.ToLower(strings.TrimSpace(lic.claims.RegionValue())); region == "eu" || region == "us" {
 		client.PreferRegistryReplica = true
 	}
 	return client, nil
