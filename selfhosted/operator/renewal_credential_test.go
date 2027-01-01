@@ -23,6 +23,7 @@ func TestPullSecretRefreshWithARenewalFile(t *testing.T) {
 	renewal, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Region: "eu"}, "")
 	secret := mustJSON(t, map[string]any{"data": map[string]string{licenseSecretKey: base64.StdEncoding.EncodeToString(installed)}})
 	calls := fakeTools(t, []response{
+		{match: "kubectl*config current-context*", exit: 1, stderr: "error: current-context is not set"},
 		{match: "helm*list*", out: "[]"},
 		{match: "kubectl * get secret nullify-license *-o json", out: string(secret)},
 		{match: "kubectl * get namespace nullify-jobs *", out: "namespace/nullify-jobs\n"},
