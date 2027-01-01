@@ -1,0 +1,11 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Nullify-Platform/nullify",
+  "title": "Nullify",
+  "description": "View your Nullify workspace, repositories and existing security findings with OAuth.",
+  "websiteUrl": "https://docs.nullify.ai/cli/cli/install-hosted-mcp",
+  "version": "1.0.0",
+  "remotes": [
+    {"type":"streamable-http","url":"https://mcp.nullify.ai/mcp"}
+  ]
+}

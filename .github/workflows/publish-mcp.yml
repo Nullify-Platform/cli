@@ -1,0 +1,33 @@
+name: Publish hosted MCP listing
+on:
+  push:
+    branches: [publish/mcp-registry-v1.0.0]
+    paths:
+      - integrations/hosted-mcp/server.json
+      - .github/workflows/publish-mcp.yml
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    if: github.repository == 'Nullify-Platform/cli' && github.actor == 'tim-thacker-nullify'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify and install the MCP publisher
+        run: |
+          curl -fsSL --retry 2 -o publisher.tar.gz https://github.com/modelcontextprotocol/registry/releases/download/v1.8.69/mcp-publisher_linux_amd64.tar.gz
+          echo 'f750aaa8036cc1073286149f22e1d45a11bbc06b6854b64486d812d24e4217be  publisher.tar.gz' | sha256sum --check
+          tar xzf publisher.tar.gz -C "$RUNNER_TEMP" mcp-publisher
+      - name: Validate and publish Nullify
+        working-directory: integrations/hosted-mcp
+        run: |
+          jq -e '.name == "io.github.Nullify-Platform/nullify" and .version == "1.0.0" and .remotes == [{"type":"streamable-http","url":"https://mcp.nullify.ai/mcp"}]' server.json
+          "$RUNNER_TEMP/mcp-publisher" login github-oidc
+          "$RUNNER_TEMP/mcp-publisher" validate --online
+          "$RUNNER_TEMP/mcp-publisher" publish
