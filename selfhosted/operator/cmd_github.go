@@ -744,7 +744,7 @@ func (r resolvedGitHubCreate) dexSecretKey() string {
 // noteUnusedWebhookHost says that the flag --webhook-host has no effect: GitHub
 // Enterprise Server sends its events to the private host.
 func noteUnusedWebhookHost(w io.Writer, webhookHost, baseURL string) {
-	if webhookHost != "" && !isGitHubCom(baseURL) {
+	if webhookHost != "" && !isHostedGitHub(baseURL) {
 		_, _ = fmt.Fprintf(w, "Note: --webhook-host %s is not used: GitHub Enterprise Server at %s sends its events to the private host of the release.\n", webhookHost, baseURL)
 	}
 }
@@ -758,7 +758,7 @@ func (r resolvedGitHubCreate) dexCallbackURL() string {
 // for GitHub.com in direct mode, and the private host for relay mode or
 // GitHub Enterprise Server.
 func (r resolvedGitHubCreate) webhookOrigin() string {
-	if r.webhooks == "direct" && r.webhookHost != "" && isGitHubCom(r.baseURL) {
+	if r.webhooks == "direct" && r.webhookHost != "" && isHostedGitHub(r.baseURL) {
 		return "https://" + r.webhookHost
 	}
 	return "https://" + r.domain
@@ -836,7 +836,7 @@ func resolveGitHubCreateConfig(o *githubCreateOptions, values *chartValues) (res
 			return resolvedGitHubCreate{}, err
 		}
 	}
-	if webhooks == "direct" && isGitHubCom(baseURL) && webhookHost == "" {
+	if webhooks == "direct" && isHostedGitHub(baseURL) && webhookHost == "" {
 		return resolvedGitHubCreate{}, fmt.Errorf("%w: --webhook-host is required for %s with --webhooks direct (or pass --webhooks relay)", ErrInvalidOption, baseURL)
 	}
 

@@ -171,7 +171,7 @@ func checkOneGitHubApp(ctx context.Context, k *kube, values *chartValues, source
 	r.pass(githubSecretCheck, fmt.Sprintf("Secret %s has private-key, webhook-secret and client-secret (App %s)", secretName, appID))
 
 	baseURL := strings.TrimSuffix(firstNonEmpty(values.GitHub.BaseURL, githubCom), "/")
-	isSaaSGitHub := isGitHubCom(baseURL)
+	isSaaSGitHub := strings.EqualFold(baseURL, githubCom) || isGitHubDataResidency(baseURL)
 	dexSecretName, dexKeyName, usesDexGitHub := dexGitHubConnectorSecret(values, !strings.EqualFold(baseURL, githubCom))
 	usesDexGitHub = usesDexGitHub && !source.own
 	if usesDexGitHub {
@@ -412,7 +412,7 @@ func expectedGitHubWebhookURL(values *chartValues) string {
 	if appOrigin == "" && values.Domain != "" {
 		appOrigin = "https://" + strings.TrimRight(values.Domain, "/")
 	}
-	if appOrigin == "" && (values.Webhooks == "relay" || !values.publicWebhookHost() || !isGitHubCom(values.GitHub.BaseURL)) {
+	if appOrigin == "" && (values.Webhooks == "relay" || !values.publicWebhookHost() || !isHostedGitHub(values.GitHub.BaseURL)) {
 		return ""
 	}
 	return values.githubWebhookURL(appOrigin)

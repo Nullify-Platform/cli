@@ -141,12 +141,16 @@ func (v *chartValues) publicWebhookHost() bool {
 
 var githubGHEComPattern = regexp.MustCompile(`^https://[a-z0-9-]+\.ghe\.com$`)
 
-// isGitHubCom reports whether the chart takes the base URL of the GitHub
-// settings for hosted GitHub SaaS (GitHub.com or GitHub Enterprise Cloud with
-// data residency at https://<slug>.ghe.com), which an empty URL is too.
 func isGitHubCom(baseURL string) bool {
-	trimmed := strings.TrimSuffix(firstNonEmpty(baseURL, githubCom), "/")
-	return trimmed == githubCom || githubGHEComPattern.MatchString(trimmed)
+	return strings.TrimSuffix(firstNonEmpty(baseURL, githubCom), "/") == githubCom
+}
+
+func isGitHubDataResidency(baseURL string) bool {
+	return githubGHEComPattern.MatchString(strings.TrimSuffix(baseURL, "/"))
+}
+
+func isHostedGitHub(baseURL string) bool {
+	return isGitHubCom(baseURL) || isGitHubDataResidency(baseURL)
 }
 
 // isGitLabCom reports whether the chart takes the base URL of the GitLab
@@ -156,10 +160,10 @@ func isGitLabCom(baseURL string) bool {
 }
 
 // githubWebhookURL is the GitHub App webhook URL: on the webhook host when
-// GitHub.com sends the events in direct mode and the values have a public
+// hosted GitHub sends the events in direct mode and the values have a public
 // webhook ingress, else on the app origin.
 func (v *chartValues) githubWebhookURL(app string) string {
-	if v.Webhooks != "relay" && v.publicWebhookHost() && isGitHubCom(v.GitHub.BaseURL) {
+	if v.Webhooks != "relay" && v.publicWebhookHost() && isHostedGitHub(v.GitHub.BaseURL) {
 		return "https://" + v.Exposure.Webhooks.Host + githubWebhookPath
 	}
 	return app + githubWebhookPath

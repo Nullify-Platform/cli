@@ -386,7 +386,7 @@ func (c UpgradeCheck) print(w io.Writer) {
 	if c.UpToDate && c.IndexStale {
 		_, _ = fmt.Fprintf(w, "The %s has no release after %s. %s\n", c.describe(), c.Installed, staleIndexNote)
 		if c.Unsupported {
-			_, _ = fmt.Fprintf(w, "The support window of %s has ended: ask Nullify for a licence that allows a newer release.\n", c.Installed)
+			_, _ = fmt.Fprintf(w, "The support window of %s has ended.\n", c.Installed)
 		}
 		return
 	}

@@ -375,8 +375,10 @@ func (a *answers) saasWebhooks() bool {
 		return false
 	}
 	switch a.scm {
+	case scmGitHubEnterprise:
+		return isGitHubDataResidency(a.githubBaseURL)
 	case scmGitHub, "":
-		return isGitHubCom(firstNonEmpty(a.githubBaseURL, githubCom))
+		return isHostedGitHub(a.githubBaseURL)
 	case scmBitbucketCloud, scmAzureDevOps:
 		return true
 	case scmGitLab:

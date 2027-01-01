@@ -628,9 +628,9 @@ func (a *answers) questions() []question {
 		}
 	default:
 		baseURL := question{field: &a.githubBaseURL, flag: "github-base-url", prompt: "GitHub URL", fallback: githubCom,
-			usage: "GitHub Enterprise Server URL (https origin; --scm github-enterprise)"}
+			usage: "GitHub Enterprise Server or https://<tenant>.ghe.com (use --scm github-enterprise)"}
 		if a.scm == scmGitHubEnterprise {
-			baseURL.prompt, baseURL.fallback = "GitHub Enterprise Server URL (https origin)", ""
+			baseURL.prompt, baseURL.fallback = "GitHub Enterprise URL (https origin)", ""
 		}
 		app := []question{
 			{field: &a.githubAppID, flag: "github-app-id", prompt: "GitHub App id"},
@@ -2436,7 +2436,7 @@ func (a *answers) nextSteps(k *kube) string {
 	} else {
 		lines = append(lines, "GitHub App: "+webhook+", callback URL https://dex."+a.domain+"/dex/callback (people sign in through Dex).")
 	}
-	if a.scm == scmGitHubEnterprise {
+	if a.scm == scmGitHubEnterprise && !isGitHubDataResidency(a.githubBaseURL) {
 		lines = append(lines, "GitHub Enterprise Server must trust the CA of "+app+" to deliver webhooks. Source control guide: GitHub, Trust, in both directions.")
 	}
 	return strings.Join(lines, "\n") + "\n"

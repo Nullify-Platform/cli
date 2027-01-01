@@ -75,14 +75,10 @@ func (c *setupCheck) outboundAddresses(downloads string) []SetupOutbound {
 	}
 	if c.values.GitHub.Enabled {
 		githubBase := strings.TrimSuffix(firstNonEmpty(c.values.GitHub.BaseURL, githubCom), "/")
-		if githubBase == githubCom {
-			add(githubCom, fromCluster, "repository clones")
-			add("https://codeload.github.com", fromCluster, "repository archives")
-		} else if isGitHubCom(githubBase) {
+		if isHostedGitHub(githubBase) {
+			add(githubAPIURL(githubBase), fromCluster, useSourceControl)
 			add(githubBase, fromCluster, "repository clones")
-			if ghHost := hostOf(githubBase); ghHost != "" {
-				add("https://codeload."+ghHost, fromCluster, "repository archives")
-			}
+			add("https://codeload."+hostOf(githubBase), fromCluster, "repository archives")
 		}
 	}
 
