@@ -66,6 +66,10 @@ type Client struct {
 	// PreferRegistryReplica requests the regional ECR replica even when the
 	// distribution URL goes through a custom proxy or PrivateLink hostname.
 	PreferRegistryReplica bool
+	// DisableRegistryReplica forces requests to omit registry_replica even when
+	// the distribution URL is regional (for example distribution.eu.nullify.ai)
+	// so releases pinned to the primary ECR registry receive matching credentials.
+	DisableRegistryReplica bool
 	// stall and retryWait are the limits of FetchLargeFile.
 	stall     time.Duration
 	retryWait func(idle int) time.Duration
@@ -175,6 +179,9 @@ func (c *Client) RegistryToken(ctx context.Context) (RegistryToken, error) {
 }
 
 func (c *Client) prefersRegistryReplica() bool {
+	if c.DisableRegistryReplica {
+		return false
+	}
 	if c.PreferRegistryReplica {
 		return true
 	}

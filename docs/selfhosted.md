@@ -26,7 +26,7 @@ All commands of the group take these flags:
 | `--kube-context`, `--kubeconfig`, `--namespace`, `--release` | The cluster, the namespace (default `nullify`) and the Helm release (default `nullify`). |
 | `--host <url>` | The API address of the install, for example `https://nullify.example.com/api`. |
 | `--license <file>` | The licence file. |
-| `--dist-url <url>` | The HTTPS address of the distribution service. Default: the address in the install profile. `registry pull-secret refresh`, `registry status` and `doctor --fix` then use the address of the release (`advanced.images.pullCredentials.tokenServiceURL`). Else the address of the licence region. |
+| `--dist-url <url>` | Override the HTTPS address of the distribution service. [Regions](#regions) explains how the CLI chooses the default. |
 | `--output text\|json` | `json` prints one envelope (see [JSON output](#json-output)). |
 | `--yes` | Do not ask for confirmation. |
 | `--chart <chart>`, `--version <version>` | The chart directory, archive or OCI reference, and the chart version of an OCI chart. Default: the recorded chart source of the release. |
@@ -86,8 +86,7 @@ When the selected profile is air-gapped:
 
 ## Regions
 
-The licence region selects the Nullify addresses. The install never calls
-another region.
+The licence region selects the default Nullify service addresses.
 
 | Region | Billing and AI gateway | Distribution |
 | --- | --- | --- |
@@ -95,7 +94,21 @@ another region.
 | `eu` | `https://billing.eu.nullify.ai` | `https://distribution.eu.nullify.ai` |
 | `us` | `https://billing.us.nullify.ai` | `https://distribution.us.nullify.ai` |
 
-`--dist-url` or the profile can set another distribution address.
+For distribution, the CLI uses the first available address in this order.
+
+1. The `--dist-url` flag.
+2. The install profile's `distURL`.
+3. The release's `advanced.images.pullCredentials.tokenServiceURL` for commands
+   that read release settings, such as `registry pull-secret refresh`.
+4. The address in the table for the licence region, or the install profile's
+   region if the licence has none.
+
+If none is available, set `--dist-url` or the profile's `distURL`.
+
+When `advanced.images.pullCredentials.enabled` is true and the release names
+a registry in `advanced.images.registry`, that registry takes precedence for
+replica selection. Otherwise the CLI requests a replica for `eu` or `us`.
+It requests no replica for `au` or an unset region.
 
 ## First install: `setup`
 
@@ -684,6 +697,32 @@ nullify selfhosted sso create ldap --directory active-directory --ldap-host ldap
 On a release that signs people in through Dex, an OIDC sign-in provider replaces Dex: at the upgrade, Dex sign-in stops and everybody signs in through the provider. The preview says so, and `--apply` needs `--<provider>-replace-dex`, or the name of the provider typed on the terminal. A sign-in provider takes `--<provider>-admin-group` (a `roleMapping` entry with the role `admin`), `--<provider>-member-group`, `--<provider>-default-role` and `--<provider>-admin-subject` (`admin.subject`). Entra sends no verified email, so it needs one of them. A client secret that `az` makes expires after one year: the command prints the date and the command that replaces it. On a release with Azure DevOps, `teams` uses its Entra application and its Secret, because the chart takes one application for both.
 
 Slack, Linear, Jira and Teams call the install from the internet (an air-gapped release has Teams without this). When the release has no public webhook host, give `--webhook-host`, also with relay webhooks. The command then sets the rest of the public route as setup does, and names each flag that is missing before it changes anything: `--webhook-ingress-class` (the internet-facing class, on platforms without a public class such as aks, oke, ack and onprem), `--webhook-gateway-parent` (with `ingress.mode: gateway`) and `--webhook-allow-from` (the CIDRs of the internet-facing load balancer, except for the classes whose peers the chart knows). When the private class is `nginx` or `traefik`, a public controller of the same kind would match the private peers, so the command sets `ingress.allowFrom` to the namespace of the private controller (`--ingress-peer-namespace`) and says so. When `exposure.webhooks.public` is `false`, the command sets it to `auto`.
+
+#### GitHub App URLs behind your own proxy
+
+With `ingress.mode: none`, give `nullify selfhosted github create -f values.yaml`
+the public HTTPS origins of the app and Dex. Include the port if needed and
+leave out the path, query and fragment.
+
+```yaml
+ingress:
+  mode: none
+webhooks: relay
+advanced:
+  publicURL:
+    app: https://nullify.example.com
+    dex: https://login.example.com:8443
+```
+
+The app origin supplies the domain when neither `--domain` nor `domain` is set.
+With Dex, the example gives the callback URL
+`https://login.example.com:8443/dex/callback`. Preview the URLs without `--apply`.
+
+With `-f`, the command reads the supplied values files. Without `-f`, it
+reads the installed release and prefers its published URLs. The command
+uses `advanced.publicURL` only with `ingress.mode: none`.
+For an Ingress or a gateway, the command uses the published Dex URL, then
+`ingress.hosts.dex`, then `dex.<domain>`.
 
 #### The GitHub App from another machine
 

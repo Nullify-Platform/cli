@@ -962,18 +962,86 @@ sys.exit(1)
 	require.ErrorIs(t, statErr, os.ErrNotExist, "patch temp file must be removed on error")
 }
 
+func TestGitHubCreatePublicURLsWithoutIngress(t *testing.T) {
+	file := writeOverlay(t, `ingress: {mode: none}
+webhooks: relay
+advanced:
+  publicURL:
+    app: https://portal.acme.example:8443/
+    dex: https://login.acme.example:9443/
+`)
+	values, err := loadGitHubCommandValues(t.Context(), nil, &settings{values: []string{file}})
+	require.NoError(t, err)
+
+	opts := &githubCreateOptions{name: "Nullify"}
+	cfg, err := resolveGitHubCreateConfig(opts, values)
+	require.NoError(t, err)
+	manifest := buildGitHubAppManifest(cfg, "")
+	require.Equal(t, "https://portal.acme.example:8443", manifest.URL)
+	require.Equal(t, "https://portal.acme.example:8443/api/core/github/webhook", manifest.HookAttributes.URL)
+	require.Equal(t, []string{"https://login.acme.example:9443/dex/callback"}, manifest.CallbackURLs)
+
+	values.facts.PublicURL = map[string]string{"api": "https://live.acme.example/api", "dex": "https://idp.acme.example"}
+	cfg, err = resolveGitHubCreateConfig(opts, values)
+	require.NoError(t, err)
+	manifest = buildGitHubAppManifest(cfg, "")
+	require.Equal(t, "https://live.acme.example", manifest.URL)
+	require.Equal(t, []string{"https://idp.acme.example/dex/callback"}, manifest.CallbackURLs)
+}
+
+func TestGitHubCreateChecksOnlyThePublicURLsItUses(t *testing.T) {
+	values := &chartValues{Webhooks: "relay"}
+	values.Ingress.Mode = "ingress"
+	values.Advanced.PublicURL.App = "http://portal.acme.example"
+	values.Advanced.PublicURL.Dex = "https://login.acme.example/subpath"
+	opts := &githubCreateOptions{name: "Nullify"}
+
+	_, err := resolveGitHubCreateConfig(opts, values)
+	require.ErrorIs(t, err, ErrInvalidOption)
+	require.ErrorContains(t, err, "--domain is required")
+
+	values.Ingress.Mode = "none"
+	_, err = resolveGitHubCreateConfig(opts, values)
+	require.ErrorIs(t, err, ErrInvalidOption)
+	require.ErrorContains(t, err, "publicURL.app")
+
+	opts.domain = "nullify.acme.example"
+	_, err = resolveGitHubCreateConfig(opts, values)
+	require.ErrorIs(t, err, ErrInvalidOption)
+	require.ErrorContains(t, err, "publicURL.dex")
+
+	opts.identityMode = "oidc"
+	cfg, err := resolveGitHubCreateConfig(opts, values)
+	require.NoError(t, err)
+	manifest := buildGitHubAppManifest(cfg, "")
+	require.Equal(t, "https://nullify.acme.example", manifest.URL)
+	require.Empty(t, manifest.CallbackURLs)
+}
+
 func TestGitHubAppCallbackUsesTheDexHostOfTheValues(t *testing.T) {
 	for _, tt := range []struct {
-		name  string
-		hosts map[string]string
-		want  string
+		name         string
+		mode         string
+		hosts        map[string]string
+		publicDexURL string
+		factsDexURL  string
+		want         string
 	}{
 		{name: "the default host", want: "https://dex.nullify.acme.example/dex/callback"},
 		{name: "ingress.hosts.dex", hosts: map[string]string{"dex": "login.acme.example"}, want: "https://login.acme.example/dex/callback"},
+		{name: "advanced.publicURL.dex", mode: "none", publicDexURL: "https://auth.acme.example", want: "https://auth.acme.example/dex/callback"},
+		{name: "ingress ignores a stale proxy URL", mode: "ingress", hosts: map[string]string{"dex": "login.acme.example"}, publicDexURL: "https://old.acme.example", want: "https://login.acme.example/dex/callback"},
+		{name: "gateway ignores a stale proxy URL", mode: "gateway", publicDexURL: "https://old.acme.example", want: "https://dex.nullify.acme.example/dex/callback"},
+		{name: "facts publicURL dex overrides ingress host", hosts: map[string]string{"dex": "login.acme.example"}, factsDexURL: "https://idp.acme.example", want: "https://idp.acme.example/dex/callback"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			values := &chartValues{Domain: "nullify.acme.example", Webhooks: "relay"}
+			values.Ingress.Mode = tt.mode
 			values.Ingress.Hosts = tt.hosts
+			values.Advanced.PublicURL.Dex = tt.publicDexURL
+			if tt.factsDexURL != "" {
+				values.facts.PublicURL = map[string]string{"dex": tt.factsDexURL}
+			}
 
 			cfg, err := resolveGitHubCreateConfig(&githubCreateOptions{name: "Nullify"}, values)
 
