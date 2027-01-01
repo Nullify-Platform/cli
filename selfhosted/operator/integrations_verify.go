@@ -59,13 +59,20 @@ func checkIntegration(ctx context.Context, k *kube, client *http.Client, e integ
 		checkClientSecret(ctx, k, client, e.values, r)
 		return
 	}
+	setup := "nullify selfhosted integrations setup " + spec.name + " --apply"
 	secretName := e.value(spec.secretValue)
+	if spec.name == "teams" && secretName == "" && e.values.Advanced.SCM.AzureDevOps.Enabled {
+		secretName = firstNonEmpty(e.values.Advanced.SCM.AzureDevOps.ExistingSecret, e.value("advanced.scm.azureDevOps.existingSecret"))
+	}
+	if secretName == "" {
+		r.add(checkResult{check: spec.name + " keys", status: statusFail, detail: spec.secretValue + " is empty", fix: setup})
+		return
+	}
 	_, data, _, err := readSecret(ctx, k, secretName)
 	if err != nil {
 		r.fail(spec.name+" keys", err.Error())
 		return
 	}
-	setup := "nullify selfhosted integrations setup " + spec.name + " --apply"
 	for _, key := range spec.secretKeys() {
 		if len(data[key]) == 0 {
 			r.add(checkResult{check: spec.name + " keys", status: statusFail, detail: "Secret " + secretName + " has no key " + key, fix: setup})
@@ -90,7 +97,11 @@ func checkIntegration(ctx context.Context, k *kube, client *http.Client, e integ
 		base := strings.TrimSuffix(firstNonEmpty(e.value("advanced.scm.gitlab.baseURL"), "https://gitlab.com"), "/")
 		addClientResult(r, spec, setup, testClientSecret(ctx, client, tokenEndpoint{URL: base + "/oauth/token"}, clientID, secret, e.api+"/admin/integrations/gitlab/connect/callback"))
 	case "teams":
-		checkTeamsApp(ctx, client, spec, setup, e.value("advanced.integrations.teams.tenantId"), clientID, secret, r)
+		tenantID := e.value("advanced.integrations.teams.tenantId")
+		if tenantID == "" && e.values.Advanced.SCM.AzureDevOps.Enabled {
+			tenantID = e.value("advanced.scm.azureDevOps.tenantId")
+		}
+		checkTeamsApp(ctx, client, spec, setup, tenantID, clientID, secret, r)
 		if e.servesWebhooks(spec) {
 			checkWebhookRoute(ctx, client, spec.name, e.webhook+teamsWebhookPath, r)
 		}
@@ -133,6 +144,10 @@ func testSlackClient(ctx context.Context, client *http.Client, clientID, secret 
 // only when the route, the api and the signing secret are right.
 func checkSlackEvents(ctx context.Context, client *http.Client, address, signingSecret string, r *report) {
 	const check = "slack events"
+	if !strings.HasPrefix(address, "https://") {
+		r.add(checkResult{check: check, status: statusFail, detail: "the release has no public webhook host (exposure.webhooks.host), and the vendor calls the install from the internet", fix: "nullify selfhosted integrations setup slack --webhook-host <public DNS name> --apply"})
+		return
+	}
 	challenge := rand.Text()
 	body, _ := json.Marshal(map[string]string{"type": "url_verification", "challenge": challenge})
 	stamp := strconv.FormatInt(time.Now().Unix(), 10)
@@ -154,6 +169,23 @@ func checkSlackEvents(ctx context.Context, client *http.Client, address, signing
 	}
 }
 
+// expectedUnsignedWebhookStatus reports whether status is the handler's own
+// unauthenticated refusal for an unsigned empty POST body. HTTP 403 is
+// excluded because ingress IP allowlists and WAFs return 403 before traffic
+// reaches the Nullify API.
+func expectedUnsignedWebhookStatus(name string, status int) bool {
+	switch name {
+	case "linear":
+		return status == http.StatusBadRequest || status == http.StatusUnauthorized
+	case "jira":
+		return status == http.StatusUnauthorized
+	case "teams":
+		return status == http.StatusUnauthorized
+	default:
+		return status == http.StatusBadRequest || status == http.StatusUnauthorized
+	}
+}
+
 // checkWebhookRoute sends an event without a signature: the api refuses it,
 // which shows that the public webhook host reaches the api.
 func checkWebhookRoute(ctx context.Context, client *http.Client, name, address string, r *report) {
@@ -167,12 +199,19 @@ func checkWebhookRoute(ctx context.Context, client *http.Client, name, address s
 	switch {
 	case err != nil:
 		r.notChecked(check, "this machine cannot reach "+address+": "+err.Error(), fix)
-	case status == http.StatusBadRequest, status == http.StatusUnauthorized, status == http.StatusForbidden:
+	case expectedUnsignedWebhookStatus(name, status):
 		detail := fmt.Sprintf("%s answers and refuses an event without a signature (HTTP %d)", address, status)
 		if name == "teams" {
 			detail += ". This check does not read the messaging endpoint of the bot: it must be this address"
 		}
 		r.pass(check, detail)
+	case status == http.StatusForbidden:
+		r.add(checkResult{
+			check:  check,
+			status: statusFail,
+			detail: fmt.Sprintf("%s returned HTTP 403 Forbidden before reaching the Nullify webhook handler (blocked by an ingress IP allowlist, WAF, or reverse proxy)", address),
+			fix:    "check ingress IP allowlists (exposure.webhooks.allowFrom / whitelist-source-range) and WAF rules so the vendor and this check can reach " + address,
+		})
 	case status == http.StatusNotFound:
 		r.add(checkResult{check: check, status: statusFail, detail: address + " has no route (HTTP 404)", fix: "upgrade the release when it is older than this command, else " + fix})
 	default:

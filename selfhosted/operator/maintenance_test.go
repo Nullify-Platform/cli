@@ -1156,7 +1156,7 @@ func TestRollbackAgainSkipsTheRestoreThatAnEarlierRunFinished(t *testing.T) {
 		require.NotContains(t, call, "pg_restore")
 	}
 	require.Less(t, indexOf(t, got, "get cronjobs"), indexOf(t, got, "helm --kube-context prod --namespace nullify rollback nullify 3 --timeout 45m"))
-	indexOf(t, got, `patch cronjob/nullify-retention --type=merge --patch {"metadata":{"annotations":{"`+suspendAnnotation+`":null}},"spec":{"suspend":false}}`)
+	indexOf(t, got, `patch cronjob/nullify-retention --type=merge --patch {"metadata":{"annotations":{"`+resumedAtAnnotation+`":`)
 	indexOf(t, got, `patch cronjob/nullify-keys --type=merge --patch {"metadata":{"annotations":{"`+suspendAnnotation+`":null}},"spec":{"suspend":true}}`)
 	indexOf(t, got, "delete lease nullify-maintenance")
 	j, _ := lastJournal(t, calls)

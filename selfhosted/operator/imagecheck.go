@@ -166,7 +166,7 @@ type imagePresence struct {
 func checkImagePresence(ctx context.Context, refs []string, keychain authn.Keychain, options ...remote.Option) imagePresence {
 	var result imagePresence
 	silent := map[string]bool{}
-	options = append([]remote.Option{remote.WithContext(ctx), remote.WithAuthFromKeychain(keychain)}, options...)
+	options = append([]remote.Option{remote.WithContext(ctx), remote.WithAuthFromKeychain(keychain), remote.WithTransport(http.DefaultTransport)}, options...)
 	for _, image := range refs {
 		ref, err := ggcrname.ParseReference(image)
 		if err != nil {

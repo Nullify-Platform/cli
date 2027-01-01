@@ -2,8 +2,6 @@ package operator
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -139,7 +137,7 @@ func runIntegrations(cmd *cobra.Command, s *settings, run *integrationRun, items
 	if err != nil {
 		return err
 	}
-	run.client = s.opts.vendorClient(e.values.Advanced.Trust.CABundle)
+	run.client = s.opts.vendorClientFor(ctx, k, e.values)
 	p := newPrompter(cmd.InOrStdin(), cmd.ErrOrStderr())
 	if p != nil {
 		p.interrupted = ctx.Done()
@@ -158,9 +156,11 @@ func runIntegrations(cmd *cobra.Command, s *settings, run *integrationRun, items
 		return previewIntegrations(cmd, s, run, route, items)
 	}
 	// The upgrade asks for the release name after the vendors made the apps.
-	registers := slices.ContainsFunc(items, func(item *integrationItem) bool { return item.plan.create != nil })
-	if registers && p == nil && !s.g.yes {
-		return fmt.Errorf("%w: without a terminal, give --yes with --apply. Nothing changed, and the command registered nothing at a vendor", ErrNotConfirmed)
+	willUpgrade := slices.ContainsFunc(items, func(item *integrationItem) bool {
+		return item.plan.create != nil || len(item.o.missingInputs(item.spec)) == 0
+	})
+	if willUpgrade && p == nil && !s.g.yes {
+		return fmt.Errorf("%w: without a terminal, pass --yes with --apply; nothing changed, and the command registered nothing at a vendor", ErrNotConfirmed)
 	}
 	if err := refuseLostKeys(ctx, k, e.values); err != nil {
 		return err
@@ -305,7 +305,14 @@ func joinStopped(stopped []error) error {
 func runWebhookRoute(cmd *cobra.Command, run *integrationRun, p *prompter, e *integrationEnv, items []*integrationItem) (map[string]any, error) {
 	route := map[string]any{}
 	inbound := slices.IndexFunc(items, func(item *integrationItem) bool { return e.servesWebhooks(item.spec) })
-	if inbound < 0 || e.webhook != "" {
+	if inbound < 0 {
+		return route, nil
+	}
+	if e.boolValue("exposure.webhooks.providerRanges") {
+		route["exposure.webhooks.providerRanges"] = false
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "NOTE: exposure.webhooks.providerRanges is true on the release, which restricts the public webhook host to GitHub and GitLab IP ranges and blocks %s webhooks: the command sets exposure.webhooks.providerRanges to false.\n", items[inbound].spec.title)
+	}
+	if e.webhook != "" {
 		return route, nil
 	}
 	if err := askWebhookHost(run, p, *e); err != nil {
@@ -699,31 +706,15 @@ func githubStatus(e integrationEnv) IntegrationStatus {
 	return row
 }
 
-// vendorClient calls the vendors of the integrations. It trusts what this
-// machine trusts and caBundle, advanced.trust.caBundle of the release, for a
-// GitLab or an identity provider with a certificate of a private CA.
-func (o Options) vendorClient(caBundle string) *http.Client {
+// vendorClientFor calls the vendors of the integrations. It trusts what this
+// machine trusts, --ca-bundle, and advanced.trust.caBundle and caConfigMap of
+// the release, for a GitLab or an identity provider with a certificate of a
+// private CA.
+func (o Options) vendorClientFor(ctx context.Context, k *kube, values *chartValues) *http.Client {
 	if o.VendorClient != nil {
 		return o.VendorClient
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	if caBundle != "" {
-		config := &tls.Config{MinVersion: tls.VersionTLS12}
-		if transport.TLSClientConfig != nil {
-			config = transport.TLSClientConfig.Clone()
-		}
-		if config.RootCAs == nil {
-			config.RootCAs, _ = x509.SystemCertPool()
-		} else {
-			config.RootCAs = config.RootCAs.Clone()
-		}
-		if config.RootCAs == nil {
-			config.RootCAs = x509.NewCertPool()
-		}
-		config.RootCAs.AppendCertsFromPEM([]byte(caBundle))
-		transport.TLSClientConfig = config
-	}
-	return &http.Client{Timeout: time.Minute, Transport: transport}
+	return &http.Client{Timeout: time.Minute, Transport: clusterTrustTransport(ctx, k, values)}
 }
 
 func integrationsCheckCommand(s *settings) *cobra.Command {
@@ -746,7 +737,7 @@ func integrationsCheckCommand(s *settings) *cobra.Command {
 				return err
 			}
 			r := &report{out: cmd.OutOrStdout()}
-			checkIntegrations(cmd.Context(), k, s.opts.vendorClient(e.values.Advanced.Trust.CABundle), e, args, r)
+			checkIntegrations(cmd.Context(), k, s.opts.vendorClientFor(cmd.Context(), k, e.values), e, args, r)
 			return r.result()
 		},
 	}

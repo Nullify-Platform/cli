@@ -127,7 +127,7 @@ func TestSetupTakesEachChoiceOfTheChart(t *testing.T) {
 		{name: "administrator group", values: iks + "identity: {roleMapping: [{group: g, role: admin}]}\n", flags: answered("--admin")},
 		{name: "Azure DevOps", values: iks + "advanced: {tenant: {provider: Azure, azureDevOps: {tenantId: t, organizationId: o, organizationName: acme}}, scm: {azureDevOps: {enabled: true, tenantId: t, clientId: c, existingSecret: own}}}\nidentity: {mode: oidc, issuerURL: https://sso.example.com, clientSecretSecret: own}\n",
 			flags: answered("--github", "--dex"), unset: []string{"github.appId"}},
-		{name: "Bitbucket Cloud", values: iks + "advanced: {tenant: {provider: Bitbucket, bitbucket: {workspaceId: w, workspaceName: acme}}, scm: {bitbucket: {enabled: true}}}\nidentity: {mode: oidc, issuerURL: https://sso.example.com, clientSecretSecret: own}\n",
+		{name: "Bitbucket Cloud", values: iks + "advanced: {tenant: {provider: Bitbucket, bitbucket: {workspaceId: w, workspaceName: acme}}, scm: {bitbucket: {enabled: true, appKey: com.nullify.bitbucket}}}\nidentity: {mode: oidc, issuerURL: https://sso.example.com, clientSecretSecret: own}\n",
 			flags: answered("--github", "--dex"), unset: []string{"github.appId"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -167,7 +167,7 @@ func TestIngressPeerQuestions(t *testing.T) {
 	}{
 		{platform: "openshift", class: "openshift-nullify-internal"},
 		{platform: "onprem", class: "nginx"},
-		{platform: "aks", class: "nginx-internal", want: "ingress-peer-namespace"},
+		{platform: "aks", class: "nginx-internal"},
 		{platform: "oke", class: "native-ic-ingress-class", want: "ingress-peer-cidrs"},
 		{platform: "ack", class: "nginx", want: "ingress-peer-namespace", fallback: "kube-system"},
 		{platform: "iks", class: "private-iks-k8s-nginx", want: "ingress-peer-namespace", fallback: "kube-system"},

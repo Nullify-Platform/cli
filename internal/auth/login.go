@@ -598,6 +598,8 @@ func RevokeLogin(ctx context.Context, host string) error {
 	token := login.creds.RefreshToken
 	if token != "" {
 		errs = append(errs, revokeRefreshToken(ctx, login.authHost, token))
+	} else if strings.HasPrefix(login.creds.AccessToken, "nxa_") {
+		errs = append(errs, revokeSessionToken(ctx, login.authHost, login.creds.AccessToken))
 	}
 	// A login from before the auth host was recorded sits under host itself.
 	if legacy := creds[CredentialKey(host)].RefreshToken; legacy != "" && legacy != token {
@@ -619,6 +621,24 @@ func revokeRefreshToken(ctx context.Context, authHost, token string) error {
 		return fmt.Errorf("revoke the login at %s: status %d", apiHost(authHost), status)
 	case !result.Revoked:
 		return fmt.Errorf("revoke the login at %s: %w", apiHost(authHost), errNotRevoked)
+	}
+	return nil
+}
+
+// revokeSessionToken ends a self-hosted session using its bearer access token.
+func revokeSessionToken(ctx context.Context, authHost, accessToken string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, authBaseURL(authHost)+"/auth/logout", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	resp, err := authClient().Do(req)
+	if err != nil {
+		return fmt.Errorf("revoke the login at %s: %w", apiHost(authHost), err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("revoke the login at %s: status %d", apiHost(authHost), resp.StatusCode)
 	}
 	return nil
 }

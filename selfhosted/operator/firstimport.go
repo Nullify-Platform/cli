@@ -15,8 +15,8 @@ const (
 	// firstImportFailures is the number of failed runs in a row that makes the
 	// first import a failed check. The chart keeps the last 3 failed Jobs.
 	firstImportFailures = 3
-	firstImportFix      = "nullify selfhosted logs vulndb-refresh shows the error; the CronJob vulndb-first-import starts the next run on its schedule"
-	bundleImportFix     = "nullify selfhosted logs vulndb-refresh shows the error; the CronJob vulndb-bundle starts the next run on its schedule"
+	firstImportFix      = "nullify selfhosted logs vulndb-first-import shows the error; the CronJob vulndb-first-import starts the next run on its schedule"
+	bundleImportFix     = "nullify selfhosted logs vulndb-bundle shows the error; the CronJob vulndb-bundle starts the next run on its schedule"
 )
 
 // firstImport is the state of the first vulnerability data import of a release.
@@ -82,11 +82,6 @@ func parseImportProgress(body []byte) (map[string]importProgress, error) {
 		}
 	}
 	return read, nil
-}
-
-// readFirstImport reads the Jobs of the first import and their Pods.
-func readFirstImport(ctx context.Context, k *kube, pods podList, now time.Time) (firstImport, error) {
-	return readFirstImportFor(ctx, k, pods, now, false)
 }
 
 func readFirstImportFor(ctx context.Context, k *kube, pods podList, now time.Time, bundleMode bool) (firstImport, error) {
@@ -346,7 +341,11 @@ func (f firstImport) resultForMode(now time.Time, coreDataReady, bundleMode bool
 	case f.stuck != "":
 		result.fix, result.needsAction = f.stuckFix, true
 	default:
-		result.fix = "wait; nullify selfhosted logs vulndb-refresh shows the import"
+		target := "vulndb-first-import"
+		if bundleMode {
+			target = "vulndb-bundle"
+		}
+		result.fix = "wait; nullify selfhosted logs " + target + " shows the import"
 	}
 	if !coreDataReady {
 		result.detail += "; dependency (SCA) findings start when the import ends"

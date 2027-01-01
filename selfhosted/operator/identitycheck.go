@@ -173,9 +173,14 @@ func checkCloudIdentities(ctx context.Context, k *kube, values *chartValues, r *
 	}
 }
 
-// manifestModules are the Terraform modules with the output cluster_manifest: the cluster objects that the
-// release needs and the chart does not own.
-var manifestModules = []string{"eks", "aks", "oke", "iks"}
+// moduleManifestSteps maps each Terraform module to the cluster manifest
+// commands that apply cluster objects the chart does not own.
+var moduleManifestSteps = map[string]string{
+	"eks": "; terraform output -raw storage_class_manifest | kubectl apply -f -; kubectl apply -f runtimeclass-gvisor.yaml",
+	"aks": "; terraform output -raw ingress_controllers_manifest | kubectl apply -f -",
+	"oke": "; kubectl apply -f runtimeclass-gvisor.yaml",
+	"iks": "; kubectl apply -f gvisor-installer.yaml -f runtimeclass-gvisor.yaml",
+}
 
 // checkTerraformModule fails when the planned release does not work with the
 // cloud resources of the install until its Terraform module is applied, and
@@ -188,17 +193,14 @@ func checkTerraformModule(ctx context.Context, k *kube, values *chartValues, r *
 	module, _, _ := strings.Cut(used, "-")
 	needed := values.facts.TerraformModuleNeeded
 	if groups := values.Advanced.Jobs.Sandbox.SecurityGroupIDs; used == "" && len(groups) > 0 {
-		r.add(sandboxGroupResult(ctx, k, groups, neededSandboxPorts(values), check))
+		r.add(sandboxGroupResult(ctx, k, groups, neededSandboxPorts(values), needed.Module != "", check))
 		return
 	}
 	if used == "" {
 		module = firstNonEmpty(needed.Module, cloudModule(values))
 	}
 	released := values.facts.TerraformModules[module]
-	manifest := ""
-	if slices.Contains(manifestModules, module) {
-		manifest = "; terraform output -raw cluster_manifest | kubectl apply -f -"
-	}
+	manifest := moduleManifestSteps[module]
 	fix := fmt.Sprintf("nullify selfhosted release download %s unpacks the modules of the release. Copy your variables, backend and state files to its %s module, then run there: "+
 		"terraform init; terraform plan -var-file=nullify.tfvars -out=upgrade.tfplan (use the name of your own variables file: without it, the plan removes the database. Read the plan); "+
 		"terraform apply upgrade.tfplan; terraform output -raw values_overlay > values-infra.yaml%s. "+
@@ -224,8 +226,8 @@ func checkTerraformModule(ctx context.Context, k *kube, values *chartValues, r *
 	}
 }
 
-// cloudModule names the Terraform module of the cloud whose identity the
-// values use.
+// cloudModule names the Terraform module of the cloud whose identity or
+// platform the values use.
 func cloudModule(values *chartValues) string {
 	identity := values.Advanced.WorkloadIdentity
 	switch {
@@ -235,6 +237,10 @@ func cloudModule(values *chartValues) string {
 		return "gke"
 	case identity.Azure.ClientID != "":
 		return "aks"
+	}
+	switch values.Platform {
+	case "eks", "gke", "aks":
+		return values.Platform
 	}
 	return ""
 }

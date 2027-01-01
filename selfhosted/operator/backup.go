@@ -872,6 +872,9 @@ func writePrivate(path string, data []byte) error {
 	if err := os.WriteFile(path, data, fs.FileMode(0o600)); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
+	if err := os.Chmod(path, fs.FileMode(0o600)); err != nil {
+		return fmt.Errorf("chmod %s: %w", path, err)
+	}
 	return nil
 }
 

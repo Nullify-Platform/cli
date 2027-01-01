@@ -49,6 +49,7 @@ var valuesAnswers = append([]valuesAnswer{
 	scalarAnswer("identity-mode", "identity.mode"),
 	scalarAnswer("oidc-issuer", "identity.issuerURL"),
 	scalarAnswer("oidc-client-id", "identity.clientId"),
+	scalarAnswer("google-domain", "identity.requiredClaims.hd"),
 	{flag: "dex-github-org", path: "identity.dex.connectors", read: dexGitHubOrg},
 	{flag: "gitlab-signin-client-id", path: "identity.dex.connectors", read: dexGitLabClientID},
 	scalarAnswer("github-base-url", "github.baseURL"),
@@ -128,15 +129,7 @@ var valuesAnswers = append([]valuesAnswer{
 	scalarAnswer("webhook-host", "exposure.webhooks.host"),
 	scalarAnswer("webhook-ingress-class", "exposure.webhooks.className"),
 	{flag: "webhook-allow-from", path: "exposure.webhooks.allowFrom", read: peerCIDRs("exposure.webhooks.allowFrom")},
-}, append(packageMirrorAnswers(), aiValuesAnswers()...)...)
-
-func packageMirrorAnswers() []valuesAnswer {
-	entries := []valuesAnswer{scalarAnswer("public-github-token-secret", "advanced.scpm.publicGitHubToken.existingSecret")}
-	for _, kind := range packageMirrorKinds {
-		entries = append(entries, scalarAnswer("package-mirror-"+kind.key, "advanced.sbom.packageMirrors."+kind.key))
-	}
-	return entries
-}
+}, aiValuesAnswers()...)
 
 func scalarAnswer(flag, path string) valuesAnswer {
 	return valuesAnswer{flag: flag, path: path, scalar: true, read: func(values map[string]any) (string, bool) {
@@ -509,6 +502,11 @@ func (a *answers) prefillFromValues(values map[string]any) {
 	a.temporalUser, _ = temporalUser.(string)
 	temporalSecret, _ := valuesAt(values, "advanced.temporal.postgresql.existingSecret")
 	a.temporalSecret, _ = temporalSecret.(string)
+	if createBuckets, ok := valuesAt(values, "objectStore.external.createBuckets"); ok {
+		if b, isBool := createBuckets.(bool); isBool {
+			a.storeCreateBuckets = &b
+		}
+	}
 	fields := a.answerFields()
 	for _, entry := range valuesAnswers {
 		value, ok := entry.read(values)

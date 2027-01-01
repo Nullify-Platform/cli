@@ -189,7 +189,9 @@ func vulndataImportCommand(s *settings) *cobra.Command {
 			}
 
 			if apply {
-				log, err := requestVulnDataImport(cmd.Context(), k, result.ID, result.ContentSHA256)
+				ctx, stop := interruptible(cmd.Context())
+				defer stop()
+				log, err := requestVulnDataImport(ctx, k, result.ID, result.ContentSHA256)
 				result.JobLog = log
 				if err != nil {
 					return err
@@ -455,13 +457,25 @@ func requestVulnDataImport(ctx context.Context, k *kube, id, contentDigest strin
 		return "", err
 	}
 	waitErr := waitJob(ctx, k, jobName, vulnDataRequestTimeout)
-	logs, _ := k.kubectlIn(ctx, "logs", "job/"+jobName, "--all-containers", "--tail=50")
+	cleanupCtx := context.WithoutCancel(ctx)
+	var problems []PodProblem
+	if waitErr != nil {
+		var jobPods podList
+		if k.getJSON(cleanupCtx, &jobPods, "pods", "--selector", "job-name="+jobName) == nil {
+			problems = podProblems(cleanupCtx, k, jobPods, 30)
+		}
+	}
+	logs, _ := k.kubectlIn(cleanupCtx, "logs", "job/"+jobName, "--all-containers", "--tail=50")
 	log := strings.TrimSpace(string(redactBundleOutput(logs)))
-	if _, err := k.kubectlIn(context.WithoutCancel(ctx), "delete", "job", jobName, "--ignore-not-found", "--wait=false", "--cascade=background"); err != nil {
+	if _, err := k.kubectlIn(cleanupCtx, "delete", "job", jobName, "--ignore-not-found", "--wait=false", "--cascade=background"); err != nil {
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: delete Job %s: %v\n", jobName, err)
 	}
 	if waitErr != nil {
-		return log, fmt.Errorf("%w; the Job log:\n%s\nFix the cause, then run the same vulndata import command again", waitErr, log)
+		err := fmt.Errorf("%w; the Job log:\n%s\nFix the cause, then run the same vulndata import command again", waitErr, log)
+		if len(problems) > 0 {
+			err = &failedPodsError{err: err, pods: problems}
+		}
+		return log, err
 	}
 	return log, checkVulnDataConfirmation(logs, id, contentDigest)
 }

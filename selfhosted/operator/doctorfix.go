@@ -54,13 +54,16 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 	}
 	if needed[remedyPullSecret] && values != nil && values.Advanced.Images.PullCredentials.Enabled {
 		secret := firstNonEmpty(values.Advanced.Images.PullCredentials.SecretName, name(k.release, "registry"))
-		namespaces := []string{k.namespace}
-		if jobs := values.jobsNamespace(k.namespace); jobs != k.namespace {
-			namespaces = append(namespaces, jobs)
-		}
+		namespaces := pullSecretNamespaces(k.namespace, values.jobsNamespace(k.namespace), values)
 		add(DoctorFix{Name: "pull-secret", Safe: true, Detail: "write new image pull Secrets " + secret + " with a registry login of the licence credential",
 			Command: pullSecretFix}, func(ctx context.Context) error {
-			_, err := s.writePullSecrets(ctx, k, values, secret, namespaces)
+			var extra []extraPullSecret
+			if _, computed, err := installedValues(ctx, k); err == nil {
+				if parsed, err := extraPullSecrets(computed); err == nil {
+					extra = parsed
+				}
+			}
+			_, err := s.writePullSecrets(ctx, k, values, secret, namespaces, extra...)
 			return err
 		})
 	}

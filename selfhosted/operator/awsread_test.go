@@ -9,30 +9,44 @@ import (
 const awsNodes = `{"items":[{"metadata":{"name":"n1","labels":{"topology.kubernetes.io/region":"eu-west-1"}}}]}`
 
 func TestCheckTerraformModuleReadsTheSandboxSecurityGroup(t *testing.T) {
-	rule := func(protocol, port string) string {
+	egressRule := func(protocol, port string) string {
 		return `{"IsEgress":true,"IpProtocol":"` + protocol + `","FromPort":` + port + `,"ToPort":` + port + `,"ReferencedGroupInfo":{"GroupId":"sg-nodes"}}`
 	}
-	dns, api := rule("udp", "53")+","+rule("tcp", "53"), rule("tcp", "8084")
+	ingressRule := func(protocol, port string) string {
+		return `{"IsEgress":false,"IpProtocol":"` + protocol + `","FromPort":` + port + `,"ToPort":` + port + `,"ReferencedGroupInfo":{"GroupId":"sg-nodes"}}`
+	}
+	dns := egressRule("udp", "53") + "," + egressRule("tcp", "53") + "," + egressRule("tcp", "5353")
+	api := egressRule("tcp", "8084")
+	dast := ingressRule("tcp", "62780")
 	for _, tt := range []struct {
-		name, rules string
-		exit        int
-		wantStatus  string
-		wantDetail  string
+		name, rules  string
+		dast         bool
+		neededModule string
+		exit         int
+		wantStatus   string
+		wantDetail   string
 	}{
-		{name: "every port is open", rules: dns + "," + api, wantStatus: statusPass,
-			wantDetail: "security group sg-1 of the sandbox Pods opens udp 53, tcp 53 and tcp 8084 to sg-nodes (read from AWS). Not proved: that this is where the nodes of the cluster are"},
-		{name: "DNS is closed", rules: api, wantStatus: statusFail,
-			wantDetail: "security group sg-1 of the sandbox Pods does not open udp 53, tcp 53 to the cluster (read from AWS), so the sandboxes resolve no name, or do not reach the API or the object store"},
-		{name: "only a public range is open", rules: `{"IsEgress":true,"IpProtocol":"-1","FromPort":-1,"ToPort":-1,"CidrIpv4":"8.0.0.0/7"}`, wantStatus: statusWarn,
-			wantDetail: "security group sg-1 of the sandbox Pods opens udp 53, tcp 53, tcp 8084 only to 8.0.0.0/7 (read from AWS). It is not known if the nodes of the cluster have addresses there"},
-		{name: "a public range opens only some ports", rules: `{"IsEgress":true,"IpProtocol":"tcp","FromPort":0,"ToPort":65535,"CidrIpv4":"8.0.0.0/7"}`, wantStatus: statusFail,
-			wantDetail: "does not open udp 53, tcp 53, tcp 8084 to the cluster"},
-		{name: "the shared range of Pods and nodes", rules: `{"IsEgress":true,"IpProtocol":"-1","FromPort":-1,"ToPort":-1,"CidrIpv4":"100.64.0.0/16"}`, wantStatus: statusPass, wantDetail: "to 100.64.0.0/16"},
-		{name: "a private IPv6 range", rules: `{"IsEgress":true,"IpProtocol":"-1","FromPort":-1,"ToPort":-1,"CidrIpv6":"fd00::/8"}`, wantStatus: statusPass, wantDetail: "to fd00::/8"},
-		{name: "a prefix list", rules: `{"IsEgress":true,"IpProtocol":"-1","FromPort":-1,"ToPort":-1,"PrefixListId":"pl-1"}`, wantStatus: statusWarn, wantDetail: "only to pl-1"},
-		{name: "each IPv6 address", rules: `{"IsEgress":true,"IpProtocol":"-1","FromPort":-1,"ToPort":-1,"CidrIpv6":"::/0"}`, wantStatus: statusWarn, wantDetail: "only to ::/0"},
-		{name: "no such group", wantStatus: statusFail, wantDetail: "AWS returns no rule for security group sg-1 in region eu-west-1"},
-		{name: "no access to AWS", exit: 254, wantStatus: statusWarn, wantDetail: "not known: the values do not say which Terraform module made security group sg-1"},
+		{name: "every port is open", rules: dns + "," + api, neededModule: "eks", wantStatus: statusPass,
+			wantDetail: "security group sg-1 of the sandbox Pods opens udp 53, tcp 53, tcp 5353 and tcp 8084 to sg-nodes (read from AWS). Not proved: that this is where the nodes of the cluster are"},
+		{name: "DAST requires ingress 62780", rules: dns + "," + api, dast: true, neededModule: "eks", wantStatus: statusFail,
+			wantDetail: "does not open ingress tcp 62780 to the cluster"},
+		{name: "DAST passes when ingress 62780 is open", rules: dns + "," + api + "," + dast, dast: true, neededModule: "eks", wantStatus: statusPass,
+			wantDetail: "opens udp 53, tcp 53, tcp 5353, tcp 8084 and ingress tcp 62780 to sg-nodes"},
+		{name: "sandbox resolver 5353 is closed", rules: egressRule("udp", "53") + "," + egressRule("tcp", "53") + "," + api, neededModule: "eks", wantStatus: statusFail,
+			wantDetail: "does not open tcp 5353 to the cluster"},
+		{name: "DNS is closed", rules: api, neededModule: "eks", wantStatus: statusFail,
+			wantDetail: "security group sg-1 of the sandbox Pods does not open udp 53, tcp 53, tcp 5353 to the cluster (read from AWS), so the sandboxes resolve no name, or do not reach the API or the object store"},
+		{name: "only a public range is open", rules: `{"IsEgress":true,"IpProtocol":"-1","FromPort":-1,"ToPort":-1,"CidrIpv4":"8.0.0.0/7"}`, neededModule: "eks", wantStatus: statusWarn,
+			wantDetail: "security group sg-1 of the sandbox Pods opens udp 53, tcp 53, tcp 5353, tcp 8084 only to 8.0.0.0/7 (read from AWS). It is not known if the nodes of the cluster have addresses there"},
+		{name: "a public range opens only some ports", rules: `{"IsEgress":true,"IpProtocol":"tcp","FromPort":0,"ToPort":65535,"CidrIpv4":"8.0.0.0/7"}`, neededModule: "eks", wantStatus: statusFail,
+			wantDetail: "does not open udp 53, tcp 53, tcp 5353, tcp 8084 to the cluster"},
+		{name: "the shared range of Pods and nodes", rules: `{"IsEgress":true,"IpProtocol":"-1","FromPort":-1,"ToPort":-1,"CidrIpv4":"100.64.0.0/16"}`, neededModule: "eks", wantStatus: statusPass, wantDetail: "to 100.64.0.0/16"},
+		{name: "a private IPv6 range", rules: `{"IsEgress":true,"IpProtocol":"-1","FromPort":-1,"ToPort":-1,"CidrIpv6":"fd00::/8"}`, neededModule: "eks", wantStatus: statusPass, wantDetail: "to fd00::/8"},
+		{name: "a prefix list", rules: `{"IsEgress":true,"IpProtocol":"-1","FromPort":-1,"ToPort":-1,"PrefixListId":"pl-1"}`, neededModule: "eks", wantStatus: statusWarn, wantDetail: "only to pl-1"},
+		{name: "each IPv6 address", rules: `{"IsEgress":true,"IpProtocol":"-1","FromPort":-1,"ToPort":-1,"CidrIpv6":"::/0"}`, neededModule: "eks", wantStatus: statusWarn, wantDetail: "only to ::/0"},
+		{name: "no such group", neededModule: "eks", wantStatus: statusFail, wantDetail: "AWS returns no rule for security group sg-1 in region eu-west-1"},
+		{name: "no access to AWS when module required fails", neededModule: "eks", exit: 254, wantStatus: statusFail, wantDetail: "not known: the values do not say which Terraform module made security group sg-1"},
+		{name: "no access to AWS when module not required warns", exit: 254, wantStatus: statusWarn, wantDetail: "not known: the values do not say which Terraform module made security group sg-1"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeTools(t, []response{
@@ -40,8 +54,12 @@ func TestCheckTerraformModuleReadsTheSandboxSecurityGroup(t *testing.T) {
 				{match: "aws ec2 describe-security-group-rules --region eu-west-1 --filters Name=group-id,Values=sg-1*", out: `{"SecurityGroupRules":[` + tt.rules + `]}`, exit: tt.exit, stderr: ""},
 			})
 			values := &chartValues{}
+			values.Features.DAST = tt.dast
 			values.Advanced.Jobs.Sandbox.SecurityGroupIDs = []string{"sg-1"}
-			values.facts.TerraformModuleNeeded.Module, values.facts.TerraformModuleNeeded.Reason = "eks", "the security group of the sandbox Pods does not open port 53"
+			values.facts.TerraformModuleNeeded.Module = tt.neededModule
+			if tt.neededModule != "" {
+				values.facts.TerraformModuleNeeded.Reason = "the security group of the sandbox Pods does not open port 53"
+			}
 			r := &report{table: true}
 
 			checkTerraformModule(t.Context(), testKube(), values, r)
@@ -91,10 +109,10 @@ func TestCheckTerraformModuleNeedsThePortOfTheInReleaseObjectStore(t *testing.T)
 		name, mode, rules      string
 		wantStatus, wantDetail string
 	}{
-		{name: "an external store", mode: "external", rules: ports, wantStatus: statusPass, wantDetail: "opens udp 53, tcp 53 and tcp 8084 to 10.0.0.0/8"},
+		{name: "an external store", mode: "external", rules: ports, wantStatus: statusPass, wantDetail: "opens udp 53, tcp 53, tcp 5353 and tcp 8084 to 10.0.0.0/8"},
 		{name: "no rule for the store", mode: "internal", rules: ports, wantStatus: statusFail, wantDetail: "does not open tcp 9000 to the cluster"},
 		{name: "a rule for the store", mode: "internal", rules: ports + `,{"IsEgress":true,"IpProtocol":"tcp","FromPort":9000,"ToPort":9000,"CidrIpv4":"10.0.0.0/8"}`,
-			wantStatus: statusPass, wantDetail: "opens udp 53, tcp 53, tcp 8084 and tcp 9000 to 10.0.0.0/8"},
+			wantStatus: statusPass, wantDetail: "opens udp 53, tcp 53, tcp 5353, tcp 8084 and tcp 9000 to 10.0.0.0/8"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeTools(t, []response{

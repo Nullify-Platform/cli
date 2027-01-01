@@ -451,32 +451,16 @@ func (f *fakeAuthority) Verify(_ context.Context, req LicenseRequest) (LicenseSu
 	return f.summary, f.err
 }
 
-func TestCheckPublicGitHubToken(t *testing.T) {
-	const enterprise = `{"features":{"scpm":true},"github":{"enabled":true,"baseURL":"https://github.example.com"}`
-	for _, tt := range []struct {
-		name, values string
-		want         []string
-	}{
-		{name: "GitHub Enterprise Server without a token", values: enterprise + `}`, want: []string{statusWarn}},
-		{name: "GitHub Enterprise Server with a token", values: enterprise + `,"advanced":{"scpm":{"publicGitHubToken":{"existingSecret":"public-github"}}}}`, want: []string{statusPass}},
-		{name: "air-gapped", values: enterprise + `,"advanced":{"airGapped":true}}`},
-		{name: "public lookups off", values: enterprise + `,"advanced":{"publicLookups":false}}`},
-		{name: "github.com", values: `{"features":{"scpm":true},"github":{"enabled":true}}`},
-		{name: "supply chain scans off", values: `{"github":{"enabled":true,"baseURL":"https://github.example.com"}}`},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			values, err := decodeValues(mustMap(t, tt.values))
-			require.NoError(t, err)
-			r := &report{table: true}
+func TestCheckSourceControlDoesNotRecommendRemovedSCPMTokenKey(t *testing.T) {
+	values, err := decodeValues(mustMap(t, `{"features":{"scpm":true},"github":{"enabled":true,"baseURL":"https://github.example.com","ownerId":"42"},"advanced":{"tenant":{"provider":"GitHub"}}}`))
+	require.NoError(t, err)
+	r := &report{table: true}
 
-			checkPublicGitHubToken(values, r)
+	checkSourceControl(t.Context(), values, r)
 
-			var got []string
-			for _, result := range r.results {
-				got = append(got, result.status)
-			}
-			require.Equal(t, tt.want, got)
-		})
+	for _, result := range r.results {
+		require.NotContains(t, result.check, "publicGitHubToken")
+		require.NotContains(t, result.fix, "publicGitHubToken")
 	}
 }
 

@@ -39,6 +39,61 @@ func TestReleaseJobsSkipsTheVulnDataImport(t *testing.T) {
 	require.Equal(t, []waitTarget{{ref: "job/nullify-blob-init"}}, jobs)
 }
 
+func TestReleaseJobsSkipsTemporalNamespaceWhenTemporalFrontendIsStopped(t *testing.T) {
+	manifestWithReplicas := func(replicas string) []byte {
+		return []byte(`---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nullify-temporal-frontend
+  labels: {app.kubernetes.io/component: temporal-frontend}
+spec:
+` + replicas + `---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nullify-temporal-namespace-1234567890ab
+  labels: {app.kubernetes.io/component: temporal-namespace}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nullify-blob-init
+  labels: {app.kubernetes.io/component: blob}
+`)
+	}
+
+	stopped, err := releaseJobs(manifestWithReplicas("  replicas: 0\n"))
+	require.NoError(t, err)
+	require.Equal(t, []waitTarget{{ref: "job/nullify-blob-init"}}, stopped)
+
+	running, err := releaseJobs(manifestWithReplicas("  replicas: 1\n"))
+	require.NoError(t, err)
+	require.Equal(t, []waitTarget{
+		{ref: "job/nullify-blob-init"},
+		{ref: "job/nullify-temporal-namespace-1234567890ab"},
+	}, running)
+
+	defaulted, err := releaseJobs(manifestWithReplicas(""))
+	require.NoError(t, err)
+	require.Equal(t, []waitTarget{
+		{ref: "job/nullify-blob-init"},
+		{ref: "job/nullify-temporal-namespace-1234567890ab"},
+	}, defaulted)
+
+	calls := fakeTools(t, []response{
+		{match: "helm * get manifest nullify", out: string(manifestWithReplicas("  replicas: 0\n"))},
+		{match: "helm *"},
+		{match: "kubectl * get job nullify-blob-init --ignore-not-found --output=name", out: "job.batch/nullify-blob-init\n"},
+		{match: "kubectl * get job nullify-blob-init -o json", out: `{"status":{"conditions":[{"type":"Complete","status":"True"}]}}`},
+	})
+	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+	require.NoError(t, k.helmWait(t.Context(), "45m", "install", "nullify", "chart.tgz"))
+	logged := strings.Join(loggedCalls(t, calls), "\n")
+	require.Contains(t, logged, "get job nullify-blob-init")
+	require.NotContains(t, logged, "nullify-temporal-namespace")
+}
+
 func TestHelmWaitDoesNotWaitForTheVulnDataImport(t *testing.T) {
 	calls := fakeTools(t, []response{
 		{match: "helm * get manifest nullify", out: jobsManifest},

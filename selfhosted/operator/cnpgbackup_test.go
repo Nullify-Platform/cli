@@ -171,23 +171,29 @@ func TestAnUpgradeWithoutDumpsNeedsAReadableCNPGCluster(t *testing.T) {
 
 func TestCheckBackupsNamesABackupThatCannotRestoreALostCluster(t *testing.T) {
 	const completed = `{"items":[{"metadata":{"name":"nullify-backup"},"status":{"lastSuccessfulTime":"2026-12-20T02:30:00Z"}}]}`
+	const completedWithKeySecrets = `{"items":[{"metadata":{"name":"nullify-backup","annotations":{"nullify.io/backup-key-secrets":"true"}},"status":{"lastSuccessfulTime":"2026-12-20T02:30:00Z"}}]}`
 	setup := func(key string) string {
 		return `{"data":{"state.json":"` + base64.StdEncoding.EncodeToString([]byte(`{"schema":1}`)) + `","` + key + `":"cGVt"}}`
 	}
 	for _, tt := range []struct {
-		name   string
-		values string
-		setup  string
-		want   []string
+		name         string
+		values       string
+		cronJob      string
+		setup        string
+		want         []string
+		wantNotInFix string
 	}{
 		{name: "no backup of a database in the cluster", values: `{"postgresql":{"mode":"internal"}}`, want: []string{"scheduled backup WARN"}},
 		{name: "no backup of an external database", values: `{"postgresql":{"mode":"external"}}`},
-		{name: "another store and the certificate of setup", values: `{"advanced":{"backup":{"enabled":true,"target":{"endpoint":"https://s3.example"}}}}`, setup: setup(setupRecipientKey), want: []string{"scheduled backup PASS"}},
-		{name: "another store and a certificate in the values", values: `{"advanced":{"backup":{"enabled":true,"recipient":"PEM","target":{"endpoint":"https://s3.example"}}}}`, want: []string{"scheduled backup PASS"}},
-		{name: "the store of the release and no certificate", values: `{"advanced":{"backup":{"enabled":true}}}`, setup: setup("other"), want: []string{"backup store WARN", "backup key Secrets WARN", "scheduled backup PASS"}},
+		{name: "another store and setup cert when CronJob does not export key Secrets", values: `{"advanced":{"backup":{"enabled":true,"target":{"endpoint":"https://s3.example"}}}}`, cronJob: completed, setup: setup(setupRecipientKey), want: []string{"backup key Secrets WARN", "scheduled backup PASS"}, wantNotInFix: "advanced.backup.recipient"},
+		{name: "another store and setup cert when CronJob exports key Secrets", values: `{"advanced":{"backup":{"enabled":true,"target":{"endpoint":"https://s3.example"}}}}`, cronJob: completedWithKeySecrets, setup: setup(setupRecipientKey), want: []string{"scheduled backup PASS"}},
+		{name: "another store and a certificate in the values when CronJob does not export key Secrets", values: `{"advanced":{"backup":{"enabled":true,"recipient":"PEM","target":{"endpoint":"https://s3.example"}}}}`, cronJob: completed, want: []string{"backup key Secrets WARN", "scheduled backup PASS"}, wantNotInFix: "advanced.backup.recipient"},
+		{name: "another store and a certificate in the values when CronJob exports key Secrets", values: `{"advanced":{"backup":{"enabled":true,"recipient":"PEM","target":{"endpoint":"https://s3.example"}}}}`, cronJob: completedWithKeySecrets, want: []string{"scheduled backup PASS"}},
+		{name: "the store of the release and no certificate", values: `{"advanced":{"backup":{"enabled":true}}}`, cronJob: completed, setup: setup("other"), want: []string{"backup store WARN", "backup key Secrets WARN", "scheduled backup PASS"}, wantNotInFix: "advanced.backup.recipient"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			fakeTools(t, []response{{match: "kubectl*get cronjob*", out: completed}, {match: "kubectl*get secret nullify-setup*", out: tt.setup}})
+			cron := firstNonEmpty(tt.cronJob, completed)
+			fakeTools(t, []response{{match: "kubectl*get cronjob*", out: cron}, {match: "kubectl*get secret nullify-setup*", out: tt.setup}})
 			values := &chartValues{}
 			require.NoError(t, json.Unmarshal([]byte(tt.values), values))
 			r := &report{out: new(strings.Builder), table: true}
@@ -197,6 +203,16 @@ func TestCheckBackupsNamesABackupThatCannotRestoreALostCluster(t *testing.T) {
 			var got []string
 			for _, result := range r.results {
 				got = append(got, result.check+" "+result.status)
+				if tt.wantNotInFix != "" {
+					require.NotContains(t, result.fix, tt.wantNotInFix)
+				}
+				if result.check == scheduledBackupCheck && result.status == statusPass {
+					if strings.Contains(tt.cronJob, backupKeySecretsSupported) {
+						require.Contains(t, result.detail, "and holds the key Secrets")
+					} else {
+						require.NotContains(t, result.detail, "and holds the key Secrets")
+					}
+				}
 			}
 			require.Equal(t, tt.want, got)
 		})

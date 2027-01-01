@@ -898,7 +898,7 @@ func TestLostKeysStopNoPod(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := fakeToolsWithInput(t, upgradeResponses(t, runHolder(t, "me@host/run-1"),
 				response{match: "kubectl*get secret nullify-generated*"},
-				response{match: "helm*get manifest*", out: "key: wrapping-key-k1\n"}))
+				response{match: "helm*get manifest*", out: "kind: Deployment\nspec:\n  template:\n    spec:\n      containers:\n        - env:\n            - name: WRAP\n              valueFrom:\n                secretKeyRef:\n                  name: nullify-generated\n                  key: wrapping-key-k1\n"}))
 
 			err := tt.run(t.Context(), testKube())
 

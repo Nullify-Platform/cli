@@ -48,16 +48,25 @@ func TestReleaseBuildEmbedsAKey(t *testing.T) {
 	}
 	keys, err := ReleaseKeys()
 	require.NoError(t, err, "add the release public key to selfhosted/trust/release-keys.pem")
+	releaseKeys := keys.For(PurposeRelease)
+	vulnDataKeys := keys.For(PurposeVulnData)
+	require.NotEmpty(t, releaseKeys, "add a Purpose: release public key to selfhosted/trust/release-keys.pem")
+	require.NotEmpty(t, vulnDataKeys, "add a Purpose: vuln-data public key to selfhosted/trust/release-keys.pem")
 
 	served := os.Getenv("NULLIFY_SERVED_RELEASE_KEY_FINGERPRINT")
 	if served == "" {
 		return
 	}
-	fingerprints := make([]string, 0, len(keys))
-	for _, key := range keys.For(PurposeRelease) {
-		fingerprints = append(fingerprints, key.Fingerprint)
+	releaseFingerprints := make([]string, 0, len(releaseKeys))
+	for _, key := range releaseKeys {
+		releaseFingerprints = append(releaseFingerprints, key.Fingerprint)
 	}
-	require.Contains(t, fingerprints, served, "add the key that GET /v1/release-key serves to selfhosted/trust/release-keys.pem")
+	require.Contains(t, releaseFingerprints, served, "add the key that GET /v1/release-key serves to selfhosted/trust/release-keys.pem")
+	vulnDataFingerprints := make([]string, 0, len(vulnDataKeys))
+	for _, key := range vulnDataKeys {
+		vulnDataFingerprints = append(vulnDataFingerprints, key.Fingerprint)
+	}
+	require.Contains(t, vulnDataFingerprints, served, "add a Purpose: vuln-data block for the served key to selfhosted/trust/release-keys.pem")
 }
 
 func TestParseKeys(t *testing.T) {

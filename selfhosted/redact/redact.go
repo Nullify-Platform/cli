@@ -45,7 +45,7 @@ var (
 	urlUserinfo      = regexp.MustCompile(`://[^/@\s]*@`)
 	slashedPassword  = regexp.MustCompile(`://(\[[^\]\s"'@]*\]|[^\s"'/?#@:]*):([^\s"'/?#]*)[/?#][^\s"']*@`)
 	port             = regexp.MustCompile(`^[0-9]{1,5}$`)
-	knownToken       = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|xox[baprs]-[A-Za-z0-9-]+|sk-(?:proj-)?[A-Za-z0-9_-]{16,}|AKIA[A-Z0-9]{16}|ASIA[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|glpat-[A-Za-z0-9_-]{20,}|fw_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{36}|AIza[0-9A-Za-z_-]{35}|whsec_[A-Za-z0-9]{24,}|pypi-[A-Za-z0-9_-]{50,}|hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_+-]+)\b`)
+	knownToken       = regexp.MustCompile(`\b(?:nlc1_[A-Za-z0-9_-]+|nxa_[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|xox[baprs]-[A-Za-z0-9-]+|sk-(?:proj-)?[A-Za-z0-9_-]{16,}|AKIA[A-Z0-9]{16}|ASIA[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|glpat-[A-Za-z0-9_-]{20,}|glrt-[A-Za-z0-9_-]+|gldt-[A-Za-z0-9_-]+|hvs\.[A-Za-z0-9_-]+|hvb\.[A-Za-z0-9_-]+|lin_api_[A-Za-z0-9_-]+|fw_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{36}|AIza[0-9A-Za-z_-]{35}|whsec_[A-Za-z0-9]{24,}|pypi-[A-Za-z0-9_-]{50,}|hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_+-]+)\b`)
 	chatWebhook      = regexp.MustCompile(webhookStart + `[^\s"'<>\\?#:]+)`)
 	escapedWebhook   = regexp.MustCompile(strings.ReplaceAll(webhookStart, "/", `\\/`) + `(?:\\/|[^\s"'<>\\?#:])+)`)
 	word             = regexp.MustCompile(`[\pL\pN_%+.-]+`)

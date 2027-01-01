@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/nullify-platform/cli/internal/broadcast"
 	"github.com/nullify-platform/cli/internal/gitfirewall"
 )
 
@@ -19,7 +20,9 @@ func TestGitSecretSocket(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
 			batch := pushBatch{Action: pushTriageAction, Version: 1, RequestID: strings.Repeat("a", 32), TenantID: "one", Candidates: []gitfirewall.Evidence{{ID: strings.Repeat("b", 64), Family: "token", Checksum: "inapplicable"}}}
+			var gotOrigin string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotOrigin = r.Header.Get("Origin")
 				cookie, err := r.Cookie("access_token")
 				if err != nil || cookie.Value != "test-only" {
 					t.Error("missing authentication")
@@ -44,7 +47,11 @@ func TestGitSecretSocket(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			results, err := classifyPushBatch(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), "test-only", batch)
+			wantOrigin := broadcast.Origin("nullify.example.com/api")
+			results, err := classifyPushBatch(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), wantOrigin, "test-only", batch)
+			if gotOrigin != wantOrigin {
+				t.Fatalf("Origin = %q, want %q", gotOrigin, wantOrigin)
+			}
 			if tenant == "one" && (err != nil || results[batch.Candidates[0].ID] != "review") {
 				t.Fatalf("missing verdict: %v", err)
 			}

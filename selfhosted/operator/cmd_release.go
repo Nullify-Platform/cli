@@ -558,7 +558,7 @@ func imagesMirrorCommand(s *settings) *cobra.Command {
 				return err
 			}
 			var mirrored []offline.Mirrored
-			if list.Architecture != "" {
+			if info, statErr := os.Stat(filepath.Join(dir, "images")); statErr == nil && info.IsDir() {
 				mirrored, err = offline.MirrorBundle(cmd.Context(), dir, full, skipPaths, target)
 			} else {
 				ch, chErr := s.commandChannel(cmd.Context(), cmd, forOperation)

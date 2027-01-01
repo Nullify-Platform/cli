@@ -476,7 +476,7 @@ func TestVulnDatabaseResult(t *testing.T) {
 			want: checkResult{check: "vulnerability data", status: statusFail, detail: "import_failed: osv: the first import failed 3 times; last error: timeout", fix: fix}},
 		{name: "first import", body: `{"status":"importing","syncers":[{"name":"osv","healthy":false,"importing":true,"error":"no successful sync recorded yet"},{"name":"grype","healthy":true,"data_age":"1h0m0s"}]}`,
 			want: checkResult{check: "vulnerability data", status: statusWarn, detail: "importing: osv: no successful sync recorded yet",
-				fix: "the vulndb-refresh Job imports the data; scans wait for it. Progress: nullify selfhosted vulndata status"}},
+				fix: "the vulndb-first-import Job imports the data; scans wait for it. Progress: nullify selfhosted vulndata status"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -568,9 +568,10 @@ func TestVendorFeedResults(t *testing.T) {
 func TestReleaseNoticeResult(t *testing.T) {
 	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 	const (
-		upgrade = "nullify selfhosted upgrade shows the path to a newer release"
-		refresh = "connected: correct the cause of the failed read, for example the egress to the distribution service, and the daily CronJob vulndb-release-index reads the index again; with offline bundles: import the newest one with nullify selfhosted vulndata import"
-		unknown = "not known whether the release is withdrawn or a newer one has a security fix: "
+		upgrade   = "nullify selfhosted upgrade shows the path to a newer release"
+		refresh   = "correct the cause of the failed read, for example the egress to the distribution service, and the daily CronJob vulndb-release-index reads the index again"
+		firstRead = "the first read comes with the next daily run of the CronJob vulndb-release-index"
+		unknown   = "not known whether the release is withdrawn or a newer one has a security fix: "
 	)
 	tests := []struct {
 		name string
@@ -590,9 +591,9 @@ func TestReleaseNoticeResult(t *testing.T) {
 		{name: "an old index without a notice", body: `{"signature":"verified","read_at":"2026-12-10T04:41:00Z"}`,
 			want: checkResult{status: statusWarn, detail: unknown + "the index is older than 14 days; release index read 2026-12-10T04:41:00Z", fix: refresh}},
 		{name: "not read yet", body: `{"signature":"missing"}`,
-			want: checkResult{status: statusWarn, detail: "not known whether the release is withdrawn or a newer one has a security fix; release index never read", fix: "connected: the first read comes with the next daily run of the CronJob vulndb-release-index; with offline bundles: import one with nullify selfhosted vulndata import"}},
+			want: checkResult{status: statusWarn, detail: "not known whether the release is withdrawn or a newer one has a security fix; release index never read", fix: firstRead}},
 		{name: "not read yet without signature", body: `{}`,
-			want: checkResult{status: statusWarn, detail: "not known whether the release is withdrawn or a newer one has a security fix; release index never read", fix: "connected: the first read comes with the next daily run of the CronJob vulndb-release-index; with offline bundles: import one with nullify selfhosted vulndata import"}},
+			want: checkResult{status: statusWarn, detail: "not known whether the release is withdrawn or a newer one has a security fix; release index never read", fix: firstRead}},
 		{name: "never read", body: `{"signature":"missing","problem":"no route to host"}`,
 			want: checkResult{status: statusWarn, detail: unknown + "no verified release index; release index never read; the last read failed: no route to host", fix: refresh}},
 		{name: "a wrong signature", body: `{"signature":"rejected","read_at":"2026-12-25T04:41:00Z","problem":"it does not verify"}`,

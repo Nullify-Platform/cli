@@ -211,6 +211,14 @@ func (r *setupRun) run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("%w. Check that --license names the file that Nullify sent", err)
 	}
+	if lic.claims.InstallID == "" {
+		hint := &kube{
+			context:   firstNonEmpty(settingFromEnv(s.kubeContext, "K8S_CONTEXT", ""), "<context>"),
+			namespace: settingFromEnv(s.namespace, "K8S_NAMESPACE", "nullify"),
+			release:   settingFromEnv(s.release, "K8S_RELEASE", "nullify"),
+		}
+		return hint.refuseDownloadLicense(lic.claims)
+	}
 	r.lic = lic
 	r.p = newPrompter(r.cmd.InOrStdin(), r.cmd.ErrOrStderr())
 	if err := r.confirmContext(ctx); err != nil {
@@ -277,9 +285,6 @@ func (r *setupRun) run(ctx context.Context) error {
 		r.say("Setup of release %s started earlier%s; it continues from there", r.k.release, failedText(r.state))
 	}
 
-	if err := r.k.refuseDownloadLicense(lic.claims); err != nil {
-		return err
-	}
 	if err := r.prepare(ctx); err != nil {
 		return err
 	}
@@ -679,6 +684,7 @@ func (r *setupRun) prepare(ctx context.Context) error {
 	if r.values, err = plannedRelease(ctx, r.k, options, r.releaseExists); err != nil {
 		return r.refusedValues(ctx, options, err)
 	}
+	r.options = options
 	for _, overlay := range []func(context.Context) (string, error){r.managedPull, r.bundlePlatform, r.olderChartScopes, r.nodePoolsFile, r.limitJobs} {
 		file, err := overlay(ctx)
 		if err != nil {
@@ -790,6 +796,9 @@ func (r *setupRun) bundlePlatform(ctx context.Context) (string, error) {
 	platform, note, err := bundlePlatform(ctx, r.k, m, dir, r.values)
 	if err != nil || platform == "" {
 		return "", err
+	}
+	if !chartSupportsImagePlatform(ctx, r.options.chart) {
+		return "", nil
 	}
 	r.say("%s", note)
 	if platform == r.values.Advanced.Images.Platform {
@@ -1302,6 +1311,11 @@ func (r *setupRun) summary() error {
 	if !values.Advanced.Backup.Enabled {
 		r.say("Backup: the release makes no database backups (advanced.backup.enabled is false). %s", backupAdvice(values.PostgresMode()))
 	}
+	if r.a != nil {
+		if features, _ := r.a.featureValues(); r.a.autofixAutoDisabled(features) {
+			r.say("%s", autofixAutoDisableNotice)
+		}
+	}
 	return nil
 }
 
@@ -1808,7 +1822,7 @@ func (r *setupRun) nextSteps() []string {
 	case len(r.s.values) > 0:
 		steps = append(steps, "Connect your source control system (nullify selfhosted bootstrap prints the webhook URL and the redirect URIs).")
 	case r.a.scm == scmBitbucketDataCenter:
-		steps = append(steps, "Connect Bitbucket Data Center in the web app: Settings, Connectors, Source control connections.")
+		steps = append(steps, "Connect Bitbucket Data Center in the web app: Settings, Source control, Source control connections.")
 	case r.a.needsOIDC():
 		steps = append(steps, r.a.connectSteps(firstNonEmpty(r.result.URL, "the app"))...)
 	case r.a.scm == scmGitLab:

@@ -671,7 +671,7 @@ func checkRehearsal(target, backup *chartValues) error {
 		}
 	}
 
-	if !target.objectStoreInternal() && !backup.objectStoreInternal() && sameHost(target.facts.Blob.Endpoint, backup.facts.Blob.Endpoint) {
+	if !target.objectStoreInternal() && !backup.objectStoreInternal() && sameObjectStoreNamespace(target, backup) {
 		production := slices.Collect(maps.Values(backup.facts.Blob.Buckets))
 		for _, bucket := range slices.Sorted(maps.Values(target.facts.Blob.Buckets)) {
 			if slices.Contains(production, bucket) {
@@ -688,6 +688,29 @@ func checkRehearsal(target, backup *chartValues) error {
 		return fmt.Errorf("%w: the rehearsal would write its PostgreSQL archive to %s of the backup and delete expired backups there. Set postgresql.cloudnativepg.backup.destinationPath to another path in the values file of -f. Nothing changed", ErrOtherInstallation, path)
 	}
 	return nil
+}
+
+func sameObjectStoreNamespace(a, b *chartValues) bool {
+	if sameHost(a.facts.Blob.Endpoint, b.facts.Blob.Endpoint) {
+		return true
+	}
+	nsA, nsB := globalBucketNamespace(a), globalBucketNamespace(b)
+	return nsA != "" && nsA == nsB
+}
+
+func globalBucketNamespace(v *chartValues) string {
+	switch strings.ToLower(v.ObjectStore.External.Provider) {
+	case "s3", "gcs":
+		return strings.ToLower(v.ObjectStore.External.Provider)
+	}
+	host := strings.ToLower(hostOf(v.facts.Blob.Endpoint))
+	switch {
+	case host == "s3.amazonaws.com" || (strings.HasPrefix(host, "s3.") && strings.HasSuffix(host, ".amazonaws.com")) || strings.HasSuffix(host, ".s3.amazonaws.com"):
+		return "s3"
+	case host == "storage.googleapis.com" || strings.HasSuffix(host, ".storage.googleapis.com"):
+		return "gcs"
+	}
+	return ""
 }
 
 // planRehearsal checks the target of a rehearsal against the installation of

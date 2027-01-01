@@ -411,7 +411,7 @@ func TestBackupRecipient(t *testing.T) {
 func TestSetupNeedsConfirmedContext(t *testing.T) {
 	testHome(t)
 	fakeTools(t, []response{{match: "kubectl config current-context", out: "prod-cluster\n"}})
-	license := writeLicenseFile(t, LicenseClaims{})
+	license := writeLicenseFile(t, LicenseClaims{InstallID: "inst-1"})
 	_, _, err := runSelfhosted(t, Options{}, "setup", "--license", license)
 	require.ErrorIs(t, err, ErrNoKubeContext)
 	require.ErrorContains(t, err, "--kube-context prod-cluster")

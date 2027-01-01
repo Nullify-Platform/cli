@@ -232,3 +232,19 @@ func TestVulnDataDownloadLicenseExplicitAndClusterFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestNormalizeVulnDataVersionPreservesBundleAndSnapshotIDs(t *testing.T) {
+	tests := []struct {
+		in, want string
+	}{
+		{"", ""},
+		{"1.42.0", "1.42.0"},
+		{"v1.42.0", "1.42.0"},
+		{"v1.42.0-rc.1", "1.42.0-rc.1"},
+		{"vdb-0123456789abcdef", "vdb-0123456789abcdef"},
+		{"vdbs-0123456789abcdef", "vdbs-0123456789abcdef"},
+	}
+	for _, tt := range tests {
+		require.Equal(t, tt.want, normalizeVulnDataVersion(tt.in), tt.in)
+	}
+}

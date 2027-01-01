@@ -136,5 +136,5 @@ func (b *bundle) alerts(ctx context.Context) {
 		return
 	}
 	b.read = true
-	b.add(path, data)
+	b.add(path, redactSupportBundleOutput(data))
 }

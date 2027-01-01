@@ -1137,18 +1137,22 @@ func uninstallCommand(s *settings) *cobra.Command {
 
 func supportBundleCommand(s *settings) *cobra.Command {
 	var output, since string
-	var full bool
+	var full, includeSandboxLogs bool
 	cmd := &cobra.Command{
 		Use:   "support-bundle",
 		Short: "Write a tar.gz for Nullify support: pod health counts, or with --full the release state and redacted logs",
 		Long: "support-bundle writes the aggregate pod health counts of the release namespace (the default). --full also\n" +
 			"writes the release state, the objects of the release and the last --since of the logs of each pod, with\n" +
-			"credentials redacted and no Secret data. With bundled monitoring it starts a short-lived Pod to add the rule,\n" +
+			"credentials redacted and no Secret data. Sandbox guest pod logs are excluded by default unless\n" +
+			"--include-sandbox-logs is passed. With bundled monitoring it starts a short-lived Pod to add the rule,\n" +
 			"severity and times of the alerts. Read the bundle before you send it.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if !full && cmd.Flags().Changed("since") {
 				return fmt.Errorf("%w: --since needs --full", ErrInvalidOption)
+			}
+			if !full && includeSandboxLogs {
+				return fmt.Errorf("%w: --include-sandbox-logs needs --full", ErrInvalidOption)
 			}
 			k, err := s.kube(cmd)
 			if err != nil {
@@ -1157,7 +1161,7 @@ func supportBundleCommand(s *settings) *cobra.Command {
 			if output == "" {
 				output = "nullify-support-" + time.Now().UTC().Format("20060102T150405Z") + ".tar.gz"
 			}
-			if err := supportBundle(cmd.Context(), k, output, since, !full); err != nil {
+			if err := supportBundleWithOptions(cmd.Context(), k, output, since, !full, includeSandboxLogs); err != nil {
 				return err
 			}
 			return emit(cmd, map[string]any{"file": output, "full": full}, func(io.Writer) error { return nil })
@@ -1166,5 +1170,6 @@ func supportBundleCommand(s *settings) *cobra.Command {
 	cmd.Flags().StringVar(&output, "file", "", "bundle file (default nullify-support-<timestamp>.tar.gz)")
 	cmd.Flags().StringVar(&since, "since", "2h", "with --full, the log window of each pod")
 	cmd.Flags().BoolVar(&full, "full", false, "also write the release state, the objects and the redacted logs of each pod")
+	cmd.Flags().BoolVar(&includeSandboxLogs, "include-sandbox-logs", false, "with --full, also include logs from sandbox guest pods (may contain customer repository output)")
 	return cmd
 }

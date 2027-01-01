@@ -12,7 +12,7 @@ func TestPlatformPresetsResolveLikeTheChart(t *testing.T) {
 	}{
 		{platform: "eks", ingress: "alb", storage: "gp3", sandbox: "gvisor"},
 		{platform: "gke", ingress: "gce-internal", storage: "standard-rwo", sandbox: "gvisor"},
-		{platform: "aks", storage: "managed-csi", sandbox: "kata-vm-isolation"},
+		{platform: "aks", ingress: "nginx-internal", storage: "managed-csi", sandbox: "kata-vm-isolation"},
 		{platform: "oke", ingress: "native-ic-ingress-class", storage: "oci-bv", sandbox: "gvisor"},
 		{platform: "iks", ingress: "private-iks-k8s-nginx", storage: "ibmc-vpc-block-10iops-tier", sandbox: "gvisor"},
 		{platform: "ack", ingress: "nginx", storage: "alicloud-disk-topology-alltype", sandbox: "runv"},

@@ -79,6 +79,12 @@ func TestVendorTokenShapesAreMasked(t *testing.T) {
 		{"stripe restricted key", "using " + "rk_" + "live_" + alnum(24), "rk_" + "live_" + alnum(24)},
 		{"stripe test secret key", "using " + "sk_" + "test_" + alnum(24), "sk_" + "test_" + alnum(24)},
 		{"gitlab personal access token", "clone with " + "glpat-" + alnum(20), "glpat-" + alnum(20)},
+		{"nullify session access token", "token " + "nxa_" + alnum(24), "nxa_" + alnum(24)},
+		{"gitlab runner token", "runner " + "glrt-" + alnum(20), "glrt-" + alnum(20)},
+		{"gitlab deploy token", "deploy " + "gldt-" + alnum(20), "gldt-" + alnum(20)},
+		{"vault service token", "vault " + "hvs." + alnum(24), "hvs." + alnum(24)},
+		{"vault batch token", "vault " + "hvb." + alnum(24), "hvb." + alnum(24)},
+		{"linear api key", "linear " + "lin_api_" + alnum(24), "lin_api_" + alnum(24)},
 		{"fireworks api key", "call fireworks failed: key " + "fw_" + alnum(22) + " rejected", "fw_" + alnum(22)},
 		{"npm token", "//registry.npmjs.org/:_authToken " + "npm_" + alnum(36), "npm_" + alnum(36)},
 		{"google api key", "maps key " + "AIza" + alnum(35), "AIza" + alnum(35)},
@@ -296,6 +302,11 @@ func TestTextMasksMoreCredentials(t *testing.T) {
 	} {
 		require.Equal(t, kept, Text(kept))
 	}
+}
+
+func TestTextMasksNullifyInstallCredentials(t *testing.T) {
+	got := Text("sync failed using nlc1_AbCdEf0123456789_-xyz against billing")
+	require.Equal(t, "sync failed using [REDACTED] against billing", got)
 }
 
 // BenchmarkText has lines of 5 MiB without a space.

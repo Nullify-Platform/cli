@@ -107,6 +107,12 @@ func (e integrationEnv) value(path string) string {
 	return text
 }
 
+func (e integrationEnv) boolValue(path string) bool {
+	value, _ := valueTree{e.computed}.get(path)
+	b, _ := value.(bool)
+	return b
+}
+
 // integrationPlan is what one integration registers, asks and sets.
 type integrationPlan struct {
 	register []string

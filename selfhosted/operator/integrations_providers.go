@@ -199,8 +199,14 @@ func slackManifest(redirect, events, interactivity, scopes string) map[string]an
 	}
 	return map[string]any{
 		"display_information": map[string]any{"name": "Nullify"},
-		"features":            map[string]any{"bot_user": map[string]any{"display_name": "Nullify", "always_online": true}},
-		"oauth_config":        map[string]any{"redirect_urls": []string{redirect}, "scopes": map[string]any{"bot": bot}},
+		"features": map[string]any{
+			"app_home": map[string]any{
+				"messages_tab_enabled":           true,
+				"messages_tab_read_only_enabled": false,
+			},
+			"bot_user": map[string]any{"display_name": "Nullify", "always_online": true},
+		},
+		"oauth_config": map[string]any{"redirect_urls": []string{redirect}, "scopes": map[string]any{"bot": bot}},
 		"settings": map[string]any{
 			"event_subscriptions":    map[string]any{"request_url": events, "bot_events": slackBotEvents},
 			"interactivity":          map[string]any{"is_enabled": true, "request_url": interactivity},
@@ -242,6 +248,22 @@ func gitlabPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error
 	base := strings.TrimSuffix(firstNonEmpty(e.value("advanced.scm.gitlab.baseURL"), "https://gitlab.com"), "/")
 	page := base + "/admin/applications/new"
 	group := e.value("advanced.tenant.gitlab.groupName")
+	if group == "" {
+		if raw, ok := valuesAt(e.computed, "advanced.tenants"); ok {
+			if list, ok := raw.([]any); ok {
+				for _, entry := range list {
+					if m, ok := entry.(map[string]any); ok {
+						if g, ok := valuesAt(m, "gitlab.groupName"); ok {
+							if s, ok := g.(string); ok && strings.TrimSpace(s) != "" {
+								group = strings.TrimSpace(s)
+								break
+							}
+						}
+					}
+				}
+			}
+		}
+	}
 	switch {
 	case group != "":
 		page = base + "/groups/" + group + "/-/settings/applications"
