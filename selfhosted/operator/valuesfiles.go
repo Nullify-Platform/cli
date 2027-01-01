@@ -69,11 +69,13 @@ var valuesAnswers = append([]valuesAnswer{
 	{flag: "scm-cidrs", path: "advanced.scm.bitbucketDataCenter.privateCIDRs", read: listAnswer("advanced.scm.bitbucketDataCenter.privateCIDRs")},
 	{flag: "scm-cidrs", path: "advanced.scm.azureDevOpsServer.privateCIDRs", read: listAnswer("advanced.scm.azureDevOpsServer.privateCIDRs")},
 	{flag: "scm-host", path: "advanced.scm.bitbucketDataCenter.hosts", read: listAnswer("advanced.scm.bitbucketDataCenter.hosts")},
+	{flag: "scm-host", read: serverListSet("advanced.scm.bitbucketDataCenter.privateCIDRs")},
 	scalarAnswer("azure-tenant-id", "advanced.tenant.azureDevOps.tenantId"),
 	scalarAnswer("azure-organization-id", "advanced.tenant.azureDevOps.organizationId"),
 	scalarAnswer("azure-organization-name", "advanced.tenant.azureDevOps.organizationName"),
 	scalarAnswer("azure-devops-client-id", "advanced.scm.azureDevOps.clientId"),
-	{flag: "azure-collection-url", path: "advanced.scm.azureDevOpsServer.hosts", read: setInFiles("advanced.scm.azureDevOpsServer.hosts")},
+	{flag: "azure-collection-url", read: serverListSet("advanced.scm.azureDevOpsServer.hosts")},
+	{flag: "azure-collection-url", read: serverListSet("advanced.scm.azureDevOpsServer.privateCIDRs")},
 	{flag: "scm-cidrs", path: "advanced.networkPolicy.allowedEgressCIDRs", read: setInFiles("advanced.networkPolicy.allowedEgressCIDRs")},
 	{flag: "scm-ca-file", path: "advanced.trust.caConfigMap", read: setInFiles("advanced.trust.caConfigMap")},
 	{flag: "private-cidrs", path: "advanced.networkPolicy.allowedEgressCIDRs", read: setInFiles("advanced.networkPolicy.allowedEgressCIDRs")},
@@ -155,6 +157,14 @@ func setInFiles(path string) func(map[string]any) (string, bool) {
 func ciliumPolicies(values map[string]any) (string, bool) {
 	policies, _ := valuesAt(values, "advanced.networkPolicy.fqdnPolicies")
 	return "", policies == "cilium"
+}
+
+func serverListSet(path string) func(map[string]any) (string, bool) {
+	read := listAnswer(path)
+	return func(values map[string]any) (string, bool) {
+		list, ok := read(values)
+		return "", ok && len(splitList(list)) > 0
+	}
 }
 
 func listAnswer(path string) func(map[string]any) (string, bool) {

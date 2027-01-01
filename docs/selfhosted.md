@@ -119,6 +119,10 @@ two then share one licence, with its limits and its usage.
 5. It prints what it will create and who can reach each address. A row of the checks with the status `PLAN` is an object that is missing and that setup makes before it needs it, such as a Secret of the answers or a key that `secrets init` adds; a missing object that setup does not make stays `WARN` or `FAIL`. Every address stays in your network. Only when GitHub.com or GitLab.com sends webhooks direct is there one public address: the webhook ingress (`--webhook-host`, `exposure.webhooks.host`), which serves only the webhook paths. On aks, oke, ack and onprem, which have no public ingress class, `--webhook-ingress-class` names the internet-facing class (`exposure.webhooks.className`).
 6. With `--apply` it creates the namespace, the Secrets, the licence Secret and the image pull Secret, runs `secrets init`, installs the release and shows the rollout while it waits up to `--timeout` (default 45m) for each workload and release Job, then runs `helm test`, the licence check, doctor (with the checks of health) and the isolation test of the sandboxes. It prints the URL and the next steps. vuln-database is ready only after the first vulnerability data import, which can take more than an hour: setup waits for it only until that import starts, then reports its progress and finishes. Scans wait for the first import; `vulndata status` and `health` show it.
 
+The default `--profile` is `airgapped` for an air-gapped licence and `minimal` otherwise.
+
+For Bitbucket Data Center or Azure DevOps Server, a nonempty `privateCIDRs` list under `advanced.scm.bitbucketDataCenter` or `advanced.scm.azureDevOpsServer` in a values file answers the network question. Setup then skips the host or collection URL prompt. Give `--scm-host` or `--azure-collection-url` to check the server during setup. Connect it in the web app after installation.
+
 With the profile `minimal` and the database in the cluster, setup writes one replica of the api, the sandbox resolver and each Temporal role, for a small cluster. For production, remove `advanced.api.replicas`, `advanced.sandbox.dns.replicas` and `advanced.temporal.bundled.replicas` from the values: the chart then uses two, so a component stays available while a node drains.
 
 #### The GitHub App
@@ -145,7 +149,7 @@ go away. Without the flag it writes the private backup key to
 the file that they use. They only read it. Each run that ends `setup` names the
 key file and the machine that has it. It saves an install profile with the
 context and the identity of the cluster, one for each cluster, namespace and
-release.
+release. If you supply `--dist-url`, setup saves that address in the profile for later commands.
 
 Before the first `--apply`, `setup` keeps the answers in `setup-answers.json`
 in the same folder (mode 0600), so a run after a preview or a failed check does
@@ -550,7 +554,7 @@ release cache that `bundle import` fills is used.
 | --- | --- |
 | `update check [--offline] [--installed <version>]` | Lists the licensed releases newer than the installed release from the signed release index. Nullify can withdraw a release: `install`, `setup`, `upgrade` and `bundle import` then refuse it and print the reason. An install that runs it continues to work: `update check` and `doctor` show a warning, and you can upgrade away from it, roll back and import vulnerability data. |
 | `update notes [--from <v>] [--to <v>] [--offline]` | The release notes, required actions and value changes of each release in the range. |
-| `release download <version> [--bundle [--arch <arch>]] [--dir <dir>] [--no-chart] [--no-infra]` | Downloads and verifies `release.json`, its signature, the notes and the chart. Unpacks the Terraform modules of the release into `<dir>/infra`. An `infra` directory with other content is never changed: then the modules go to `<dir>/infra-<version>`. `--bundle` downloads the offline bundle. A release with one bundle for each architecture needs `--arch amd64` or `--arch arm64`, the architecture of the cluster nodes. A bundle download that stops keeps its data in `<dir>/nullify-<version>-offline.tar.part`; run the same command again to continue at the same byte. |
+| `release download <version> [--bundle --arch <arch>] [--dir <dir>] [--no-chart] [--no-infra]` | Downloads and verifies `release.json`, its signature and the notes. It pulls and verifies the chart unless you give `--no-chart` or `--bundle`. In either case the JSON output omits `chart`. Unpacks the Terraform modules of the release into `<dir>/infra`. An `infra` directory with other content is never changed: then the modules go to `<dir>/infra-<version>`. `--bundle` downloads the offline bundle. With `--bundle`, specify `--arch amd64` or `--arch arm64`, the architecture of the cluster nodes. A bundle download that stops keeps its data in `<dir>/nullify-<version>-offline.tar.part`; run the same command again to continue at the same byte. |
 | `release verify [<version>] [--file <release.json>] [--signature <sig>] [--chart <tgz>]` | Verifies the signature of `release.json` and the SHA-256 of the chart. |
 | `bundle import <tar> [--sha256 <file>] [--signature <sig>] [--dir <dir>] [--no-infra]` | Verifies an offline bundle and puts it in the release cache. Unpacks the Terraform modules as `release download` does. |
 | `images list [--release <v>]` | The images and the chart of a release, by digest. |
@@ -593,6 +597,8 @@ The request body is
 `install_public_key` is standard base64. A token is valid for 30 days.
 
 ### Configuration
+
+When you give `config set --license <file>` a newer licence for the same install, Helm renders the change with the billing and AI settings that licence specifies. The command does not install the licence or switch all network settings. Use `license install` to install the renewal. A saved profile path alone does not select a replacement licence for the render.
 
 `setup`, `install` and `config init --license` follow the AI source of the licence. When the licence takes the models from the Nullify AI gateway, `--ai-providers` is `nullify` (the default; no key) and the tier models are those that the gateway serves; an unknown id is refused with the list. When it allows only your own gateway, `--ai-providers` is `openai-compatible`, `anthropic-compatible`, both, or `off`.
 

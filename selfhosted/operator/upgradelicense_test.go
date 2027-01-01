@@ -46,12 +46,13 @@ func secretJSON(t *testing.T, data map[string]string) string {
 var euGatewayLicense = LicenseClaims{ID: "lic-1", Customer: "acme", Region: "eu", BillingModes: []string{"remote"}, AISource: aiSourceGateway}
 
 // valuesSeenHelm installs a helm that records the content of each values
-// file of a helm upgrade with --timeout in values.seen, before the CLI removes it.
-func valuesSeenHelm(t *testing.T, calls string) string {
+// file of a helm command with flag in values.seen, before the CLI removes it.
+func valuesSeenHelm(t *testing.T, calls, flag string) string {
 	t.Helper()
+	t.Setenv("HELM_RECORD_FLAG", flag)
 	dir := filepath.Dir(calls)
 	script := "#!/usr/bin/env bash\n" +
-		"if [[ \"$*\" == *\" --timeout \"* ]]; then prev=; for a in \"$@\"; do if [[ $prev == --values ]]; then cat \"$a\" >>\"$FAKE_DIR/values.seen\"; printf '\\n---\\n' >>\"$FAKE_DIR/values.seen\"; fi; prev=$a; done; fi\n" +
+		"if [[ \"$*\" == *\" $HELM_RECORD_FLAG \"* ]]; then prev=; for a in \"$@\"; do if [[ $prev == --values ]]; then cat \"$a\" >>\"$FAKE_DIR/values.seen\"; printf '\\n---\\n' >>\"$FAKE_DIR/values.seen\"; fi; prev=$a; done; fi\n" +
 		strings.TrimPrefix(fakeToolWithInput, "#!/usr/bin/env bash\n")
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "helm"), []byte(script), 0o700))
 	return filepath.Join(dir, "values.seen")
@@ -83,7 +84,7 @@ func TestUpgradeWithValuesFilesKeepsTheLicenceSettings(t *testing.T) {
 				responses = append(responses, response{match: "kubectl*get secret nullify-setup*", out: setupSecretJSON(t, tt.setup)})
 			}
 			calls := fakeToolsWithInput(t, responses)
-			seen := valuesSeenHelm(t, calls)
+			seen := valuesSeenHelm(t, calls, "--timeout")
 			root := &cobra.Command{Use: "nullify", SilenceUsage: true, SilenceErrors: true}
 			root.AddCommand(New(Options{}))
 			root.SetOut(new(bytes.Buffer))
@@ -107,6 +108,46 @@ func TestUpgradeWithValuesFilesKeepsTheLicenceSettings(t *testing.T) {
 			var got map[string]any
 			require.NoError(t, yaml.Unmarshal([]byte(documents[1]), &got))
 			require.Equal(t, tt.wantValue, got)
+		})
+	}
+}
+
+func TestConfigSetAndUnsetLicenseValues(t *testing.T) {
+	connected := LicenseClaims{InstallID: "install-a", Connectivity: "connected", BillingModes: []string{"remote"}}
+	offline := LicenseClaims{InstallID: "install-a", Connectivity: "airgapped"}
+	for _, tt := range []struct {
+		name     string
+		command  string
+		key      string
+		current  LicenseClaims
+		target   LicenseClaims
+		wantMode string
+	}{
+		{"connected to air-gapped", "set", "observability.mode=off", connected, offline, "offline"},
+		{"air-gapped to connected", "set", "observability.mode=off", offline, connected, "remote"},
+		{"unset keeps the installed settings", "unset", "observability.mode", connected, offline, "remote"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			tt.current.ID, tt.target.ID = "lic-1", "lic-2"
+			file := writeLicenseFile(t, tt.target)
+			responses := []response{
+				{match: "kubectl*get secret nullify-license *", out: licenseSecretJSON(t, tt.current)},
+				{match: "helm*--dry-run=client*", exit: 1, stderr: "render stopped"},
+			}
+			calls := fakeToolsWithInput(t, append(responses, healthyRelease(t, "{}")...))
+			seen := valuesSeenHelm(t, calls, "--dry-run=client")
+
+			_, _, err := runSelfhosted(t, Options{}, "--kube-context", "prod", "config", tt.command, tt.key, "--chart", "/chart", "--license", file)
+
+			require.ErrorContains(t, err, "render stopped")
+			raw, err := os.ReadFile(seen)
+			require.NoError(t, err)
+			documents := strings.Split(strings.TrimSpace(string(raw)), "\n---")
+			require.Len(t, documents, 3)
+			var overlay map[string]any
+			require.NoError(t, yaml.Unmarshal([]byte(documents[1]), &overlay))
+			require.Equal(t, tt.wantMode, stringAt(overlay, "billing", "mode"))
 		})
 	}
 }

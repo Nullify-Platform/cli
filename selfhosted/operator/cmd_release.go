@@ -55,12 +55,12 @@ func releaseDownloadCommand(s *settings) *cobra.Command {
 		Use:   "download <version>",
 		Short: "Download release.json, its notes, chart and Terraform modules, and check their signatures and digests",
 		Long: "download gets release.json of the version with the licence credential, checks it against the signed release\n" +
-			"index and the release key, gets the release notes, catalog and migrations bundle it pins, and pulls the chart\n" +
+			"index and the release key, gets the release notes, catalog and migrations bundle it pins, and by default pulls the chart\n" +
 			"by digest, into ~/.nullify/selfhosted/releases/<version>/. It unpacks the Terraform modules of the release\n" +
 			"into <dir>/infra. It never changes an infra directory that has other content, for example your edits or the\n" +
 			"modules of an earlier release: then the modules go to <dir>/infra-<version>, for you to compare.\n" +
-			"--bundle also downloads the offline bundle (air-gapped licences) of --arch into --dir, for nullify selfhosted\n" +
-			"bundle import on the air-gapped side. A bundle download that stops keeps its data in <dir>/<name>.part, and the same\n" +
+			"For air-gapped licences, --bundle downloads the offline bundle for --arch into --dir and skips the separate chart pull.\n" +
+			"Run nullify selfhosted bundle import on the air-gapped side. An interrupted download keeps <dir>/<name>.part. The same\n" +
 			"command continues it.",
 		Example: "  nullify selfhosted release download 1.4.0 --license nullify-license.json\n" +
 			"  nullify selfhosted release download 1.4.0 --bundle --arch amd64 --dir bundles --license nullify-license.json\n" +
@@ -85,7 +85,7 @@ func releaseDownloadCommand(s *settings) *cobra.Command {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "nullify selfhosted: warning: %v\n", err)
 			}
 			result := releaseFiles(downloaded.Manifest, downloaded.Dir)
-			if !noChart {
+			if !noChart && !withBundle {
 				if result.Chart, err = ch.FetchChart(cmd.Context(), downloaded.Manifest); err != nil {
 					return err
 				}
@@ -111,7 +111,7 @@ func releaseDownloadCommand(s *settings) *cobra.Command {
 			return emit(cmd, result, func(w io.Writer) error { return printReleaseFiles(w, "downloaded and verified", result) })
 		},
 	}
-	cmd.Flags().BoolVar(&withBundle, "bundle", false, "also download the offline bundle with its SHA-256 and signature")
+	cmd.Flags().BoolVar(&withBundle, "bundle", false, "download the offline bundle with its SHA-256 and signature and skip the separate chart pull")
 	cmd.Flags().StringVar(&architecture, "arch", "", "with --bundle, the architecture of the cluster nodes: amd64 or arm64")
 	cmd.Flags().StringVar(&dir, "dir", ".", "directory for infra, and for the offline bundle with --bundle")
 	cmd.Flags().BoolVar(&noChart, "no-chart", false, "do not pull the chart")

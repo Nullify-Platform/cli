@@ -421,10 +421,26 @@ func (s *settings) distributionClient(lic parsedLicense, values *chartValues, pu
 	if err != nil {
 		return nil, err
 	}
-	if region := strings.ToLower(strings.TrimSpace(lic.claims.RegionValue())); region == "eu" || region == "us" {
-		client.PreferRegistryReplica = true
-	}
+	client.PreferRegistryReplica = preferRegistryReplica(lic.claims, values)
 	return client, nil
+}
+
+// preferRegistryReplica reports whether distribution should mint credentials
+// for the regional ECR replica (eu-central-1 or us-east-1) instead of the
+// primary AU registry (ap-southeast-2). When the release values already pin a
+// managed pull registry, match its ECR region so Helm/GitOps releases using
+// the chart default registry do not fail ExpectedRegistry validation.
+func preferRegistryReplica(claims LicenseClaims, values *chartValues) bool {
+	if values != nil {
+		if expected := strings.TrimSpace(values.managedPullRegistry()); expected != "" {
+			if match := ecrRegistry.FindStringSubmatch(strings.ToLower(expected)); match != nil {
+				return match[1] == "eu-central-1" || match[1] == "us-east-1"
+			}
+			return false
+		}
+	}
+	region := strings.ToLower(strings.TrimSpace(claims.RegionValue()))
+	return region == "eu" || region == "us"
 }
 
 func (s *settings) distributionOptions() DistributionOptions {

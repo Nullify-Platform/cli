@@ -835,4 +835,21 @@ func TestDistributionClientPolicy(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("matches managed pull registry region when release values set it", func(t *testing.T) {
+		euValues := &chartValues{}
+		euValues.Advanced.Images.PullCredentials.Enabled = true
+		euValues.Advanced.Images.Registry = "123456789012.dkr.ecr.eu-central-1.amazonaws.com/nullify"
+		auValues := &chartValues{}
+		auValues.Advanced.Images.PullCredentials.Enabled = true
+		auValues.Advanced.Images.Registry = "123456789012.dkr.ecr.ap-southeast-2.amazonaws.com/nullify"
+
+		euClient, err := (&settings{}).distributionClient(parsedLicense{bundle: bundle, claims: connected}, euValues, 0)
+		require.NoError(t, err)
+		require.True(t, euClient.PreferRegistryReplica)
+
+		auClient, err := (&settings{}).distributionClient(parsedLicense{bundle: bundle, claims: connected}, auValues, 0)
+		require.NoError(t, err)
+		require.False(t, auClient.PreferRegistryReplica)
+	})
 }

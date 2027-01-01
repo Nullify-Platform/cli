@@ -473,6 +473,10 @@ func (a *answers) questions() []question {
 		aiDefault = aiKinds[aiOpenAICompatible].name
 	}
 
+	profileFallback := "minimal"
+	if a.airgapped() {
+		profileFallback = string(ConnectivityAirgapped)
+	}
 	qs := []question{
 		{field: &a.platform, flag: "platform", prompt: "Platform of the cluster", choices: platforms,
 			usage: "eks, gke, aks, oke, iks, ack, openshift or onprem (nullify selfhosted setup detects it): the defaults of the ingress class, storage class, sandbox runtime class and workload identity"},
@@ -482,8 +486,8 @@ func (a *answers) questions() []question {
 				"an admin connects each Bitbucket and Azure DevOps in the web app after the install"},
 		{field: &a.sandboxDNSIP, flag: "sandbox-dns-ip", prompt: "Fixed ClusterIP of the sandbox DNS resolver (empty: the cluster assigns one)", optional: true,
 			usage: "optional fixed ClusterIP of the sandbox DNS resolver, a free IP address of the Service CIDR; required only with Firecracker sandboxes (advanced.sandbox.runtime firecracker)", flagOnly: true},
-		{field: &a.profile, flag: "profile", prompt: "Profile", choices: scaffoldProfiles, fallback: "minimal",
-			usage: "minimal (internal PostgreSQL and object store, one replica of each component), production (your PostgreSQL and object store) or airgapped"},
+		{field: &a.profile, flag: "profile", prompt: "Profile", choices: scaffoldProfiles, fallback: profileFallback,
+			usage: "defaults to airgapped for an air-gapped licence, otherwise minimal. Choose minimal (internal PostgreSQL and object store, one replica of each component), production (your PostgreSQL and object store) or airgapped"},
 		{field: &a.domain, flag: "domain", prompt: "Base DNS name (the app and the API at <domain>, the object store at blob.<domain>)"},
 		{field: &a.webhooks, flag: "webhooks", prompt: "Webhooks of GitHub and the other git servers", choices: webhookModes, fallback: a.webhooksDefault(),
 			usage: "direct (the git servers send webhooks to the install; GitHub.com and GitLab.com reach a public webhook ingress of its own, --webhook-host) " +
@@ -608,7 +612,7 @@ func (a *answers) questions() []question {
 			question{field: &a.bitbucketWorkspaceID, flag: "bitbucket-workspace-id", prompt: "Workspace id of the tenant: a stable id that you choose (letters, digits and dashes; the tenant is Bitbucket-<id>)"},
 			question{field: &a.bitbucketWorkspaceName, flag: "bitbucket-workspace-name", prompt: "Display name of the tenant", fallback: a.bitbucketWorkspaceID},
 			question{field: &a.scmHosts, flag: "scm-host", prompt: "Host name of the Bitbucket Data Center server",
-				usage: "host name of the Bitbucket Data Center server, or a comma-separated list; the sandboxes clone from these hosts, and an administrator can connect only them"},
+				usage: "host name of the Bitbucket Data Center server, or a comma-separated list, for the setup connectivity check"},
 			question{field: &a.scmCIDRs, flag: "scm-cidrs", prompt: "Private CIDRs of the Bitbucket Data Center server, comma-separated (RFC 1918, /16 or narrower)",
 				usage: "CIDRs of the source control server in your network, comma-separated (Bitbucket Data Center and Azure DevOps Server: RFC 1918, /16 or narrower)"},
 			question{field: &a.scmCAFile, flag: "scm-ca-file", prompt: "PEM file of the CA that signed the server certificate (empty: a public CA)", optional: true,
@@ -2462,7 +2466,7 @@ func (a *answers) connectSteps(app string) []string {
 	connect := map[string]string{
 		scmBitbucketCloud:    "Bitbucket Cloud: after the install, install the Bitbucket Connect app from " + a.webhookOrigin(app) + "/api/core/bitbucket/descriptor for workspace " + a.bitbucketWorkspaceName + ", then verify the connection",
 		scmAzureDevOps:       "Azure DevOps: add the Entra app " + a.azureDevOpsClientID + " to the organization " + a.azureOrganizationName + ". After the install, connect the organization",
-		scmAzureDevOpsServer: "Azure DevOps Server: after the install, connect the collection " + a.azureCollectionURL + " with a personal access token",
+		scmAzureDevOpsServer: "Azure DevOps Server: after the install, connect the collection " + firstNonEmpty(a.azureCollectionURL, a.azureOrganizationName, "of your organization") + " with a personal access token",
 	}[a.scm]
 	steps := []string{connect + " in the web app, as " + firstNonEmpty(a.adminEmail, "an administrator") + ": Settings, Connectors, Source control connections."}
 	if a.scm == scmAzureDevOpsServer {
