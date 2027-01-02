@@ -338,11 +338,12 @@ func (c *Checker) CheckManager(ctx context.Context, pkgs []Package, manager stri
 }
 
 // keepPrivateNames stops the lookup of versions on the public registry for an ecosystem that also uses another source,
-// because any package of it can be private.
+// because any package of it can be private. A requirements file that was not read can name another source.
 func keepPrivateNames(pkgs []Package) {
 	private := map[Ecosystem]bool{}
 	for _, p := range pkgs {
-		private[p.Ecosystem] = private[p.Ecosystem] || p.Problem == problemSourceChanged || p.Problem == problemOtherSource
+		private[p.Ecosystem] = private[p.Ecosystem] || p.Problem == problemSourceChanged || p.Problem == problemOtherSource ||
+			p.Ecosystem == EcosystemPyPI && p.Problem == problemInputs
 	}
 	for i, p := range pkgs {
 		if private[p.Ecosystem] && p.Problem == "" && p.Version == "" && p.Ecosystem != EcosystemBrew {
