@@ -80,6 +80,7 @@ func (s *scan) installInputs(in install, script string) []Package {
 		}
 	}
 	var out []Package
+	included := requirements{seen: map[string]bool{}}
 	for _, file := range files {
 		if !filepath.IsLocal(file) || !IsManifest(file) {
 			return append(out, unknown)
@@ -93,8 +94,8 @@ func (s *scan) installInputs(in install, script string) []Package {
 		if !ok {
 			return append(out, unknown)
 		}
-		included := requirements{seen: map[string]bool{}}
 		if kindOf(file) == manifestRequirements {
+			included.lines, included.unread = nil, false
 			s.includeRequirements(root, filepath.Join(rel, file), data, false, &included)
 			data = included.lines
 		}
@@ -112,12 +113,12 @@ func (s *scan) installInputs(in install, script string) []Package {
 				}
 			}
 		}
-		included.limit(deps, in.constrained)
 		out = append(out, deps...)
 		if included.unread {
 			out = append(out, Package{Ecosystem: EcosystemPyPI, Name: sourceName(file), Problem: problemSourceChanged})
 		}
 	}
+	included.limit(out, in.constrained)
 	if pins, ok := s.lockedPins(root, rel, in); ok {
 		out = append(withoutPins(out, pins, frozenInstall(in.tool, in.args)), pins...)
 	}
@@ -126,6 +127,9 @@ func (s *scan) installInputs(in install, script string) []Package {
 	}
 	return out
 }
+
+// requirementName is the name at the start of a requirement, which a version, an extra, a marker or an @ URL follows.
+var requirementName = regexp.MustCompile(`^([A-Za-z0-9][\w.-]*)\s*(?:$|[\[<>=!~;@(])`)
 
 var requirementsInclude = regexp.MustCompile(`^(-r|--requirement|-c|--constraint)[\s=]*(\S.*)$`)
 
@@ -178,25 +182,40 @@ func (s *scan) includeRequirements(root *os.Root, path string, data []byte, cons
 	}
 }
 
-// limit gives each package with no exact version the version of its constraint. A package whose constraint is not an
+// limit gives each package with no exact version the version of its constraint. A package whose constraint is not one
 // exact version, or can be in a file that was not read, has a version that only the package manager knows.
 func (r *requirements) limit(pkgs []Package, unknown bool) {
-	limits := map[string][]Package{}
-	for _, p := range requirementsDeps(string(r.constraints)) {
-		name := normalizeLockPyPIName(p.Name)
-		limits[name] = append(limits[name], p)
+	limits := map[string]string{}
+	unknown = unknown || r.unreadConstraint
+	for line := range strings.SplitSeq(string(r.constraints), "\n") {
+		line = strings.TrimSpace(stripComment(line))
+		if line == "" {
+			continue
+		}
+		m := requirementName.FindStringSubmatch(line)
+		if m == nil {
+			unknown = true
+			continue
+		}
+		name, version := normalizeLockPyPIName(m[1]), ""
+		if p := requirementsDeps(line); len(p) == 1 && p[0].Problem == "" && !strings.Contains(line, ";") {
+			version = p[0].Version
+		}
+		if before, ok := limits[name]; ok && before != version {
+			version = ""
+		}
+		limits[name] = version
 	}
 	for i, p := range pkgs {
 		if p.Ecosystem != EcosystemPyPI || p.Version != "" || p.Problem != "" {
 			continue
 		}
-		found := limits[normalizeLockPyPIName(p.Name)]
-		switch {
-		case unknown || r.unreadConstraint || len(found) > 1 || len(found) == 1 && found[0].Version == "":
+		version, limited := limits[normalizeLockPyPIName(p.Name)]
+		if unknown || limited && version == "" {
 			pkgs[i].Problem = problemNoVersion
-		case len(found) == 1:
-			pkgs[i].Version = found[0].Version
+			continue
 		}
+		pkgs[i].Version = version
 	}
 }
 

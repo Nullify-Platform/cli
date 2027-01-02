@@ -1457,7 +1457,7 @@ func parseInstall(words []string) (install, bool) {
 				name, value, hasValue = "-w", a[2:], true
 			}
 			if !hasValue && len(name) > 2 && name[1] != '-' && (contains(in.sources, name[:2]) ||
-				in.eco == EcosystemPyPI && name[:2] == "-r" || in.eco == EcosystemConda && name[:2] == "-f" ||
+				in.eco == EcosystemPyPI && (name[:2] == "-r" || name[:2] == "-c") || in.eco == EcosystemConda && name[:2] == "-f" ||
 				(in.eco == EcosystemNPM || tool == "poetry") && name[:2] == "-C") {
 				name, value, hasValue = name[:2], name[2:], true
 			}

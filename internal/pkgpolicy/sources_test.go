@@ -73,6 +73,8 @@ func TestPrivateNamesStayPrivate(t *testing.T) {
 		{name: "an index in an included requirements file", command: "pip install -r requirements.txt", files: map[string]string{"requirements.txt": "-r deps/base.txt\ncorp-lib\n", "deps/base.txt": "--index-url https://pypi.acme.test/simple\n"}},
 		{name: "an index in a constraints file", command: "pip install -r requirements.txt", files: map[string]string{"requirements.txt": "-c limits.txt\ncorp-lib\n", "limits.txt": "--extra-index-url=https://pypi.acme.test/simple\nother==1.0\n"}},
 		{name: "a constraints file on the command line", command: "pip install corp-lib -c limits.txt"},
+		{name: "a constraints file attached to its flag", command: "pip install -climits.txt corp-lib"},
+		{name: "a constraint of another requirements file", command: "pip install -r requirements-a.txt -r requirements-b.txt", files: map[string]string{"requirements-a.txt": "-c limits.txt\n", "limits.txt": "corp-lib @ git+https://git.acme.test/corp-lib@abc\n", "requirements-b.txt": "corp-lib\n"}},
 		{name: "a constraint that is a range", command: "pip install -r requirements.txt", files: map[string]string{"requirements.txt": "-c limits.txt\ncorp-lib\n", "limits.txt": "corp_lib<2\n"}},
 		{name: "a constraints file that is missing", command: "pip install -r requirements.txt", files: map[string]string{"requirements.txt": "-c limits.txt\ncorp-lib\n"}},
 		{name: "a file that is a constraints file first", command: "pip install -r requirements.txt", files: map[string]string{"requirements.txt": "-c base.txt\n-r base.txt\n", "base.txt": "corp-lib\n"}},

@@ -456,6 +456,12 @@ func TestConstraintsSetTheCheckedVersion(t *testing.T) {
 		{name: "the file is included before it is a constraint", files: map[string]string{"requirements.txt": "-r limits.txt\n-c limits.txt\n", "limits.txt": "foo==1.2.3\n"}, want: []string{"foo 1.2.3 "}},
 		{name: "a constraint in an included file", files: map[string]string{"requirements.txt": "-r base.txt\nfoo\n", "base.txt": "-c limits.txt\n", "limits.txt": "foo==1.2.3\n"}, want: []string{"foo 1.2.3 "}},
 		{name: "a constraint that is a range", files: map[string]string{"requirements.txt": "-c limits.txt\nfoo\nbar\n", "limits.txt": "foo<2\n"}, want: []string{"bar  ", "foo  " + problemNoVersion}},
+		{name: "a constraint with an address", files: map[string]string{"requirements.txt": "-c limits.txt\nfoo\nbar\n", "limits.txt": "foo @ git+https://git.acme.test/foo@abc\n"}, want: []string{"bar  ", "foo  " + problemNoVersion}},
+		{name: "a constraint with no name", files: map[string]string{"requirements.txt": "-c limits.txt\nfoo\n", "limits.txt": "git+https://git.acme.test/foo@abc\n"}, want: []string{"foo  " + problemNoVersion}},
+		{name: "a constraint with a marker", files: map[string]string{"requirements.txt": "-c limits.txt\nfoo\n", "limits.txt": "foo==1.2.3; python_version < \"3.9\"\n"}, want: []string{"foo  " + problemNoVersion}},
+		{name: "the same constraint two times", files: map[string]string{"requirements.txt": "-c limits.txt\nfoo\n", "limits.txt": "foo==1.2.3\nfoo[x]==1.2.3\n"}, want: []string{"foo 1.2.3 "}},
+		{name: "two different constraints", files: map[string]string{"requirements.txt": "-c limits.txt\nfoo\n", "limits.txt": "foo==1.2.3\nfoo==1.2.4\n"}, want: []string{"foo  " + problemNoVersion}},
+		{name: "a requirement with hashes", files: map[string]string{"requirements.txt": "foo==1.2.3 \\\n    --hash=sha256:aa \\\n    --hash=sha256:bb\n"}, want: []string{"foo 1.2.3 "}},
 		{name: "a constraint on the web", files: map[string]string{"requirements.txt": "-c https://example.test/limits.txt\nfoo\nbar==1.0\n"}, want: []string{"bar 1.0 ", "foo  " + problemNoVersion}},
 	}
 	for _, tt := range tests {
