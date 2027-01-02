@@ -1,0 +1,22 @@
+name: nullify
+title: Nullify
+type: remote
+description: View your Nullify workspace, repositories and existing security findings
+  with OAuth.
+icon: https://cdn.prod.website-files.com/6a32267a2a63b990b90b10a2/6add89205893794869816b2f_symbol-onyx.png
+remote:
+  transport_type: streamable-http
+  url: https://mcp.nullify.ai/mcp
+oauth:
+  providers:
+  - provider: nullify
+    secret: nullify.personal_access_token
+    env: NULLIFY_PERSONAL_ACCESS_TOKEN
+metadata:
+  category: security
+  tags:
+  - security
+  - product-security
+  - developer-tools
+  - remote
+tools: []
