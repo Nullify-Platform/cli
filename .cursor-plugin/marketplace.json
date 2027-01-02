@@ -1,0 +1,15 @@
+{
+  "name": "nullify-cli",
+  "owner": { "name": "Nullify", "email": "support@nullify.ai" },
+  "metadata": {
+    "description": "Nullify integrations for Cursor",
+    "version": "1.0.0"
+  },
+  "plugins": [
+    {
+      "name": "nullify",
+      "source": "./integrations/cursor",
+      "description": "View your Nullify workspaces, repositories and existing findings in Cursor."
+    }
+  ]
+}
