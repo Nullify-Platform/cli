@@ -14,3 +14,4 @@
 - Git aliases, `-c` settings and `--git-dir` work in the launcher, and the commit or push still gets the check.
 - Agent hooks no longer refuse a command because its shell syntax cannot be read.
 - A commit that adds a large binary file is checked faster.
+- `pip install -r` also checks the packages of the requirements files that the file includes.

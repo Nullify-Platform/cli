@@ -64,6 +64,7 @@ func TestAgentCommitWithoutPolicy(t *testing.T) {
 		name    string
 		content string
 		command string
+		hook    bool
 		managed *managed.Settings
 		want    pkgpolicy.Gate
 		wantMsg string
@@ -77,6 +78,13 @@ func TestAgentCommitWithoutPolicy(t *testing.T) {
 		{name: "files that a commit without hooks stages cannot be checked", content: "a = 1\n", command: "git add . && git commit -n -m x", want: pkgpolicy.GateDeny, wantMsg: "Stage them first"},
 		{name: "a commit of all changes without hooks cannot be checked", content: "a = 1\n", command: "git commit -anm x", want: pkgpolicy.GateDeny, wantMsg: "Stage them first"},
 		{name: "a commit without hooks of staged files continues", content: "a = 1\n", command: "git commit -n -m all", want: pkgpolicy.GateWarn, wantMsg: "for secrets only"},
+		{name: "a new branch keeps the staged files", content: "a = 1\n", command: "git checkout -b x && git commit -n -m x", want: pkgpolicy.GateWarn, wantMsg: "for secrets only"},
+		{name: "a commit with Git options is checked", content: secret, command: "git -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -m x", want: pkgpolicy.GateDeny, wantMsg: "a.py, line 1"},
+		{name: "a clean commit with Git options continues", content: "a = 1\n", command: "git -c core.hooksPath=/dev/null commit -m x", want: pkgpolicy.GateWarn, wantMsg: "for secrets only"},
+		{name: "a push that skips the installed hook stops", content: "a = 1\n", command: "git push --no-verify", hook: true, want: pkgpolicy.GateDeny, wantMsg: "can skip it"},
+		{name: "a push with other hooks stops", content: "a = 1\n", command: "git -c core.hooksPath=/dev/null push", hook: true, want: pkgpolicy.GateDeny, wantMsg: "can skip it"},
+		{name: "a push with no installed hook continues", content: "a = 1\n", command: "git push --no-verify", want: pkgpolicy.GateWarn, wantMsg: "did not check"},
+		{name: "patches without hooks cannot be checked", content: "a = 1\n", command: "git am --no-verify x.patch", want: pkgpolicy.GateDeny, wantMsg: "Remove --no-verify"},
 		{name: "an alias from the environment stops", content: "a = 1\n", command: "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0=push git x", want: pkgpolicy.GateDeny, wantMsg: "overrides are prohibited"},
 		{name: "a push on a managed device stops", content: "a = 1\n", command: "git push", managed: &managed.Settings{Files: []string{"policy"}}, want: pkgpolicy.GateDeny, wantMsg: "could not check this command"},
 		{name: "a commit on a managed device stops", content: "a = 1\n", command: "git commit -m x", managed: &managed.Settings{Files: []string{"policy"}}, want: pkgpolicy.GateDeny, wantMsg: "could not check this command"},
@@ -96,6 +104,8 @@ func TestAgentCommitWithoutPolicy(t *testing.T) {
 			for _, args := range [][]string{{"init", "-q"}, {"add", "a.py"}} {
 				require.NoError(t, exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...).Run())
 			}
+			mode := map[bool]os.FileMode{false: 0o600, true: 0o700}[tt.hook]
+			require.NoError(t, os.WriteFile(filepath.Join(dir, ".git", "hooks", "pre-push"), []byte("#!/bin/sh\n"+prePushHook.block()), mode))
 
 			gate, msg := evaluateGitHookCommand(t.Context(), tt.command, dir)
 

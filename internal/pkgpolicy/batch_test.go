@@ -33,7 +33,7 @@ func TestCheckManagerAsksForAllPackagesAtOnce(t *testing.T) {
 			want: map[string]Status{"lodash": StatusAllowed, "evil": StatusBlocked, "example.org/evil": StatusBlocked, "example.org/fine": StatusUnchecked, "git": StatusUnverified}},
 		{name: "a server with no batch route", batchStatus: http.StatusNotFound, wantBatch: 1, wantSingle: 4,
 			want: map[string]Status{"lodash": StatusAllowed, "evil": StatusBlocked, "example.org/evil": StatusBlocked, "example.org/fine": StatusUnchecked, "git": StatusUnverified}},
-		{name: "a server in trouble gets one probe, not a request for each package", batchStatus: http.StatusInternalServerError, wantBatch: 1, wantSingle: 1,
+		{name: "a server in trouble gets one more try and one probe, not a request for each package", batchStatus: http.StatusInternalServerError, wantBatch: 2, wantSingle: 1,
 			want: map[string]Status{"lodash": StatusUnchecked, "evil": StatusUnchecked, "example.org/evil": StatusUnchecked, "example.org/fine": StatusUnchecked, "git": StatusUnverified}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -148,9 +148,15 @@ func (a APIExplainer) ExplainBatch(ctx context.Context, pkgs []Package) ([]Batch
 	var out struct {
 		Results []BatchAnswer `json:"results"`
 	}
-	err = c.DoJSON(ctx, http.MethodPost, "/pkgfirewall/exception-requests/explain-batch", nil, in, &out)
-
+	post := func() error {
+		return c.DoJSON(ctx, http.MethodPost, "/pkgfirewall/exception-requests/explain-batch", nil, in, &out)
+	}
+	err = post()
 	var apiErr *apierror.APIError
+	if errors.As(err, &apiErr) && apiErr.StatusCode >= http.StatusInternalServerError {
+		apiErr, err = nil, post()
+	}
+
 	switch {
 	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound && apiErr.ContextReason() == disabledReason:
 		return nil, ErrNoPolicy

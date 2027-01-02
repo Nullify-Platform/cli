@@ -1470,7 +1470,7 @@ func parseInstall(words []string) (install, bool) {
 				i++
 			}
 			switch {
-			case tool == "go" && name == "-C", tool == "npm" && name == "--prefix",
+			case tool == "go" && name == "-C", tool == "npm" && (name == "--prefix" || name == "-C"),
 				tool == "pnpm" && (name == "--dir" || name == "-C"),
 				(tool == "yarn" || tool == "bun") && name == "--cwd",
 				tool == "uv" && (name == "--directory" || name == "--project"),

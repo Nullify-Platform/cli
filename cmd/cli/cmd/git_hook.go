@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/nullify-platform/cli/internal/agenthook"
@@ -116,12 +117,17 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 	}
 	for _, gitArgs := range gitCalls {
 		call, err := parseGitInvocation(gitArgs[1:])
+		shim := personal && isGitShim(gitArgs[0])
+		overridden := personal && call.overridden && (shim || call.command == "commit" || call.command == "push")
+		if overridden {
+			call, err = call.withOverrides(), nil
+		}
 		if err != nil {
 			return pkgpolicy.GateDeny, "Developer firewall blocked this command: " + chat.SafeLine(err.Error())
 		}
-		op := operation{dir: call.pushDir, executable: gitArgs[0]}
+		op := operation{dir: call.pushDir, executable: gitArgs[0], skipsHooks: overridden && !shim}
 		if rest, skipped := withoutNoVerify(call.command, call.args); skipped && personal {
-			call.args, op.skipsHooks = rest, !isGitShim(gitArgs[0])
+			call.args, op.skipsHooks = rest, !shim
 		}
 		if !filepath.IsAbs(op.dir) {
 			op.dir = filepath.Join(cwd, op.dir)
@@ -134,10 +140,13 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 				return pkgpolicy.GateDeny, "Developer firewall blocked this command: " + chat.SafeLine(err.Error())
 			}
 			if op.skipsHooks && (staged || commitStages(call.args)) {
-				return pkgpolicy.GateDeny, "The Developer firewall cannot check files that this command stages and commits at once without hooks. Stage them first, or remove --no-verify"
+				return pkgpolicy.GateDeny, "The Developer firewall cannot check files that this command stages and commits at once without hooks. Stage them first, or remove the option that skips the hooks"
 			}
 			commits = append(commits, op)
 		case "merge", "cherry-pick", "rebase", "am":
+			if op.skipsHooks && call.command == "am" {
+				return pkgpolicy.GateDeny, "The Developer firewall cannot check the patches that this command commits without hooks. Remove --no-verify"
+			}
 			if err := parseNoVerifyOnly(call.command, call.args); err != nil {
 				return pkgpolicy.GateDeny, "Developer firewall blocked this command: " + chat.SafeLine(err.Error())
 			}
@@ -154,8 +163,14 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 				op.target = extractSubcommandPushTarget(call.command, call.args)
 				pushes = append(pushes, op)
 			}
-		case "add", "rm", "mv", "apply", "checkout", "restore", "reset", "stash":
+		case "add", "rm", "mv", "apply", "restore":
 			staged = true
+		case "checkout":
+			newBranch := slices.ContainsFunc(call.args, func(a string) bool { return slices.Contains([]string{"-b", "-B", "--orphan"}, a) })
+			staged = staged || !newBranch
+		case "stash":
+			staged = staged || slices.Contains([]string{"pop", "apply", "branch"}, gitSubcommand(call.args))
+		case "reset":
 		default:
 			unknown = unknown || !builtinGitCommands[call.command]
 		}
@@ -169,6 +184,15 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 	}
 	ctx, cancel := context.WithTimeout(ctx, hookDeadline)
 	defer cancel()
+	bin, err := checkedGitBinary()
+	if err != nil {
+		return pkgpolicy.GateDeny, chat.SafeLine(err.Error())
+	}
+	for _, op := range pushes {
+		if op.skipsHooks && gitPushRouted(ctx, bin, op.dir, op.executable) {
+			return pkgpolicy.GateDeny, "The Nullify hook checks the outgoing commits of this repository, and this command can skip it. Remove --no-verify and the options that change the Git configuration or the repository"
+		}
+	}
 	policyTimeout := hookDeadline
 	if personal {
 		policyTimeout = personalPolicyTimeout
@@ -186,10 +210,6 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 	}
 	client := authCtx.APIClient()
 
-	bin, err := checkedGitBinary()
-	if err != nil {
-		return pkgpolicy.GateDeny, chat.SafeLine(err.Error())
-	}
 	ctx = gitfirewall.WithNativeGit(ctx, bin)
 	var warnings []string
 	for _, op := range pushes {
@@ -198,9 +218,6 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 			return pkgpolicy.GateDeny, formatGitHookDecision("push", d)
 		}
 		routed := gitPushRouted(ctx, bin, op.dir, op.executable)
-		if routed && op.skipsHooks {
-			return pkgpolicy.GateDeny, "The Nullify hook checks the outgoing commits of this repository, and --no-verify skips it. Remove --no-verify"
-		}
 		if !routed && personal {
 			warnings = append(warnings, "Nullify did not check the outgoing commits. Run 'nullify firewall setup' to check each push")
 		}

@@ -38,12 +38,15 @@ func parseGitInvocation(args []string) (gitInvocation, error) {
 	var call gitInvocation
 	unsafePush := false
 	unsafeCommit := false
-	commandLineAlias := false
+	commandLineAlias, execPath := false, false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if !strings.HasPrefix(arg, "-") {
 			call.prefix, call.command, call.args = args[:i], arg, args[i+1:]
 			call.overridden = true
+			if execPath {
+				return call, usageError("unsupported Git global option")
+			}
 			if commandLineAlias {
 				return call, usageError("use a native Git command name instead of a command-line alias")
 			}
@@ -113,7 +116,7 @@ func parseGitInvocation(args []string) (gitInvocation, error) {
 			unsafeCommit = true
 		case "-v", "--version", "-h", "--help", "--exec-path", "--html-path", "--man-path", "--info-path", "--list-cmds":
 			if attached && key == "--exec-path" {
-				unsafePush, unsafeCommit = true, true
+				execPath = true
 				continue
 			}
 			if attached && key != "--list-cmds" {

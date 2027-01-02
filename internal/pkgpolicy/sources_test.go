@@ -70,9 +70,14 @@ func TestPrivateNamesStayPrivate(t *testing.T) {
 	}{
 		{name: "a public project asks the registry", command: "pip install -r requirements.txt", files: map[string]string{"requirements.txt": "corp-lib\n"}, want: []string{"/pypi/corp-lib/json"}},
 		{name: "an index in the requirements file", command: "pip install -r requirements.txt", files: map[string]string{"requirements.txt": "--index-url https://pypi.acme.test/simple\ncorp-lib\n"}},
+		{name: "an index in an included requirements file", command: "pip install -r requirements.txt", files: map[string]string{"requirements.txt": "-r deps/base.txt\ncorp-lib\n", "deps/base.txt": "--index-url https://pypi.acme.test/simple\n"}},
+		{name: "an index in a constraints file", command: "pip install -r requirements.txt", files: map[string]string{"requirements.txt": "-c limits.txt\ncorp-lib\n", "limits.txt": "--extra-index-url=https://pypi.acme.test/simple\nother==1.0\n"}},
+		{name: "an included requirements file that is missing", command: "pip install -r requirements.txt", files: map[string]string{"requirements.txt": "-r base.txt\ncorp-lib\n"}},
+		{name: "included requirements files are checked too", command: "pip install -r requirements.txt", files: map[string]string{"requirements.txt": "-r deps/base.txt\n", "deps/base.txt": "-r ../requirements.txt\ncorp-lib\n"}, want: []string{"/pypi/corp-lib/json"}},
 		{name: "a source in the Pipfile", command: "pipenv install", files: map[string]string{"Pipfile": "[[source]]\nurl = \"https://pypi.acme.test/simple\"\nname = \"acme\"\n\n[packages]\ncorp-lib = \"*\"\n"}},
 		{name: "a registry of another folder", command: "npm --prefix web install", files: map[string]string{"web/package.json": `{"dependencies":{"corp-lib":"*"}}`, "web/.npmrc": private}},
 		{name: "a named package in another folder", command: "npm --prefix web install corp-lib", files: map[string]string{"web/.npmrc": private}},
+		{name: "a folder in the short form", command: "npm -C web install corp-lib", files: map[string]string{"web/.npmrc": private}},
 		{name: "a folder that is not known", command: "npm --prefix $DIR install corp-lib"},
 	}
 	for _, tt := range tests {

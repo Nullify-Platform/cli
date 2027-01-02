@@ -215,7 +215,7 @@ func checkGitPush(ctx context.Context, cmd *cobra.Command, destination string) e
 		}
 		return reviewGitUpdates(ctx, cmd, updates)
 	}
-	if !managedSettings.Present() && approval == (gitfirewall.Approval{}) {
+	if (!managedSettings.Present() || folder && !managedPush()) && approval == (gitfirewall.Approval{}) {
 		_, _, err := gitPolicyWithin(ctx, personalPushTimeout(folder))
 		switch {
 		case err != nil && folder:
@@ -729,6 +729,9 @@ func launchNativeGit(ctx context.Context, cmd *cobra.Command, args []string, sel
 	case "lfs", "subtree":
 		if gitSubcommand(call.args) == "push" {
 			dir = call.pushDir
+			if overridden && call.command == "lfs" {
+				return runUncheckedGit(ctx, cmd, bin, args, errors.New("Git LFS runs no hook, and an option can change its destination"))
+			}
 			if !personal && usesMachineToken() {
 				return authError("checked pushes require 'nullify auth login'. Remove any API token from the environment")
 			}

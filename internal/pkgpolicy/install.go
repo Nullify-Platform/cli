@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -91,6 +92,10 @@ func (s *scan) installInputs(in install, script string) []Package {
 		if !ok {
 			return append(out, unknown)
 		}
+		complete := true
+		if kindOf(file) == manifestRequirements {
+			data, complete = s.includeRequirements(root, filepath.Join(rel, file), data, map[string]bool{})
+		}
 		deps, err := ManifestChanges(file, nil, data)
 		if err != nil {
 			return append(out, unknown)
@@ -106,6 +111,9 @@ func (s *scan) installInputs(in install, script string) []Package {
 			}
 		}
 		out = append(out, deps...)
+		if !complete {
+			out = append(out, Package{Ecosystem: EcosystemPyPI, Name: sourceName(file), Problem: problemSourceChanged})
+		}
 	}
 	if pins, ok := s.lockedPins(root, rel, in); ok {
 		out = append(withoutPins(out, pins, frozenInstall(in.tool, in.args)), pins...)
@@ -114,6 +122,46 @@ func (s *scan) installInputs(in install, script string) []Package {
 		return []Package{unknown}
 	}
 	return out
+}
+
+var requirementsInclude = regexp.MustCompile(`^(-r|--requirement|-c|--constraint)[\s=]*(\S.*)$`)
+
+// includeRequirements puts the lines of the files that a requirements file includes in its place, as pip does. A
+// constraints file adds only its options, because it installs nothing. complete is false when an included requirements
+// file cannot be read, because that file can name a private index.
+func (s *scan) includeRequirements(root *os.Root, path string, data []byte, seen map[string]bool) (out []byte, complete bool) {
+	seen[path] = true
+	complete = true
+	for line := range strings.SplitSeq(strings.ReplaceAll(string(data), "\\\n", " "), "\n") {
+		m := requirementsInclude.FindStringSubmatch(strings.TrimSpace(stripComment(line)))
+		if m == nil {
+			out = append(out, line+"\n"...)
+			continue
+		}
+		next := filepath.Join(filepath.Dir(path), strings.TrimSpace(m[2]))
+		if seen[next] {
+			continue
+		}
+		var text []byte
+		ok := filepath.IsLocal(next) && !strings.Contains(m[2], "://")
+		if ok {
+			text, ok = s.readInput(root, next, maxInstallBytes)
+		}
+		constraint := strings.HasPrefix(m[1], "-c") || m[1] == "--constraint"
+		if !ok {
+			out, complete = append(out, line+"\n"...), complete && constraint
+			continue
+		}
+
+		text, nested := s.includeRequirements(root, next, text, seen)
+		complete = complete && (nested || constraint)
+		for added := range strings.SplitSeq(string(text), "\n") {
+			if !constraint || strings.HasPrefix(strings.TrimSpace(added), "-") {
+				out = append(out, added+"\n"...)
+			}
+		}
+	}
+	return out, complete
 }
 
 // readInput reads a regular file. limit bounds the bytes of all the files read so far and of this one.
