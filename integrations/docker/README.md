@@ -11,16 +11,21 @@ Creating a profile alone does not authorize the connection.
 
 ## Create a test profile
 
-Start in this directory on macOS or Linux. Check `docker mcp profile list` and
-choose a new ID if `nullify-review` already exists. Use a new file name if you
-already have a Nullify configuration.
+Start in this directory on macOS or Linux. Check `docker mcp profile list`.
+Choose an unused ID for `profile_id` and keep this shell open through cleanup.
+The commands stop before importing if the profile directory already exists.
+If any step fails, stop and check what was created before retrying.
 
 ```sh
-mkdir -p "$HOME/.docker/mcp/catalogs"
-cp -n nullify.yaml "$HOME/.docker/mcp/catalogs/nullify.yaml"
-docker mcp profile create --id nullify-review --name "Nullify review" \
-  --server "file://$HOME/.docker/mcp/catalogs/nullify.yaml"
-docker mcp profile show nullify-review
+profile_id=nullify-review
+catalogs="$HOME/.docker/mcp/catalogs"
+profile_dir="$catalogs/$profile_id"
+mkdir -p "$catalogs" &&
+  mkdir "$profile_dir" &&
+  cp nullify.yaml "$profile_dir/nullify.yaml" &&
+  docker mcp profile create --id "$profile_id" --name "Nullify review" \
+    --server "file://$profile_dir/nullify.yaml" &&
+  docker mcp profile show "$profile_id"
 ```
 
 Check that the profile contains one server named `nullify` and that its
@@ -42,13 +47,16 @@ and the names Docker uses for credentials. Keep credentials out of the file.
 
 ## Remove the profile
 
-Verify the ID and remove only the profile you created. This deletes its saved
-settings. Remove the copied YAML file if you created it for this test.
+Revoke the authorization separately before removing the profile. Verify the
+ID and remove only the profile you created. This deletes its saved settings.
 
 ```sh
-docker mcp profile remove nullify-review
-docker mcp profile list
+docker mcp profile remove "$profile_id" &&
+  docker mcp profile list
 ```
+
+Confirm the profile is gone. If setup created `$profile_dir`, remove only
+the copied `nullify.yaml` inside it and then remove the empty directory.
 
 See [Docker's CLI guide](https://docs.docker.com/ai/mcp-catalog-and-toolkit/cli/)
 for profile management and client configuration.
