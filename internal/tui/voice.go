@@ -44,12 +44,12 @@ func (m model) voiceConsentPending() bool {
 func (m model) voiceStatus() string {
 	if m.voice.cancel != nil {
 		if m.voice.review != nil {
-			return "Mic live · F7 stop · F6 review"
+			return "Mic live · Alt+V stop · Ctrl+Space review"
 		}
-		return m.voice.status + " · F7 stop"
+		return m.voice.status + " · Alt+V stop"
 	}
 	if m.voiceConsentPending() {
-		return "F8 · send mic to Nullify"
+		return "/voice start or F8 · send mic to Nullify"
 	}
 	return ""
 }
@@ -93,7 +93,7 @@ func (m model) toggleVoice() (model, tea.Cmd) {
 	}
 
 	m.voice.armedUntil = m.now().Add(12 * time.Second)
-	return m.voiceLine("Voice", "Press F8 within 12 seconds or enter /voice start to send microphone audio to Nullify and play replies aloud. Use headphones. F7 stops.")
+	return m.voiceLine("Voice", "Enter /voice start or press F8 within 12 seconds to send microphone audio to Nullify and play replies aloud. Use headphones. Alt+V stops.")
 }
 
 func (m *model) stopVoice() {

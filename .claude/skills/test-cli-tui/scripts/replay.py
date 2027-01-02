@@ -1122,8 +1122,8 @@ async def discovery(t, fixture):
     ]
     assert len(fixture.sent) == sent
 
-    await t.key("F6")
-    await t.expect("F5 agents")
+    await t.key("Control+Space")
+    await t.expect("Alt+F agents")
     await t.submit("Which jobs are running?")
     await t.expect("Build is running.")
     assert "running" in fixture.agent_reads
@@ -1142,7 +1142,7 @@ async def discovery(t, fixture):
     await t.key("Escape")
     await t.expect("Ask Nullify")
     await t.paste("ordinary draft")
-    await t.key("F6")
+    t.send("\x1b[32;6u")
     await t.resize(42, 10)
     await t.expect("No change made.")
     await t.paste("assistant draft")
@@ -1152,15 +1152,24 @@ async def discovery(t, fixture):
     await t.expect("❯ ordinary draft")
     await t.key("F6")
     await t.expect("assistant draft")
-    await t.key("F7")
-    await t.expect("F8 · send mic")
+    await t.key("Alt+v")
+    await t.expect("/voice start or F8")
+    await t.shot("assistant-microphone")
     await t.key("Escape")
     await t.expect("F8 · send mic", absent=True)
     await t.expect("❯ ordinary draft")
     await t.resize(90, 22)
     await t.key("F6")
-    await t.key("F5")
+    await t.key("Alt+f")
     await t.expect("Build")
+    await t.expect("RUNNING")
+    await t.shot("assistant-fleet")
+    await t.key("Escape")
+    await t.expect("❯ ordinary draft")
+    await t.key("Control+Space")
+    await t.expect("assistant draft")
+    await t.key("Control+u")
+    await t.submit("/agents")
     await t.expect("RUNNING")
     assert len(fixture.sent) == sent and len(fixture.assistant_requests) == 4
 

@@ -34,11 +34,11 @@ For `/search`, the replay opens a vault excerpt, checks page numbers and cycles 
 
 For `/repo`, click Repo context on the welcome screen and open a project. Check that this uses only the repository lookup and context request. Select a linked account to inspect its network summary, resize to 48×13 and open the coverage row. Check that Esc restores the selection, a denied account leaves the list usable and `/network` reads just the requested account. No chat message or scan should be sent.
 
-For Assistant, open F6 from the network panel and check that a synthetic model lists running agents. Decline its follow-up pause request. Check that the fixture receives no writes. Verify the two independent drafts after resizing to 42×10, cancel the first F7 microphone prompt and use F5 to inspect the running job. No microphone or live model is required.
+For Assistant, press Ctrl+Space from the network panel and check that a synthetic model lists running agents. Decline its follow-up pause request. Check that the fixture receives no writes. Send the Ctrl+Shift+Space terminal sequence, resize to 42×10 and verify both drafts. Reopen with F6, cancel the Alt+V microphone prompt and use Alt+F and `/agents` to inspect the running job. No microphone or live model is required.
 
 The default candidate is `./bin/cli`. Append `--binary /path/to/candidate` to select another build. Append `--baseline /path/to/old/cli` to capture the same action-items question in an earlier build before exercising the candidate. Use a separate worktree or saved executable for the baseline.
 
-Read the printed `bin/tui/run-*/` path. A successful candidate produces 41 PNGs, matching terminal text files and `PASS terminal replay`. A baseline adds `before.png` and its text. If a running scenario fails, inspect `failure.png`, `failure.txt` and the assertion. An initial posture error is intentional and exercises recovery.
+Read the printed `bin/tui/run-*/` path. A successful candidate produces 43 PNGs, matching terminal text files and `PASS terminal replay`. A baseline adds `before.png` and its text. If a running scenario fails, inspect `failure.png`, `failure.txt` and the assertion. An initial posture error is intentional and exercises recovery.
 
 ## Add a scenario
 

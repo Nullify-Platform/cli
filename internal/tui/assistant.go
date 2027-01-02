@@ -140,7 +140,7 @@ func runAssistant(m model, args string) (model, tea.Cmd) {
 			m.drawer = assistantDrawer{}
 			return m, m.println("Microphone off. Assistant conversation cleared.")
 		case "voice":
-			m.setHint("Stop live voice with F7 before dictating.")
+			m.setHint("Stop live voice with Alt+V before dictating.")
 			return m, nil
 		}
 		return m.sendVoiceText(prompt)

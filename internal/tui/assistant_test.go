@@ -239,7 +239,7 @@ func TestAssistantPromptEntry(t *testing.T) {
 			opts.Assistant = runner
 			m := newModel(t.Context(), opts, &backgroundWork{})
 			m.width, m.height = 100, 30
-			require.Contains(t, m.footerView(), "F6 Assistant")
+			require.Contains(t, m.footerView(), assistantKeys()+" Assistant")
 			var next tea.Model
 			if entry == "F6" {
 				next, _ = m.handleKey(tea.KeyPressMsg{Code: tea.KeyF6})
@@ -397,4 +397,74 @@ func TestLinkedAgentBroadcastRequiresLinkedTab(t *testing.T) {
 	m = next.(model)
 	require.Equal(t, []FleetAgent{linked}, m.filteredFleetAgents())
 	require.Equal(t, []FleetAgent{linked}, m.filteredRunningRemoteFleetAgents())
+}
+
+func TestAssistantClientShortcuts(t *testing.T) {
+	for _, mod := range []tea.KeyMod{tea.ModCtrl, tea.ModCtrl | tea.ModShift, tea.ModSuper | tea.ModShift, tea.ModMeta | tea.ModShift, tea.ModCtrl | tea.ModShift | tea.ModCapsLock} {
+		k := tea.KeyPressMsg{Code: tea.KeySpace, Mod: mod}
+		t.Run(k.String(), func(t *testing.T) {
+			opts := chatOnly(t)
+			opts.Assistant = &testVoiceRunner{}
+			m := newModel(t.Context(), opts, &backgroundWork{})
+			m.input.SetValue("pending chat")
+			m = m.openInfo(newPager("Status", []string{"Build"}))
+			original := m.info
+			press := func(key tea.KeyPressMsg) {
+				next, _ := m.Update(key)
+				m = next.(model)
+			}
+			press(k)
+			require.True(t, m.assistantVisible())
+			require.True(t, m.View().KeyboardEnhancements.ReportEventTypes)
+			m.drawer.input.SetValue("pending question")
+			repeat := k
+			repeat.IsRepeat = true
+			press(repeat)
+			require.True(t, m.voiceConsentPending())
+			press(repeat)
+			require.Nil(t, m.voice.cancel)
+			require.True(t, m.assistantVisible())
+			press(tea.KeyPressMsg{Code: tea.KeyEsc})
+			require.False(t, m.voiceConsentPending())
+			require.Same(t, original, m.info)
+			require.Equal(t, "pending chat", m.input.Value())
+			press(k)
+			require.Equal(t, "pending question", m.drawer.input.Value())
+			press(k)
+			require.Equal(t, mod&tea.ModShift == 0, m.assistantVisible())
+			m.closeAssistant()
+			m = m.closeInfo()
+			m = m.openInfo(newConfirm("Continue?", nil, "yes", "no", nil))
+			press(k)
+			press(repeat)
+			require.False(t, m.assistantVisible())
+			require.False(t, m.voiceConsentPending())
+			require.Equal(t, confirmNo, m.info.choice)
+		})
+	}
+}
+
+func TestAssistantPlainSpaceAndVoice(t *testing.T) {
+	opts := chatOnly(t)
+	opts.Assistant = &testVoiceRunner{}
+	m := newModel(t.Context(), opts, &backgroundWork{})
+	press := func(key tea.KeyPressMsg) {
+		next, _ := m.Update(key)
+		m = next.(model)
+	}
+	press(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+	require.Equal(t, " ", m.input.Value())
+	require.False(t, m.assistantVisible())
+	press(tea.KeyPressMsg{Code: tea.KeySpace, Mod: tea.ModCtrl})
+	m.drawer.input.SetValue("do not send")
+	voice := tea.KeyPressMsg{Code: 'v', Mod: tea.ModAlt}
+	press(voice)
+	press(voice)
+	require.True(t, m.voiceConsentPending())
+	require.Nil(t, m.voice.cancel)
+	press(tea.KeyPressMsg{Code: tea.KeyF8})
+	require.NotNil(t, m.voice.cancel)
+	press(voice)
+	require.Nil(t, m.voice.cancel)
+	require.Equal(t, "do not send", m.drawer.input.Value())
 }

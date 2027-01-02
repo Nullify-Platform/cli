@@ -123,6 +123,14 @@ func (m model) editAssistant(msg tea.Msg) (model, tea.Cmd) {
 	return m, cmd
 }
 
+func (m model) assistantFleet() (model, tea.Cmd) {
+	m.closeAssistant()
+	if m.info != nil && m.info.kind == infoFleet {
+		return m, nil
+	}
+	return m.openFleetOverlay()
+}
+
 func (m model) assistantKey(k tea.KeyPressMsg, quiet bool) (model, tea.Cmd) {
 	key := k.String()
 	if m.assistant != nil && m.assistant.confirm != nil {
@@ -156,12 +164,8 @@ func (m model) assistantKey(k tea.KeyPressMsg, quiet bool) (model, tea.Cmd) {
 			m.closeAssistant()
 		}
 		return m, nil
-	case "f5":
-		m.closeAssistant()
-		if m.info != nil && m.info.kind == infoFleet {
-			return m, nil
-		}
-		return m.openFleetOverlay()
+	case "f5", "alt+f":
+		return m.assistantFleet()
 	case "pgup", "pgdown":
 		lines, space := m.assistantHistory()
 		delta := max(1, space-1)
@@ -185,13 +189,16 @@ func (m model) assistantKey(k tea.KeyPressMsg, quiet bool) (model, tea.Cmd) {
 		}
 		m.drawer.input.Reset()
 		m.hint = ""
+		if text == "/agents" {
+			return m.assistantFleet()
+		}
 		if meetingInvocation(text) {
 			return runMeeting(m, "")
 		}
 		if strings.HasPrefix(text, "/assistant ") || strings.HasPrefix(text, "/talk ") {
 			name, sub, _ := strings.Cut(text, " ")
 			if strings.EqualFold(strings.TrimSpace(sub), "voice") {
-				m.setHint("Use F7 for voice or dictate from the main prompt")
+				m.setHint("Use /voice for voice or dictate from the main prompt")
 				m.drawer.input.SetValue(name + " voice")
 				return m, nil
 			}
@@ -281,19 +288,19 @@ func (m model) assistantView() string {
 }
 
 func (m model) assistantFooter(width int) string {
-	text := "Enter send · F5 agents · F7 voice · Esc hide"
-	if width >= 70 {
+	text := "Enter send · Alt+F agents · Alt+V voice · Esc hide"
+	if width >= 74 {
 		text += " · PgUp/PgDn history"
 	}
-	if width < 48 {
-		text = "F5 agents · F7 voice · Esc hide"
+	if width < 54 {
+		text = "Alt+F agents · Alt+V voice · Esc hide"
 	}
 	if m.assistant != nil {
 		text = "Ctrl+C stop · Esc hide"
 	}
 	if m.assistant != nil && m.assistant.confirm != nil {
 		if m.voice.cancel != nil {
-			return ansi.Truncate("  Mic live · F7 stop · Review required", width, "…")
+			return ansi.Truncate("  Mic live · Alt+V stop · Review required", width, "…")
 		}
 		return ansi.Truncate("  Review required", width, "…")
 	}

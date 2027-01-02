@@ -276,8 +276,10 @@ You can type and edit a prompt while the full-screen chat connects in the backgr
 
 ### Talk and dictate
 
-In the full-screen chat, press **F6** from the prompt, a list, or a detail
-view. You can also enter `/assistant` or `/talk`. Type a question and
+In full-screen chat, press **Cmd+Shift+Space** on Mac or **Ctrl+Shift+Space**
+on Windows and Linux to open Assistant from a prompt, list or detail view.
+If your terminal intercepts the shortcut or drops Shift, use **Ctrl+Space**,
+`/assistant` or `/talk`. Type a question and
 press **Enter**. Try “Which agents are running?” and then “Ask the build
 agent to summarise its progress.” Assistant can inspect the current view,
 query sessions, and pass instructions to other agents. It asks you to
@@ -286,27 +288,29 @@ Finish any active trust or approval prompt before opening Assistant.
 
 | Key | In Assistant |
 | --- | --- |
-| F5 | Open the agent list to inspect, steer, pause, resume or stop jobs |
+| Alt+F, `/agents` or F5 | Open the agent list to inspect, steer, pause, resume or stop jobs |
 | PgUp / PgDn | Read previous turns |
 | Ctrl+C | Stop the current typed request |
 | Esc or F6 | Hide Assistant and restore the previous view and draft |
-| F7 | Show the microphone prompt. Confirm with F8 within 12 seconds. Press F7 to stop a live conversation |
+| Alt+V, `/voice` or F7 | Show the microphone prompt or stop live voice |
 
 Fleet includes local jobs, daemons, workflows, and up to 50 recent
 Manager sessions across sandboxes and linked machines. Select **6** for
 linked hosts. A broadcast reaches linked machines only in that tab.
 
-Return with **F6** to continue. Assistant keeps its own draft and the last
+Return with **Ctrl+Space** or **F6** to continue. Assistant keeps its own draft and the last
 40 entries in the panel. Use `/assistant clear` at the main prompt to clear
 typed conversation memory. For a single question from your shell, run
 `nullify assistant "Which agents need me?"` (an alias for `nullify talk`).
 
 **Live voice.** Install SoX (`sox` on your PATH) and use headphones. On a
-server with live voice, press **F7** and then **F8** within 12 seconds or enter
-`/voice start`. This sends audio from the default microphone to Nullify
+server with live voice, enter `/voice start` to talk. You can also press
+**Alt+V** or **F7**, then confirm with **F8** within 12 seconds. In terminals
+that report key repeats, holding the Assistant shortcut shows the same prompt.
+The microphone stays off until you confirm. Starting voice sends audio from the default microphone to Nullify
 and plays replies aloud. During the call, type in Assistant to send text
 to the same voice session. Voice captions appear in the panel. Hiding the
-panel keeps the microphone on. Press **F7** or use `/voice stop` to disconnect.
+panel keeps the microphone on. Press **Alt+V**, **F7** or use `/voice stop` to disconnect.
 The session ends after a minute of inactivity. A new voice session has
 its own conversation context.
 

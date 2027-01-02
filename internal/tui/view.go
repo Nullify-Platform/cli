@@ -32,6 +32,7 @@ func (m model) View() tea.View {
 
 	v := tea.NewView(m.screen())
 	v.AltScreen = true
+	v.KeyboardEnhancements.ReportEventTypes = m.opts.Assistant != nil
 	if (m.canPoint() || m.canPointList()) && !m.nativeSelection {
 		v.MouseMode = tea.MouseModeCellMotion
 	}
@@ -628,9 +629,9 @@ func (m model) footerView() string {
 		return ansi.Truncate("  "+m.theme.Accent.Render(status), width, "…")
 	}
 	if m.assistantAllowed() {
-		shortcut := "F6 Assistant · "
+		shortcut := assistantKeys() + " Assistant · "
 		if m.assistant != nil && m.assistant.confirm != nil {
-			return ansi.Truncate("  "+m.theme.Accent.Render("F6 Assistant · review requested"), width, "…")
+			return ansi.Truncate("  "+m.theme.Accent.Render("Assistant · review with "+assistantKeys()), width, "…")
 		}
 		if ansi.StringWidth(left)+ansi.StringWidth(right)+ansi.StringWidth(shortcut)+3 <= width {
 			right = m.theme.Muted.Render(shortcut) + right
