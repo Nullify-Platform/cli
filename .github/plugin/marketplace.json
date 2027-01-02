@@ -1,0 +1,15 @@
+{
+  "name": "nullify-copilot",
+  "owner": {
+    "name": "Nullify",
+    "email": "support@nullify.ai"
+  },
+  "plugins": [
+    {
+      "name": "nullify",
+      "description": "Read existing Nullify findings using your local CLI sign-in.",
+      "version": "1.0.0",
+      "source": "./integrations/github-copilot"
+    }
+  ]
+}

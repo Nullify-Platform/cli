@@ -1305,6 +1305,7 @@ The server tells the client when to use each tool, and the `review-local-change`
 |------|-----------------------|
 | Claude Code | Install the [Nullify Claude Code plugin](integrations/claude-code/), which starts the local server, or `claude mcp add --scope user nullify -- nullify mcp serve`, or `.mcp.json` in the project root with the `mcpServers` snippet below |
 | Codex | Install the [Nullify Codex plugin](integrations/codex/) from the public Git marketplace, or run `nullify integrate codex` to configure MCP directly |
+| GitHub Copilot CLI | Install the [read-only findings plugin](integrations/github-copilot/) or use `nullify integrate copilot` for the full setup |
 | Cursor | `.cursor/mcp.json` with the `mcpServers` snippet below |
 | VS Code | `.vscode/mcp.json` with the `servers` snippet below |
 
