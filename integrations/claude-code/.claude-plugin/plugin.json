@@ -1,9 +1,14 @@
 {
   "name": "nullify",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Nullify security for Claude Code: review the local change with /nullify-review, check packages before Bash installs them, scan each edited file for secrets, and read your organisation's findings through the Nullify MCP server.",
   "author": { "name": "Nullify", "url": "https://nullify.ai" },
   "homepage": "https://github.com/Nullify-Platform/cli/tree/main/integrations/claude-code",
+  "icon": "./assets/icon.png",
+  "documentationUrl": "https://docs.nullify.ai/clients/coding-agents/claude-code",
+  "supportUrl": "https://github.com/Nullify-Platform/cli/issues",
+  "privacyPolicyUrl": "https://www.nullify.ai/legal#privacy",
+  "termsOfServiceUrl": "https://www.nullify.ai/legal#agreements",
   "repository": "https://github.com/Nullify-Platform/cli",
   "license": "MIT",
   "keywords": ["security", "secrets", "supply-chain", "code-review"]
