@@ -32,6 +32,9 @@ type filesMsg struct{ files []string }
 func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := k.String()
 	quiet := m.keyQuiet(k)
+	if key == "f8" && m.voiceConsentPending() {
+		return m.startVoice()
+	}
 	if key != "f7" {
 		m.cancelVoiceConsent()
 	}

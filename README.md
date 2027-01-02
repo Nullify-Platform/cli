@@ -290,7 +290,7 @@ Finish any active trust or approval prompt before opening Assistant.
 | PgUp / PgDn | Read previous turns |
 | Ctrl+C | Stop the current typed request |
 | Esc or F6 | Hide Assistant and restore the previous view and draft |
-| F7 | Show the microphone consent prompt, or stop a live conversation |
+| F7 | Show the microphone prompt. Confirm with F8 within 12 seconds. Press F7 to stop a live conversation |
 
 Fleet includes local jobs, daemons, workflows, and up to 50 recent
 Manager sessions across sandboxes and linked machines. Select **6** for
@@ -302,7 +302,7 @@ typed conversation memory. For a single question from your shell, run
 `nullify assistant "Which agents need me?"` (an alias for `nullify talk`).
 
 **Live voice.** Install SoX (`sox` on your PATH) and use headphones. On a
-server with live voice, press **F7** twice within 12 seconds or enter
+server with live voice, press **F7** and then **F8** within 12 seconds or enter
 `/voice start`. This sends audio from the default microphone to Nullify
 and plays replies aloud. During the call, type in Assistant to send text
 to the same voice session. Voice captions appear in the panel. Hiding the

@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/require"
@@ -36,7 +37,8 @@ func TestVoiceConsentAndTypedTurn(t *testing.T) {
 	next, _ := m.handleKey(tea.KeyPressMsg{Code: tea.KeyEsc})
 	require.Empty(t, next.(model).voiceStatus())
 
-	m, run := m.toggleVoice()
+	next, run := m.handleKey(tea.KeyPressMsg{Code: tea.KeyF8})
+	m = next.(model)
 	require.NotNil(t, m.voice.cancel)
 	m, _ = runAssistant(m, "Summarize jobs")
 	require.Len(t, m.voice.text, 1)
@@ -49,6 +51,39 @@ func TestVoiceConsentAndTypedTurn(t *testing.T) {
 	m, _ = m.handleVoice(done)
 	require.Nil(t, m.voice.cancel)
 	require.Empty(t, runner.prompts)
+}
+
+func TestVoiceConsentRequiresDistinctConfirmation(t *testing.T) {
+	opts := chatOnly(t)
+	opts.Assistant = &testVoiceRunner{}
+	now := time.Now()
+	opts.Now = func() time.Time { return now }
+	m := newModel(t.Context(), opts, &backgroundWork{})
+	press := func(code rune) {
+		next, _ := m.handleKey(tea.KeyPressMsg{Code: code})
+		m = next.(model)
+	}
+
+	press(tea.KeyF8)
+	require.Nil(t, m.voice.cancel)
+	press(tea.KeyF7)
+	require.Contains(t, m.voiceStatus(), "F8")
+	now = now.Add(time.Second)
+	press(tea.KeyF7)
+	require.Nil(t, m.voice.cancel)
+	now = now.Add(11 * time.Second)
+	press(tea.KeyF8)
+	require.Nil(t, m.voice.cancel)
+
+	press(tea.KeyF7)
+	press(tea.KeyEsc)
+	press(tea.KeyF8)
+	require.Nil(t, m.voice.cancel)
+	press(tea.KeyF7)
+	press(tea.KeyF8)
+	require.NotNil(t, m.voice.cancel)
+	press(tea.KeyF7)
+	require.Nil(t, m.voice.cancel)
 }
 
 func TestVoiceReviewAndSessionIsolation(t *testing.T) {

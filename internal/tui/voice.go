@@ -37,6 +37,10 @@ func (m *model) cancelVoiceConsent() {
 	m.voice.armedUntil = time.Time{}
 }
 
+func (m model) voiceConsentPending() bool {
+	return !m.voice.armedUntil.IsZero() && m.now().Before(m.voice.armedUntil)
+}
+
 func (m model) voiceStatus() string {
 	if m.voice.cancel != nil {
 		if m.voice.review != nil {
@@ -44,8 +48,8 @@ func (m model) voiceStatus() string {
 		}
 		return m.voice.status + " · F7 stop"
 	}
-	if !m.voice.armedUntil.IsZero() && m.now().Before(m.voice.armedUntil) {
-		return "F7 again · send mic to Nullify"
+	if m.voiceConsentPending() {
+		return "F8 · send mic to Nullify"
 	}
 	return ""
 }
@@ -84,11 +88,12 @@ func (m model) toggleVoice() (model, tea.Cmd) {
 	if m.assistant != nil {
 		return m.voiceLine("Voice", "Finish the Assistant turn before starting voice.")
 	}
-	if !m.now().Before(m.voice.armedUntil) {
-		m.voice.armedUntil = m.now().Add(12 * time.Second)
-		return m.voiceLine("Voice", "F7 again or /voice start sends microphone audio to Nullify and plays replies aloud. Use headphones. F7 stops.")
+	if m.voiceConsentPending() {
+		return m, nil
 	}
-	return m.startVoice()
+
+	m.voice.armedUntil = m.now().Add(12 * time.Second)
+	return m.voiceLine("Voice", "Press F8 within 12 seconds or enter /voice start to send microphone audio to Nullify and play replies aloud. Use headphones. F7 stops.")
 }
 
 func (m *model) stopVoice() {
