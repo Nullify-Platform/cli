@@ -137,7 +137,12 @@ func TestOperatorPlatformAndDaemonTools(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/manager/agent-sessions":
+			if r.URL.Query().Get("cursor") == "page-2" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"sessions": []map[string]any{{"id": "ses-2"}}})
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
+				"nextCursor": "page-2",
 				"sessions": []map[string]any{
 					{
 						"id":           "ses-1",
@@ -252,6 +257,10 @@ func TestOperatorPlatformAndDaemonTools(t *testing.T) {
 	out, err := reg.Execute(context.Background(), "list_agent_sessions", json.RawMessage(`{"mine":true,"state":"running","limit":10}`))
 	require.NoError(t, err)
 	require.Contains(t, out, `"ses-1"`)
+	require.Contains(t, out, `"page-2"`)
+	out, err = reg.Execute(t.Context(), "list_agent_sessions", json.RawMessage(`{"mine":true,"state":"running","limit":10,"cursor":"page-2"}`))
+	require.NoError(t, err)
+	require.Contains(t, out, `"ses-2"`)
 
 	// 2. get_agent_session with events
 	out, err = reg.Execute(context.Background(), "get_agent_session", json.RawMessage(`{"session_id":"ses-1","include_events":true}`))
@@ -395,4 +404,28 @@ func TestCallNullifyAPIRejectsUnsafePaths(t *testing.T) {
 		_, err := validateAPIPath(unsafe)
 		require.Error(t, err, "expected unsafe path %q to be rejected", unsafe)
 	}
+}
+
+func TestAssistantReviewBlocksMutationsBeforeDispatch(t *testing.T) {
+	var requests []string
+	daemon := &fakeLocalDaemon{}
+	reg := BuildTools(ToolDeps{
+		Daemon: func() (LocalDaemon, error) { return daemon, nil },
+		ConfirmAction: func(_ context.Context, name, args string) error {
+			requests = append(requests, name+" "+args)
+			return context.Canceled
+		},
+	})
+	_, err := reg.Execute(t.Context(), "list_local_sessions", nil)
+	require.NoError(t, err)
+	require.Empty(t, requests)
+	_, err = reg.Execute(t.Context(), "start_local_session", json.RawMessage(`{"id":"job"}`))
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, []string{`start_local_session {"id":"job"}`}, requests)
+	require.Empty(t, daemon.created)
+	for _, name := range []string{"start_agent_session", "control_agent_session", "send_agent_message", "answer_agent_request", "new_tool"} {
+		require.True(t, needsConfirmation(name, nil), name)
+	}
+	require.True(t, needsConfirmation("call_nullify_api", json.RawMessage(`{"method":"PATCH"}`)))
+	require.False(t, needsConfirmation("call_nullify_api", json.RawMessage(`{"method":"GET"}`)))
 }

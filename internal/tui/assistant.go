@@ -32,6 +32,7 @@ type assistantRun struct {
 	id        int
 	status    string
 	cancel    context.CancelFunc
+	confirm   *assistantConfirmMsg
 }
 
 type (
@@ -70,6 +71,7 @@ type uiSlashResult struct {
 // modelUIController bridges background topagent tool calls to the Bubble Tea event loop.
 type modelUIController struct {
 	post func(tea.Msg)
+	id   int
 }
 
 func (c modelUIController) ReadScreen(ctx context.Context) (topagent.ScreenSnapshot, error) {
@@ -123,13 +125,25 @@ func runAssistant(m model, args string) (model, tea.Cmd) {
 
 	prompt := strings.TrimSpace(args)
 	if prompt == "" {
-		if m.input.Value() != "" {
-			m.setHint("Finish your draft before opening Assistant.")
+		return m.openAssistant()
+	}
+	if meetingInvocation(prompt) {
+		return runMeeting(m, "")
+	}
+	if m.voice.cancel != nil {
+		switch strings.ToLower(prompt) {
+		case "stop", "cancel":
+			return runVoice(m, "stop")
+		case "clear", "reset":
+			m.stopVoice()
+			runner.Reset()
+			m.drawer = assistantDrawer{}
+			return m, m.println("Microphone off. Assistant conversation cleared.")
+		case "voice":
+			m.setHint("Stop live voice with F7 before dictating.")
 			return m, nil
 		}
-		m.setDraft("/assistant ", "")
-		m.setHint("Type your question or enter /assistant voice to dictate.")
-		return m, nil
+		return m.sendVoiceText(prompt)
 	}
 
 	switch strings.ToLower(prompt) {
@@ -139,6 +153,7 @@ func runAssistant(m model, args string) (model, tea.Cmd) {
 			m.assistant = nil
 		}
 		runner.Reset()
+		m.drawer = assistantDrawer{}
 		return m, m.println(m.theme.Muted.Render("Assistant conversation cleared."))
 	case "stop", "cancel":
 		if m.assistant == nil {
@@ -155,8 +170,13 @@ func runAssistant(m model, args string) (model, tea.Cmd) {
 		return m, nil
 	}
 
+	return m.askAssistant(prompt, strings.EqualFold(prompt, "voice"))
+}
+
+func (m model) askAssistant(prompt string, dictate bool) (model, tea.Cmd) {
+	runner := m.opts.Assistant
 	var listener *topagent.CommandListener
-	if strings.EqualFold(prompt, "voice") {
+	if dictate {
 		listener = topagent.NewCommandListener("")
 		if listener == nil {
 			m.setDraft("/assistant ", "")
@@ -185,7 +205,8 @@ func runAssistant(m model, args string) (model, tea.Cmd) {
 		})
 	}
 
-	ctrl := modelUIController{post: rt.post}
+	m.recordAssistantLine("You", prompt)
+	ctrl := modelUIController{post: rt.post, id: id}
 	return m, rt.track(func() tea.Msg {
 		defer cancel()
 		answer, err := runner.Run(runCtx, prompt, ctrl, func(status string) {
@@ -229,10 +250,15 @@ func (m model) assistantFinished(msg assistantDoneMsg) (tea.Model, tea.Cmd) {
 		if errors.Is(msg.err, context.Canceled) {
 			return m, m.println(m.theme.Muted.Render("Assistant cancelled."))
 		}
+		m.recordAssistantLine("Error", msg.err.Error())
 		return m, m.notice(transcript.NoticeError, "/assistant: "+chat.Sentence(chat.SafeLine(msg.err.Error())))
 	}
 	answer := strings.TrimSpace(msg.answer)
 	if answer == "" {
+		return m, nil
+	}
+	m.recordAssistantLine("Assistant", answer)
+	if m.assistantVisible() {
 		return m, nil
 	}
 	return m, m.println(m.render.Render(transcript.AnswerItem{Markdown: answer}, m.mainWidth()))
@@ -240,6 +266,15 @@ func (m model) assistantFinished(msg assistantDoneMsg) (tea.Model, tea.Cmd) {
 
 // screenSnapshot builds a plain-text snapshot of the current TUI screen for topagent.UIController.
 func (m model) screenSnapshot() topagent.ScreenSnapshot {
+	m.drawer = assistantDrawer{}
+	m.cache = &renderCache{}
+	if m.approvalOpen() || m.trust != nil || m.fleetOverlayModalActive() || m.search != nil || m.overlay == overlayPicker || m.info != nil && m.info.kind == infoConfirm {
+		return topagent.ScreenSnapshot{View: m.activeViewName(), Title: "Input hidden"}
+	}
+	m.input = newChatInput(m.theme, "")
+	m.resizeInput()
+	m.completions = nil
+	m.hint = ""
 	view := m.activeViewName()
 	title := m.activeViewTitle(view)
 
@@ -335,6 +370,9 @@ func (m model) navigateView(view string) (model, tea.Cmd, error) {
 		return m, nil, fmt.Errorf("unknown view %q: choose one of %s", view, strings.Join(topagent.ValidNavigationViews, ", "))
 	}
 
+	if m.trust != nil || m.approvalOpen() || m.fleetOverlayModalActive() || m.info != nil && m.info.kind == infoConfirm {
+		return m, nil, errors.New("complete the active question before navigating")
+	}
 	switch target {
 	case "home":
 		m = m.closePicker()
@@ -384,6 +422,9 @@ func (m model) navigateView(view string) (model, tea.Cmd, error) {
 }
 
 func (m model) runAgentSlashCommand(command string) (model, tea.Cmd, string, error) {
+	if m.trust != nil || m.approvalOpen() || m.fleetOverlayModalActive() || m.info != nil && m.info.kind == infoConfirm {
+		return m, nil, "", errors.New("complete the active question before navigating")
+	}
 	normalized, err := topagent.ValidateSlashCommand(command)
 	if err != nil {
 		return m, nil, "", err

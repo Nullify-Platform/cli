@@ -19,10 +19,11 @@ func (m *model) resizeInput() {
 	m.pointer = pointerState{}
 	m.input.MaxHeight = min(10, max(m.height-5, 1))
 	m.input.SetWidth(max(m.mainWidth()-4, 1))
+	m.resizeAssistant()
 }
 
 func (m model) canPoint() bool {
-	return m.opts.Connect == nil && m.trust == nil && !m.approvalOpen() && m.info == nil && m.overlay == overlayNone && m.search == nil
+	return !m.assistantVisible() && m.opts.Connect == nil && m.trust == nil && !m.approvalOpen() && m.info == nil && m.overlay == overlayNone && m.search == nil
 }
 
 func (m model) choiceWindow() (int, int) {

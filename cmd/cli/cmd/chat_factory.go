@@ -33,6 +33,7 @@ const (
 	fleetDaemonPrefix       = "daemon:"
 	fleetRemoteDaemonPrefix = "daemon@"
 	fleetSandboxPrefix      = "sandbox:"
+	fleetLinkedPrefix       = "linked:"
 
 	budgetFetchTimeout       = 2 * time.Second
 	fleetDaemonTimeout       = 2 * time.Second
@@ -165,7 +166,9 @@ func chatFleetProviderWithHosts(daemonFactory func() (*daemon.Client, error), re
 		case strings.HasPrefix(id, fleetDaemonPrefix):
 			return "daemon", "local", strings.TrimPrefix(id, fleetDaemonPrefix)
 		case strings.HasPrefix(id, fleetSandboxPrefix):
-			return "sandbox", "", strings.TrimPrefix(id, fleetSandboxPrefix)
+			return "manager", "", strings.TrimPrefix(id, fleetSandboxPrefix)
+		case strings.HasPrefix(id, fleetLinkedPrefix):
+			return "manager", "", strings.TrimPrefix(id, fleetLinkedPrefix)
 		default:
 			return "", "", id
 		}
@@ -307,7 +310,7 @@ func chatFleetProviderWithHosts(daemonFactory func() (*daemon.Client, error), re
 				}
 				agent.Output = strings.Join(details, "\n")
 				return agent, nil
-			case "sandbox":
+			case "manager":
 				if cloud == nil {
 					return tui.FleetAgent{}, tui.ErrFleetActionUnsupported
 				}
@@ -328,7 +331,7 @@ func chatFleetProviderWithHosts(daemonFactory func() (*daemon.Client, error), re
 					ApprovalID: approval.ID,
 					Decision:   "approved",
 				})
-			case "sandbox":
+			case "manager":
 				if cloud == nil {
 					return tui.ErrFleetActionUnsupported
 				}
@@ -349,7 +352,7 @@ func chatFleetProviderWithHosts(daemonFactory func() (*daemon.Client, error), re
 					ApprovalID: approval.ID,
 					Decision:   "denied",
 				})
-			case "sandbox":
+			case "manager":
 				if cloud == nil {
 					return tui.ErrFleetActionUnsupported
 				}
@@ -367,7 +370,7 @@ func chatFleetProviderWithHosts(daemonFactory func() (*daemon.Client, error), re
 					return err
 				}
 				return dc.SteerSession(ctx, rawID, message)
-			case "sandbox":
+			case "manager":
 				if cloud == nil {
 					return tui.ErrFleetActionUnsupported
 				}
@@ -385,7 +388,7 @@ func chatFleetProviderWithHosts(daemonFactory func() (*daemon.Client, error), re
 					return err
 				}
 				return dc.PauseSession(ctx, rawID)
-			case "sandbox":
+			case "manager":
 				if cloud == nil {
 					return tui.ErrFleetActionUnsupported
 				}
@@ -403,7 +406,7 @@ func chatFleetProviderWithHosts(daemonFactory func() (*daemon.Client, error), re
 					return err
 				}
 				return dc.ResumeSession(ctx, rawID)
-			case "sandbox":
+			case "manager":
 				if cloud == nil {
 					return tui.ErrFleetActionUnsupported
 				}
@@ -421,7 +424,7 @@ func chatFleetProviderWithHosts(daemonFactory func() (*daemon.Client, error), re
 					return err
 				}
 				return dc.StopSession(ctx, rawID, false)
-			case "sandbox":
+			case "manager":
 				if cloud == nil {
 					return tui.ErrFleetActionUnsupported
 				}
@@ -443,7 +446,7 @@ func chatFleetProviderWithHosts(daemonFactory func() (*daemon.Client, error), re
 					return "", err
 				}
 				return resp.Diff, nil
-			case "sandbox":
+			case "manager":
 				if cloud == nil {
 					return "", tui.ErrFleetActionUnsupported
 				}
@@ -779,13 +782,15 @@ func teamLeaderRulesReminder(ctx context.Context, clientFn func(context.Context)
 }
 
 func summarizeRemoteFleet(agents []tui.FleetAgent) string {
-	var daemonCount, sandboxCount, running, approvals int
+	var daemonCount, sandboxCount, linkedCount, running, approvals int
 	for _, a := range agents {
 		switch a.Target {
 		case tui.FleetTargetDaemon:
 			daemonCount++
 		case tui.FleetTargetSandbox:
 			sandboxCount++
+		case tui.FleetTargetLinked:
+			linkedCount++
 		}
 		switch a.Status {
 		case tui.FleetStatusNeedsApproval:
@@ -794,7 +799,7 @@ func summarizeRemoteFleet(agents []tui.FleetAgent) string {
 			running++
 		}
 	}
-	if daemonCount == 0 && sandboxCount == 0 {
+	if daemonCount == 0 && sandboxCount == 0 && linkedCount == 0 {
 		return "None active · nullify agent start or nullify daemon start"
 	}
 	var parts []string
@@ -806,6 +811,9 @@ func summarizeRemoteFleet(agents []tui.FleetAgent) string {
 	}
 	if sandboxCount > 0 {
 		parts = append(parts, fmt.Sprintf("%d sandbox", sandboxCount))
+	}
+	if linkedCount > 0 {
+		parts = append(parts, fmt.Sprintf("%d linked", linkedCount))
 	}
 	if daemonCount > 0 {
 		parts = append(parts, fmt.Sprintf("%d daemon", daemonCount))

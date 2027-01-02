@@ -1301,6 +1301,8 @@ nullify lsp			stdio	active
 nullify mcp				active
 nullify mcp login			remote-url	active
 nullify mcp serve			gateway,remote,remote-url,repo,tools	active
+nullify meeting				active
+nullify meeting join			port	active
 nullify memories				active
 nullify memories list				active
 nullify memories search	<query>			active
@@ -1590,7 +1592,7 @@ nullify strategy proposal				active
 nullify strategy reject	<strategy-id>		dry-run	active
 nullify strategy show				active
 nullify strategy versions				active
-nullify talk	[prompt]		json,model,stt-cmd,tts-rate,tts-voice,voice	active
+nullify talk	[prompt]		json,live,model,stt-cmd,tts-rate,tts-voice,voice	active
 nullify telemetry	[tool] [flags]			active
 nullify threat				active
 nullify threat catalog			cve,ecosystem,kind,limit,page,search,severity,verdict	active
