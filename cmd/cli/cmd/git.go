@@ -293,6 +293,52 @@ func enforceGitUpdates(ctx context.Context, cmd *cobra.Command, repo string, upd
 	return enforceGitUpdatesWithPolicy(ctx, cmd, authCtx, p, repo, updates, approval, receive)
 }
 
+type gitFindingDisplay struct {
+	limit      int
+	total      int
+	incomplete []string
+	other      []string
+}
+
+func (d *gitFindingDisplay) add(findings []gitfirewall.Finding) {
+	d.total += len(findings)
+	for _, f := range findings {
+		if len(d.incomplete) == d.limit {
+			break
+		}
+		if f.Rule != "incomplete" && len(d.incomplete)+len(d.other) >= d.limit {
+			continue
+		}
+		line := chat.SafeLine(fmt.Sprintf("[%s] %s", f.Rule, f.Message))
+		if len(line) > 512 {
+			line = chat.SafeLine(truncateBytes(line, 512))
+		}
+		if f.Rule == "incomplete" {
+			if !slices.Contains(d.incomplete, line) {
+				d.incomplete = append(d.incomplete, line)
+			}
+		} else {
+			d.other = append(d.other, line)
+		}
+	}
+}
+
+func (d gitFindingDisplay) lines() []string {
+	lines := slices.Concat(d.incomplete, d.other[:min(len(d.other), d.limit-len(d.incomplete))])
+	if omitted := d.total - len(lines); omitted > 0 {
+		lines = append(lines, fmt.Sprintf("... and %d more", omitted))
+	}
+	return lines
+}
+
+func printGitFindings(out io.Writer, findings []gitfirewall.Finding) {
+	display := gitFindingDisplay{limit: 50}
+	display.add(findings)
+	for _, line := range display.lines() {
+		fmt.Fprintln(out, "Developer firewall", line)
+	}
+}
+
 func enforceGitUpdatesWithPolicy(ctx context.Context, cmd *cobra.Command, authCtx *commandAuthContext, p gitfirewall.Policy, repo string, updates []gitfirewall.Update, approval gitfirewall.Approval, receive bool) error {
 	client := authCtx.APIClient()
 	submit, id := approval.Reason != "", approval.ID
@@ -303,12 +349,7 @@ func enforceGitUpdatesWithPolicy(ctx context.Context, cmd *cobra.Command, authCt
 		evaluate = p.EvaluateForApproval
 	}
 	result := evaluate(ctx, ".", repo, updates, gitSecretCheck(authCtx, repo, p), gitfirewall.DependencyCheck(client, p, managedGateway()))
-	for _, f := range result.Findings[:min(len(result.Findings), 50)] {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Developer firewall [%s] %s\n", f.Rule, chat.SafeLine(f.Message))
-	}
-	if len(result.Findings) > 50 {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Developer firewall found %d additional issues.\n", len(result.Findings)-50)
-	}
+	printGitFindings(cmd.ErrOrStderr(), result.Findings)
 	if !receive && (submit || id != "") {
 		requestID, err := approval.Resolve(ctx, client, repo, p.Revision, updates, result)
 		if err != nil {
@@ -354,11 +395,8 @@ const maxCommitMsgBytes = 1 << 20
 
 // localSecretsError reports the result of a secrets check that used no policy. Only a secret is an error.
 func localSecretsError(cmd *cobra.Command, result gitfirewall.Decision, what string) error {
-	found := false
-	for _, f := range result.Findings {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Developer firewall [%s] %s\n", f.Rule, chat.SafeLine(f.Message))
-		found = found || f.Rule == "secrets"
-	}
+	printGitFindings(cmd.ErrOrStderr(), result.Findings)
+	found := slices.ContainsFunc(result.Findings, func(f gitfirewall.Finding) bool { return f.Rule == "secrets" })
 	if found {
 		return withExitCode(ExitFindings, fmt.Errorf("the Developer firewall found a secret in this %s", what))
 	}
@@ -455,12 +493,7 @@ func checkGitCommit(ctx context.Context, cmd *cobra.Command, args []string) erro
 		result = p.EvaluateStaged(ctx, ".", gitSecretCheck(authCtx, repo, p), gitfirewall.DependencyCheck(client, p, managedGateway()))
 	}
 
-	for _, f := range result.Findings[:min(len(result.Findings), 50)] {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Developer firewall [%s] %s\n", f.Rule, chat.SafeLine(f.Message))
-	}
-	if len(result.Findings) > 50 {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Developer firewall found %d additional issues.\n", len(result.Findings)-50)
-	}
+	printGitFindings(cmd.ErrOrStderr(), result.Findings)
 
 	overrideReason := gitOverrideReason(cmd)
 	headUpdates := currentGitHeadUpdates(ctx)

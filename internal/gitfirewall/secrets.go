@@ -314,6 +314,8 @@ func triageFailureMessage(ctx context.Context, err error) string {
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded), errors.Is(err, context.DeadlineExceeded):
 		return "Secret triage timed out. Retry the check."
+	case errors.Is(ctx.Err(), context.Canceled), errors.Is(err, context.Canceled):
+		return "Secret triage was canceled."
 	case errors.Is(err, errClassification):
 		return "Secret triage requires workspace and repository context. Check the selected organization and repository."
 	case errors.Is(err, ErrTriageSession):
