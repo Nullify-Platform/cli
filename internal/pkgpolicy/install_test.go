@@ -444,3 +444,35 @@ func TestLocalPackageQueries(t *testing.T) {
 		require.Empty(t, packages, query)
 	}
 }
+
+func TestConstraintsSetTheCheckedVersion(t *testing.T) {
+	tests := []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{name: "an exact constraint", files: map[string]string{"requirements.txt": "-c limits.txt\nFoo_bar\n", "limits.txt": "foo-bar==1.2.3\nother==9\n"}, want: []string{"Foo_bar 1.2.3 "}},
+		{name: "the file of the constraint is also included", files: map[string]string{"requirements.txt": "-c limits.txt\n-r limits.txt\n", "limits.txt": "foo==1.2.3\n"}, want: []string{"foo 1.2.3 "}},
+		{name: "the file is included before it is a constraint", files: map[string]string{"requirements.txt": "-r limits.txt\n-c limits.txt\n", "limits.txt": "foo==1.2.3\n"}, want: []string{"foo 1.2.3 "}},
+		{name: "a constraint in an included file", files: map[string]string{"requirements.txt": "-r base.txt\nfoo\n", "base.txt": "-c limits.txt\n", "limits.txt": "foo==1.2.3\n"}, want: []string{"foo 1.2.3 "}},
+		{name: "a constraint that is a range", files: map[string]string{"requirements.txt": "-c limits.txt\nfoo\nbar\n", "limits.txt": "foo<2\n"}, want: []string{"bar  ", "foo  " + problemNoVersion}},
+		{name: "a constraint on the web", files: map[string]string{"requirements.txt": "-c https://example.test/limits.txt\nfoo\nbar==1.0\n"}, want: []string{"bar 1.0 ", "foo  " + problemNoVersion}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, body := range tt.files {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600))
+			}
+
+			pkgs, ok := InstallPackages("pip install -r requirements.txt", dir, false)
+
+			require.True(t, ok)
+			got := make([]string, len(pkgs))
+			for i, p := range pkgs {
+				got[i] = p.Name + " " + p.Version + " " + p.Problem
+			}
+			require.ElementsMatch(t, tt.want, got)
+		})
+	}
+}

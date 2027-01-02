@@ -986,6 +986,8 @@ type install struct {
 	pkgs []Package
 	// fromManifest is set when the command installs the packages of a manifest or a lock file, as npm ci does.
 	fromManifest bool
+	// constrained is set when a constraints file on the command line can set the version of a package.
+	constrained bool
 	// otherSource is set when a flag points the command at a registry, index or channel that is not the public one.
 	otherSource bool
 	// runs is set when the command runs a command after its package, as npx and uv run do.
@@ -1090,7 +1092,7 @@ var (
 		"--cache-folder", "--cache-dir", "--network-timeout", "--mutex", "--backend", "--config", "--location",
 		"--use-yarnrc"}
 	npxValued = append(append([]string{}, npmValued...), "-p", "--package", "-c", "--call")
-	pipValued = []string{"-r", "--requirement", "-c", "--constraint", "-e", "--editable", "-i", "--index-url", "--extra-index-url",
+	pipValued = []string{"-r", "--requirement", "-c", "--constraint", "--constraints", "-e", "--editable", "-i", "--index-url", "--extra-index-url",
 		"-t", "--target", "--prefix", "--root", "-f", "--find-links", "--trusted-host", "--platform", "--python-version",
 		"--implementation", "--abi", "--src", "--upgrade-strategy", "--progress-bar", "--log", "--cache-dir", "--report", "-C",
 		"--config-settings", "--group", "--optional", "--extra", "--index", "--default-index", "--package", "--directory",
@@ -1492,6 +1494,8 @@ func parseInstall(words []string) (install, bool) {
 				in.eco == EcosystemBrew && name == "--file":
 				out.fromManifest = true
 				out.files = append(out.files, value)
+			case in.eco == EcosystemPyPI && contains([]string{"-c", "--constraint", "--constraints"}, name):
+				out.constrained = true
 			case contains(in.pkgFlags, name) && hasValue:
 				if name != "-w" && name != "--with" && name != "--with-editable" {
 					pkgFlagSeen = true
@@ -1571,6 +1575,7 @@ func parseInstall(words []string) (install, bool) {
 	if in.manifest || (len(out.pkgs) == 0 && !in.runner && in.eco != EcosystemGo) {
 		out.fromManifest = true
 	}
+	(&requirements{}).limit(out.pkgs, out.constrained)
 	return out, len(out.pkgs) > 0 || out.fromManifest
 }
 

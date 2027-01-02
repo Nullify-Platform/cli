@@ -1,6 +1,7 @@
 package pkgpolicy
 
 import (
+	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -92,9 +93,10 @@ func (s *scan) installInputs(in install, script string) []Package {
 		if !ok {
 			return append(out, unknown)
 		}
-		complete := true
+		included := requirements{seen: map[string]bool{}}
 		if kindOf(file) == manifestRequirements {
-			data, complete = s.includeRequirements(root, filepath.Join(rel, file), data, map[string]bool{})
+			s.includeRequirements(root, filepath.Join(rel, file), data, false, &included)
+			data = included.lines
 		}
 		deps, err := ManifestChanges(file, nil, data)
 		if err != nil {
@@ -110,8 +112,9 @@ func (s *scan) installInputs(in install, script string) []Package {
 				}
 			}
 		}
+		included.limit(deps, in.constrained)
 		out = append(out, deps...)
-		if !complete {
+		if included.unread {
 			out = append(out, Package{Ecosystem: EcosystemPyPI, Name: sourceName(file), Problem: problemSourceChanged})
 		}
 	}
@@ -126,42 +129,75 @@ func (s *scan) installInputs(in install, script string) []Package {
 
 var requirementsInclude = regexp.MustCompile(`^(-r|--requirement|-c|--constraint)[\s=]*(\S.*)$`)
 
-// includeRequirements puts the lines of the files that a requirements file includes in its place, as pip does. A
-// constraints file adds only its options, because it installs nothing. complete is false when an included requirements
-// file cannot be read, because that file can name a private index.
-func (s *scan) includeRequirements(root *os.Root, path string, data []byte, seen map[string]bool) (out []byte, complete bool) {
-	seen[path] = true
-	complete = true
+// requirements holds the content of a requirements file and of the files that it includes.
+type requirements struct {
+	// lines are the options of all the files, and the packages to install.
+	lines []byte
+	// constraints are the packages of the constraints files. They set versions and install nothing.
+	constraints []byte
+	// unread and unreadConstraint are set when an included file of that kind cannot be read.
+	unread, unreadConstraint bool
+	seen                     map[string]bool
+}
+
+// includeRequirements adds a requirements file and the files that it includes to out, as pip reads them.
+func (s *scan) includeRequirements(root *os.Root, path string, data []byte, constraint bool, out *requirements) {
+	key := fmt.Sprint(constraint, path)
+	if out.seen[key] {
+		return
+	}
+	out.seen[key] = true
 	for line := range strings.SplitSeq(strings.ReplaceAll(string(data), "\\\n", " "), "\n") {
-		m := requirementsInclude.FindStringSubmatch(strings.TrimSpace(stripComment(line)))
+		trimmed := strings.TrimSpace(stripComment(line))
+		m := requirementsInclude.FindStringSubmatch(trimmed)
+		if m == nil && constraint && !strings.HasPrefix(trimmed, "-") {
+			out.constraints = append(out.constraints, line+"\n"...)
+			continue
+		}
 		if m == nil {
-			out = append(out, line+"\n"...)
+			out.lines = append(out.lines, line+"\n"...)
 			continue
 		}
+
+		limits := constraint || strings.HasPrefix(m[1], "-c") || m[1] == "--constraint"
 		next := filepath.Join(filepath.Dir(path), strings.TrimSpace(m[2]))
-		if seen[next] {
-			continue
-		}
 		var text []byte
 		ok := filepath.IsLocal(next) && !strings.Contains(m[2], "://")
 		if ok {
 			text, ok = s.readInput(root, next, maxInstallBytes)
 		}
-		constraint := strings.HasPrefix(m[1], "-c") || m[1] == "--constraint"
-		if !ok {
-			out, complete = append(out, line+"\n"...), complete && constraint
-			continue
-		}
-
-		text, nested := s.includeRequirements(root, next, text, seen)
-		complete = complete && (nested || constraint)
-		for added := range strings.SplitSeq(string(text), "\n") {
-			if !constraint || strings.HasPrefix(strings.TrimSpace(added), "-") {
-				out = append(out, added+"\n"...)
-			}
+		switch {
+		case ok:
+			s.includeRequirements(root, next, text, limits, out)
+		case limits:
+			out.unreadConstraint = true
+		default:
+			out.unread = true
+			out.lines = append(out.lines, line+"\n"...)
 		}
 	}
-	return out, complete
+}
+
+// limit gives each package with no exact version the version of its constraint. A package whose constraint is not an
+// exact version, or can be in a file that was not read, has a version that only the package manager knows.
+func (r *requirements) limit(pkgs []Package, unknown bool) {
+	limits := map[string][]Package{}
+	for _, p := range requirementsDeps(string(r.constraints)) {
+		name := normalizeLockPyPIName(p.Name)
+		limits[name] = append(limits[name], p)
+	}
+	for i, p := range pkgs {
+		if p.Ecosystem != EcosystemPyPI || p.Version != "" || p.Problem != "" {
+			continue
+		}
+		found := limits[normalizeLockPyPIName(p.Name)]
+		switch {
+		case unknown || r.unreadConstraint || len(found) > 1 || len(found) == 1 && found[0].Version == "":
+			pkgs[i].Problem = problemNoVersion
+		case len(found) == 1:
+			pkgs[i].Version = found[0].Version
+		}
+	}
 }
 
 // readInput reads a regular file. limit bounds the bytes of all the files read so far and of this one.
