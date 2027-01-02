@@ -1,0 +1,13 @@
+{
+  "name": "nullify",
+  "displayName": "Nullify",
+  "version": "1.0.0",
+  "description": "View your Nullify workspaces, repositories and existing findings in Cursor.",
+  "author": { "name": "Nullify", "email": "support@nullify.ai" },
+  "homepage": "https://docs.nullify.ai/cli/cli/install-hosted-mcp",
+  "repository": "https://github.com/Nullify-Platform/cli",
+  "license": "MIT",
+  "keywords": ["nullify", "mcp", "security", "repositories"],
+  "logo": "assets/icon.png",
+  "mcpServers": "./mcp.json"
+}
