@@ -1,0 +1,14 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "nullify",
+  "version": "1.0.0",
+  "description": "Read existing Nullify findings using your local CLI sign-in.",
+  "author": {
+    "name": "Nullify",
+    "email": "support@nullify.ai",
+    "url": "https://nullify.ai"
+  },
+  "homepage": "https://github.com/Nullify-Platform/cli/tree/main/integrations/github-copilot",
+  "repository": "https://github.com/Nullify-Platform/cli",
+  "license": "MIT"
+}
