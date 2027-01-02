@@ -151,3 +151,28 @@ func TestInviteErrorRedactsProviderResponse(t *testing.T) {
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), "sensitive")
 }
+
+func TestInterruptOnlyStopsEarlierPlayback(t *testing.T) {
+	s := newStream(nil)
+	require.NoError(t, s.Play(t.Context(), []byte{1, 2}))
+	require.Len(t, s.output, 1)
+	active := <-s.output
+	require.NoError(t, s.Play(t.Context(), []byte{3, 4}))
+
+	s.Interrupt()
+	require.Empty(t, s.output)
+	select {
+	case <-active.interrupted:
+	default:
+		t.Fatal("in-flight playback did not stop")
+	}
+
+	require.NoError(t, s.Play(t.Context(), make([]byte, 3840)))
+	require.Len(t, s.output, 1)
+	next := <-s.output
+	select {
+	case <-next.interrupted:
+		t.Fatal("previous interrupt reached the new reply")
+	default:
+	}
+}

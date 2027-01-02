@@ -123,7 +123,7 @@ func (c Config) serve(ctx context.Context, ln net.Listener, a attendee, link str
 	case conn := <-connected:
 		defer func() { _ = conn.CloseNow() }()
 		conn.SetReadLimit(128 << 10)
-		audio := &stream{conn: conn, input: make(chan []byte, 16), output: make(chan []byte, 128), interrupt: make(chan struct{}, 1), failed: make(chan error, 1)}
+		audio := newStream(conn)
 		readCtx, cancel := context.WithCancel(ctx)
 		var workers sync.WaitGroup
 		workers.Go(func() { audio.read(readCtx, id) })
@@ -146,10 +146,25 @@ type packet struct {
 	} `json:"data"`
 }
 
+type playback struct {
+	pcm         []byte
+	interrupted <-chan struct{}
+}
+
+func newStream(conn *websocket.Conn) *stream {
+	return &stream{
+		conn:      conn,
+		input:     make(chan []byte, 16),
+		output:    make(chan playback, 128),
+		interrupt: make(chan struct{}),
+		failed:    make(chan error, 1),
+	}
+}
+
 type stream struct {
 	conn      *websocket.Conn
 	input     chan []byte
-	output    chan []byte
+	output    chan playback
 	interrupt chan struct{}
 	failed    chan error
 	err       error
@@ -204,7 +219,7 @@ func (s *stream) Play(ctx context.Context, pcm []byte) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case s.output <- append([]byte(nil), pcm...):
+	case s.output <- playback{pcm: append([]byte(nil), pcm...), interrupted: s.interrupt}:
 		return nil
 	default:
 		return errors.New("meeting playback fell behind")
@@ -212,14 +227,13 @@ func (s *stream) Play(ctx context.Context, pcm []byte) error {
 }
 
 func (s *stream) Interrupt() {
+	close(s.interrupt)
+	s.interrupt = make(chan struct{})
+
 	for {
 		select {
 		case <-s.output:
 		default:
-			select {
-			case s.interrupt <- struct{}{}:
-			default:
-			}
 			return
 		}
 	}
@@ -230,10 +244,16 @@ func (s *stream) write(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-s.interrupt:
-			continue
-		case pcm := <-s.output:
+		case frame := <-s.output:
+			pcm := frame.pcm
+		play:
 			for len(pcm) > 0 {
+				select {
+				case <-frame.interrupted:
+					break play
+				default:
+				}
+
 				n := min(len(pcm), 1920)
 				if err := s.send(ctx, pcm[:n]); err != nil {
 					s.failed <- errors.New("could not play meeting audio")
@@ -243,8 +263,8 @@ func (s *stream) write(ctx context.Context) {
 				select {
 				case <-ctx.Done():
 					return
-				case <-s.interrupt:
-					pcm = nil
+				case <-frame.interrupted:
+					break play
 				case <-time.After(time.Duration(n) * time.Second / 48000):
 				}
 			}
