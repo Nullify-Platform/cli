@@ -230,11 +230,10 @@ func (p Policy) evaluate(ctx context.Context, dir, repo string, updates []Update
 		return b.finish()
 	}
 
-	requireDeps := strictestBlockingMode(p.Dependencies, p.Packages, p.Integrity)
 	requireHistory := strictestBlockingMode(p.Dependencies, p.Packages, p.Integrity, p.Secrets, p.CodeVulns, p.Signatures, p.Author, p.Committer, p.Automation)
 	opts, err := gitsafe.OptionsWithGit(ctx, dir, gitExecutable(ctx))
 	if err != nil {
-		b.add(Finding{"incomplete", "Cannot safely inspect this Git repository."}, requireHistory)
+		b.add(incompleteCheck(ctx, err, "Repository inspection", "Cannot safely inspect this Git repository."), requireHistory)
 		return b.finish()
 	}
 	r := repository{dir: dir, opts: opts, receive: receive}
@@ -243,33 +242,9 @@ func (p Policy) evaluate(ctx context.Context, dir, repo string, updates []Update
 		b.add(f, requireHistory)
 	}
 	if err != nil {
-		b.add(Finding{"incomplete", err.Error()}, requireHistory)
+		b.add(historyFailure(ctx, err), requireHistory)
 		return b.finish()
 	}
-	run := func(check Check, fallback Mode, message string) {
-		if b.hasHardBlock || len(changes) == 0 {
-			return
-		}
-		if check == nil || ctx.Err() != nil {
-			b.add(Finding{"incomplete", message}, fallback)
-			return
-		}
-		found, err := check(ctx, changes)
-		for _, f := range found {
-			b.add(f, fallback)
-		}
-		if err != nil || ctx.Err() != nil {
-			b.add(Finding{"incomplete", message}, fallback)
-		}
-	}
-	if deps {
-		run(dependencies, requireDeps, "Dependency or package checks did not complete.")
-	}
-	if p.CodeVulns.Enabled() {
-		run(CodeVulnCheck(p), strictestBlockingMode(p.CodeVulns), "Static security checks did not complete.")
-	}
-	if p.Secrets.Enabled() {
-		run(secrets, strictestBlockingMode(p.Secrets), "Secret detection or triage did not complete.")
-	}
+	b.checkChanges(ctx, changes, p, secrets, dependencies)
 	return b.finish()
 }

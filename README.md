@@ -549,6 +549,11 @@ check block cannot be overridden or approved. If you receive HTTP 403,
 confirm the selected organization and ask your administrator to check
 your role and firewall subscription.
 
+When a check stops early, the CLI shows incomplete checks first. It displays up to 50 findings
+and reports how many others it omitted. Agent hooks show up to five. A timeout means the check
+ran out of time. A cancellation means it was interrupted. Retry the check before relying on the
+result. The display limit does not change the policy decision.
+
 If the CLI cannot read the workspace policy, for example offline or signed out, a commit gets a
 secrets scan on your computer and continues when the scan finds none. A push through the launcher
 stops until the policy can be read, except a push to a folder on the same computer, which gets the
