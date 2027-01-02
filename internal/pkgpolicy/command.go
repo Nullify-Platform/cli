@@ -76,6 +76,8 @@ type scan struct {
 	changesSource bool
 	// dir is the working folder of the next command, or empty when it is not known.
 	dir string
+	// targets holds the folders that flags such as --prefix name for the installs.
+	targets []string
 	// assigned holds the text of the variable assignments of the script, which a dynamic script can run.
 	assigned []string
 	// dynamicCommand is set when a command of the script has a name that is made when the command runs, as $CMD has.
@@ -466,6 +468,9 @@ func (s *scan) command(words []string, spread bool) {
 				in.pkgs = dropPackage(in.pkgs, in.localBin)
 			}
 			s.pkgs = append(s.pkgs, in.pkgs...)
+			if in.target != "" {
+				s.targets = append(s.targets, in.target)
+			}
 			if in.fromManifest {
 				in.dir = s.dir
 				s.fromManifest = append(s.fromManifest, in)

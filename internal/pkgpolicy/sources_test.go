@@ -1,6 +1,7 @@
 package pkgpolicy
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -57,4 +58,51 @@ func TestPublicSources(t *testing.T) {
 			require.Equal(t, tc.want, PublicSources(filepath.Join(dir, "project"))(tc.pkg))
 		})
 	}
+}
+
+func TestPrivateNamesStayPrivate(t *testing.T) {
+	const private = "registry=https://npm.acme.test\n"
+	tests := []struct {
+		name    string
+		command string
+		files   map[string]string
+		want    []string
+	}{
+		{name: "a public project asks the registry", command: "pip install -r requirements.txt", files: map[string]string{"requirements.txt": "corp-lib\n"}, want: []string{"/pypi/corp-lib/json"}},
+		{name: "an index in the requirements file", command: "pip install -r requirements.txt", files: map[string]string{"requirements.txt": "--index-url https://pypi.acme.test/simple\ncorp-lib\n"}},
+		{name: "a source in the Pipfile", command: "pipenv install", files: map[string]string{"Pipfile": "[[source]]\nurl = \"https://pypi.acme.test/simple\"\nname = \"acme\"\n\n[packages]\ncorp-lib = \"*\"\n"}},
+		{name: "a registry of another folder", command: "npm --prefix web install", files: map[string]string{"web/package.json": `{"dependencies":{"corp-lib":"*"}}`, "web/.npmrc": private}},
+		{name: "a named package in another folder", command: "npm --prefix web install corp-lib", files: map[string]string{"web/.npmrc": private}},
+		{name: "a folder that is not known", command: "npm --prefix $DIR install corp-lib"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Chdir(dir)
+			t.Setenv("HOME", filepath.Join(dir, "home"))
+			t.Setenv("USERPROFILE", filepath.Join(dir, "home"))
+			t.Setenv("PATH", dir)
+			for name, body := range tt.files {
+				require.NoError(t, os.MkdirAll(filepath.Dir(name), 0o700))
+				require.NoError(t, os.WriteFile(name, []byte(body), 0o600))
+			}
+			transport := &recordedPaths{}
+			checker := NewChecker(Config{Public: CommandSources(tt.command, dir), RegistryClient: &http.Client{Transport: transport},
+				Explainer: APIExplainer{}})
+			pkgs, ok := InstallPackages(tt.command, dir, false)
+			require.True(t, ok)
+
+			checker.CheckManager(t.Context(), pkgs, "npm")
+
+			require.Equal(t, tt.want, transport.paths)
+		})
+	}
+}
+
+// recordedPaths is a registry that has no package and records what it was asked.
+type recordedPaths struct{ paths []string }
+
+func (r *recordedPaths) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.paths = append(r.paths, req.URL.Path)
+	return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Request: req}, nil
 }

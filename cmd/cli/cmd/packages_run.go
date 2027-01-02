@@ -145,7 +145,7 @@ func runCheckedPackageWithOverride(cmd *cobra.Command, args []string, required b
 	pkgs, install := pkgpolicy.InstallPackages(command, dir, false)
 	if install {
 		cfg := packageCheckerConfig(ctx, 0)
-		cfg.Public = pkgpolicy.PublicSources(dir)
+		cfg.Public = pkgpolicy.CommandSources(command, dir)
 		report := pkgpolicy.NewChecker(cfg).CheckManager(ctx, pkgs, args[0])
 		report.DenyUnchecked = required || report.DenyUnchecked
 		if err := enforcePackageRunReport(ctx, cmd.InOrStdin(), cmd.ErrOrStderr(), stdinIsTTY(), report, args, overrideReason); err != nil {

@@ -120,6 +120,10 @@ func (a APIExplainer) Explain(ctx context.Context, e Ecosystem, name, version st
 	return decisionOf(out)
 }
 
+// noBatchRoute holds the statuses with which a server without the batch route answers. After any other failure, a lookup
+// for each package would only add to the load of a server that is in trouble.
+var noBatchRoute = map[int]bool{http.StatusBadRequest: true, http.StatusForbidden: true, http.StatusNotFound: true, http.StatusMethodNotAllowed: true}
+
 // ExplainBatch implements BatchExplainer with POST /pkgfirewall/exception-requests/explain-batch.
 func (a APIExplainer) ExplainBatch(ctx context.Context, pkgs []Package) ([]BatchAnswer, error) {
 	if a.Client == nil {
@@ -150,8 +154,10 @@ func (a APIExplainer) ExplainBatch(ctx context.Context, pkgs []Package) ([]Batch
 	switch {
 	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound && apiErr.ContextReason() == disabledReason:
 		return nil, ErrNoPolicy
-	case errors.As(err, &apiErr):
+	case errors.As(err, &apiErr) && noBatchRoute[apiErr.StatusCode]:
 		return nil, fmt.Errorf("%w: %w: Nullify answered HTTP %d", ErrFirewall, ErrNoFirewall, apiErr.StatusCode)
+	case errors.As(err, &apiErr):
+		return nil, fmt.Errorf("%w: Nullify answered HTTP %d", ErrFirewall, apiErr.StatusCode)
 	case err != nil:
 		return nil, fmt.Errorf("%w: Nullify is unreachable: %w", ErrFirewall, err)
 	case len(out.Results) != len(pkgs):

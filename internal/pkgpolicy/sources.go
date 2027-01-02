@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -37,6 +38,28 @@ func PublicSources(dir string) func(Package) bool {
 			return pypi
 		}
 		return false
+	}
+}
+
+// CommandSources returns PublicSources for every folder that an install command works in. dir is the folder that the
+// command runs in, and a flag such as --prefix can name another one.
+func CommandSources(command, dir string) func(Package) bool {
+	s := scan{dir: dir}
+	s.shell(command, 0)
+
+	sources := []func(Package) bool{PublicSources(dir)}
+	for _, target := range s.targets {
+		switch {
+		case strings.Contains(target, dynamicWord):
+			return func(Package) bool { return false }
+		case filepath.IsAbs(target):
+			sources = append(sources, PublicSources(target))
+		default:
+			sources = append(sources, PublicSources(filepath.Join(dir, target)))
+		}
+	}
+	return func(p Package) bool {
+		return !slices.ContainsFunc(sources, func(public func(Package) bool) bool { return !public(p) })
 	}
 }
 

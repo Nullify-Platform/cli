@@ -1161,7 +1161,7 @@ func (w npmBunWorkspace) specs() map[string]string {
 }
 
 // upgradeFlag matches an argument that makes uv, cargo or bundler ignore versions of the lockfile.
-var upgradeFlag = regexp.MustCompile(`^(?:-U|-P.*|--upgrade.*|--refresh.*|--resolution.*|--prerelease.*|--update.*|--redownload)$`)
+var upgradeFlag = regexp.MustCompile(`^(?:-U|-P.*|--upgrade.*|--resolution.*|--prerelease.*|--update.*)$`)
 
 // lockedPins returns the versions that the lockfile of uv, poetry, cargo or bundler pins for an install. ok is false
 // when the install does not start from the lockfile.

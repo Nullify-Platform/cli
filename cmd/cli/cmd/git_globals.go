@@ -14,22 +14,46 @@ type gitInvocation struct {
 	pushDir     string
 	pushFlags   []string
 	commitFlags []string
+	// overridden is set when the global options can replace the hooks, the repository or the destination. The call is
+	// complete, although parseGitInvocation also returns an error.
+	overridden bool
+}
+
+// withOverrides returns the call with all its global options, for a computer where the user can change them. The launcher
+// adds its own hooks after them, and the last value wins.
+func (g gitInvocation) withOverrides() gitInvocation {
+	var flags []string
+	for i := 0; i < len(g.prefix); i++ {
+		if g.prefix[i] == "-C" {
+			i++
+			continue
+		}
+		flags = append(flags, g.prefix[i])
+	}
+	g.pushFlags, g.commitFlags = flags, slices.Clone(flags)
+	return g
 }
 
 func parseGitInvocation(args []string) (gitInvocation, error) {
 	var call gitInvocation
 	unsafePush := false
 	unsafeCommit := false
+	commandLineAlias := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if !strings.HasPrefix(arg, "-") {
+			call.prefix, call.command, call.args = args[:i], arg, args[i+1:]
+			call.overridden = true
+			if commandLineAlias {
+				return call, usageError("use a native Git command name instead of a command-line alias")
+			}
 			if (arg == "push" || (arg == "lfs" && gitSubcommand(args[i+1:]) == "push") || (arg == "subtree" && gitSubcommand(args[i+1:]) == "push")) && unsafePush {
 				return call, usageError("unsupported Git push configuration. Use -C to select the repository and remove command-line overrides")
 			}
 			if (arg == "commit" || arg == "merge" || arg == "cherry-pick" || arg == "rebase" || arg == "am") && unsafeCommit {
 				return call, usageError("unsupported Git commit configuration. Remove core.hooksPath, include.path, credential.helper, or hook overrides")
 			}
-			call.prefix, call.command, call.args = args[:i], arg, args[i+1:]
+			call.overridden = false
 			return call, nil
 		}
 
@@ -56,7 +80,7 @@ func parseGitInvocation(args []string) (gitInvocation, error) {
 				name, setting, hasValue := strings.Cut(value, "=")
 				name = strings.ToLower(name)
 				if strings.HasPrefix(name, "alias.") {
-					return call, usageError("use a native Git command name instead of a command-line alias")
+					commandLineAlias = true
 				}
 				if key == "-c" && hasValue && safeGitPushConfig(name, setting) {
 					call.pushFlags = append(call.pushFlags, key, value)
@@ -88,6 +112,10 @@ func parseGitInvocation(args []string) (gitInvocation, error) {
 			unsafePush = true
 			unsafeCommit = true
 		case "-v", "--version", "-h", "--help", "--exec-path", "--html-path", "--man-path", "--info-path", "--list-cmds":
+			if attached && key == "--exec-path" {
+				unsafePush, unsafeCommit = true, true
+				continue
+			}
 			if attached && key != "--list-cmds" {
 				return call, usageError("unsupported Git global option")
 			}
@@ -220,6 +248,37 @@ var commitValuedLong = map[string]bool{
 	"--fixup": true, "--squash": true, "--template": true, "--cleanup": true,
 	"--author": true, "--date": true, "--pathspec-from-file": true,
 	"--trailer": true,
+}
+
+// commitStages reports whether git commit with these arguments also stages files, so that the index before the command is
+// not what it commits.
+func commitStages(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		key, _, attached := strings.Cut(a, "=")
+		switch {
+		case !strings.HasPrefix(a, "-") || a == "--":
+			return true
+		case slices.Contains([]string{"--all", "--include", "--only", "--patch", "--interactive", "--pathspec-from-file"}, key):
+			return true
+		case strings.HasPrefix(a, "--"):
+			if commitValuedLong[key] && !attached {
+				i++
+			}
+		default:
+			flags := a
+			if at := strings.IndexAny(a, commitValuedShort+commitOptionalShort); at > 0 {
+				flags = a[:at]
+				if at == len(a)-1 && strings.Contains(commitValuedShort, a[at:]) {
+					i++
+				}
+			}
+			if strings.ContainsAny(flags, "aiop") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func parseCommitOptions(args []string) error {

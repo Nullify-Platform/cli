@@ -304,6 +304,9 @@ func (c *Checker) CheckManager(ctx context.Context, pkgs []Package, manager stri
 	for i, p := range pkgs {
 		pkgs[i] = c.preparePackage(p)
 	}
+	if c.public != nil {
+		keepPrivateNames(pkgs)
+	}
 	pkgs = dedupePackages(pkgs)
 	rep := Report{DenyUnchecked: c.denyUnchecked}
 	if manager == "" && len(pkgs) > maxPackages {
@@ -332,6 +335,20 @@ func (c *Checker) CheckManager(ctx context.Context, pkgs []Package, manager stri
 		}
 	}
 	return rep
+}
+
+// keepPrivateNames stops the lookup of versions on the public registry for an ecosystem that also uses another source,
+// because any package of it can be private.
+func keepPrivateNames(pkgs []Package) {
+	private := map[Ecosystem]bool{}
+	for _, p := range pkgs {
+		private[p.Ecosystem] = private[p.Ecosystem] || p.Problem == problemSourceChanged || p.Problem == problemOtherSource
+	}
+	for i, p := range pkgs {
+		if private[p.Ecosystem] && p.Problem == "" && p.Version == "" && p.Ecosystem != EcosystemBrew {
+			pkgs[i].Problem = problemNoVersion
+		}
+	}
 }
 
 func (c *Checker) checkInBatches(ctx context.Context, pkgs []Package, manager string) []Verdict {

@@ -11,6 +11,6 @@
 - `pnpm install`, `yarn install` and `bun install` check the versions in the lockfile, not the `^` and `~` ranges in `package.json`.
 - A large install checks its packages together, when the server supports it, so the check is faster.
 - A version is resolved on the public registry only when the project uses the public registry, so the names of private packages stay private.
-- Git aliases work in the launcher, and an alias of `commit` or `push` gets the same checks.
+- Git aliases, `-c` settings and `--git-dir` work in the launcher, and the commit or push still gets the check.
 - Agent hooks no longer refuse a command because its shell syntax cannot be read.
 - A commit that adds a large binary file is checked faster.

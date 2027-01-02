@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -280,6 +281,7 @@ func TestGitPreToolHookBlocksBypasses(t *testing.T) {
 		"git -c include.path=/tmp/x commit -m x",
 		"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git commit -m x",
 		"git send-pack origin HEAD",
+		"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0='push --no-verify' /usr/bin/git x",
 	} {
 		gate, msg := evaluateGitHookCommand(t.Context(), cmd, t.TempDir())
 		require.Equal(t, "deny", string(gate), cmd)
@@ -356,10 +358,8 @@ func TestReadBoundedFileAndResolveHooksWithGitDir(t *testing.T) {
 	bin, err := checkedGitBinary()
 	require.NoError(t, err)
 	gitDir := filepath.Join(repoDir, ".git")
-	flags := extractGitDirFlags([]string{"--git-dir", gitDir, "--work-tree", repoDir})
-	require.Equal(t, []string{"--git-dir", gitDir}, flags)
 
-	hooksDir, err := resolveOriginalHooksDir(t.Context(), bin, outsideDir, flags...)
+	hooksDir, err := resolveOriginalHooksDir(t.Context(), bin, outsideDir, "--git-dir", gitDir, "--work-tree", repoDir)
 	require.NoError(t, err)
 	wantHooks, err := filepath.EvalSymlinks(filepath.Join(gitDir, "hooks"))
 	require.NoError(t, err)
@@ -473,6 +473,47 @@ func TestNoVerifyKeepsTheNullifyCheck(t *testing.T) {
 	require.NoError(t, os.WriteFile(stub, []byte("#!/bin/sh\nexit 0\n"), 0o700))
 	require.NoError(t, exec.CommandContext(t.Context(), filepath.Join(hooks, "pre-commit")).Run())
 	require.NoFileExists(t, marker)
+}
+
+func TestAnOverrideKeepsTheNullifyCheck(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{name: "a commit with other hooks", args: []string{"-c", "core.hooksPath=/dev/null", "commit", "-qm", "x"}},
+		{name: "a commit with a repository folder", args: []string{"--git-dir=.git", "--work-tree=.", "commit", "-qm", "x"}},
+		{name: "a commit without a repository hook", args: []string{"-c", "hook.pre-commit.enabled=false", "commit", "-qm", "x"}},
+		{name: "a commit with a command-line alias", args: []string{"-c", "alias.zz=commit -qm x", "zz"}},
+		{name: "a push with other hooks", args: []string{"-c", "core.hooksPath=/dev/null", "push", "-q", "origin", "HEAD:refs/heads/x"}},
+		{name: "a push with a repository folder", args: []string{"--git-dir=.git", "push", "-q", "origin", "HEAD:refs/heads/x"}},
+		{name: "a push with a transport program", args: []string{"push", "-q", "--receive-pack=git-receive-pack", "origin", "HEAD:refs/heads/x"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+			t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+			dir, remote := t.TempDir(), t.TempDir()
+			t.Chdir(dir)
+			for _, args := range [][]string{{"init", "-q", "--bare", remote}, {"init", "-q"}, {"config", "user.name", "t"}, {"config", "user.email", "t@example.com"},
+				{"remote", "add", "origin", remote}, {"commit", "-q", "--allow-empty", "-m", "one"}} {
+				require.NoError(t, exec.CommandContext(t.Context(), "git", args...).Run())
+			}
+			require.NoError(t, os.WriteFile("a.py", []byte("a = 1\n"), 0o600))
+			require.NoError(t, exec.CommandContext(t.Context(), "git", "add", "a.py").Run())
+			checked := filepath.Join(t.TempDir(), "checked")
+			stub := filepath.Join(t.TempDir(), "nullify")
+			require.NoError(t, os.WriteFile(stub, []byte("#!/bin/sh\ntouch "+shellPath(checked)+"\nexit 7\n"), 0o700))
+			cmd := &cobra.Command{}
+			cmd.SetContext(t.Context())
+			cmd.SetErr(io.Discard)
+
+			err := launchNativeGit(t.Context(), cmd, tt.args, stub)
+
+			require.Error(t, err)
+			require.FileExists(t, checked)
+		})
+	}
 }
 
 func TestAnAliasGetsTheChecksOfItsCommand(t *testing.T) {

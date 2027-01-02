@@ -317,7 +317,7 @@ Review the package policy in **Developer firewall** at `/developer-firewall?tab=
 
 Use `/packages npm ci` in chat or `nullify packages check -- npm ci` in a terminal.
 An install from a lockfile checks the versions that the lockfile pins, transitive packages too. This applies to npm, pnpm, Yarn,
-Bun and Poetry installs, and to the frozen options of uv, Cargo and Bundler. Without a pinned version, the CLI reads the
+Bun, Poetry, uv, Cargo and Bundler installs. Without a pinned version, the CLI reads the
 version from the public registry, but only for a project that uses the public registry, so private package names stay private.
 The coding agent checks installs before it runs tools or accepts dependency edits.
 
@@ -515,8 +515,9 @@ managed Git hooks, synthetic secret and code checks, and policy connectivity.
 These checks do not push commits or install packages.
 
 The launcher checks `git push` and `git commit`. Read-only commands such as
-`git status` pass through to native Git. Git aliases and unsupported push
-overrides are refused. The CLI also routes brew, npm, npx, pnpm, pnpx,
+`git status` pass through to native Git. Git aliases work, and an
+alias of `commit` or `push` gets the same checks. A managed computer refuses aliases
+and unsupported push overrides. The CLI also routes brew, npm, npx, pnpm, pnpx,
 yarn, bun, bunx, corepack, deno, volta, pip, pip3, uv, uvx, pipx, poetry,
 pdm, pipenv, conda, mamba, micromamba, pixi, go, cargo, gem, bundle and
 bundler. It checks recognized package commands through python, python3

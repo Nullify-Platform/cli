@@ -215,7 +215,7 @@ func checkGitPush(ctx context.Context, cmd *cobra.Command, destination string) e
 		}
 		return reviewGitUpdates(ctx, cmd, updates)
 	}
-	if !managedPush() && approval == (gitfirewall.Approval{}) {
+	if !managedSettings.Present() && approval == (gitfirewall.Approval{}) {
 		_, _, err := gitPolicyWithin(ctx, personalPushTimeout(folder))
 		switch {
 		case err != nil && folder:
@@ -248,13 +248,19 @@ func tryPersonalGitPushPolicy(ctx context.Context, cmd *cobra.Command, repo stri
 	if errors.Is(err, gitfirewall.ErrUnavailable) {
 		return false, nil
 	}
+	if err != nil && managedSettings.Present() {
+		return true, networkError("%w", err)
+	}
 	if err != nil {
 		return true, checkPushOffline(ctx, cmd, updates, err)
 	}
 	if !p.HasActiveRules() {
 		return false, nil
 	}
-	return true, enforceGitUpdatesWithPolicy(checkCtx, cmd, authCtx, p.ForPersonalDevice(), repo, updates, gitfirewall.Approval{}, false)
+	if !managedSettings.Present() {
+		p = p.ForPersonalDevice()
+	}
+	return true, enforceGitUpdatesWithPolicy(checkCtx, cmd, authCtx, p, repo, updates, gitfirewall.Approval{}, false)
 }
 
 func checkGitReceive(ctx context.Context, cmd *cobra.Command) error {
@@ -295,7 +301,7 @@ func enforceGitUpdates(ctx context.Context, cmd *cobra.Command, repo string, upd
 	if err != nil {
 		return networkError("%w", err)
 	}
-	if !managedPush() && !receive {
+	if !managedSettings.Present() && !receive {
 		p = p.ForPersonalDevice()
 	}
 	return enforceGitUpdatesWithPolicy(ctx, cmd, authCtx, p, repo, updates, approval, receive)
@@ -633,6 +639,10 @@ func launchNativeGit(ctx context.Context, cmd *cobra.Command, args []string, sel
 		args = expandGitAlias(ctx, bin, args)
 	}
 	call, err := parseGitInvocation(args)
+	overridden := personal && call.overridden
+	if overridden {
+		call, err = call.withOverrides(), nil
+	}
 	if err != nil && personal {
 		return runUncheckedGit(ctx, cmd, bin, args, err)
 	}
@@ -690,10 +700,8 @@ func launchNativeGit(ctx context.Context, cmd *cobra.Command, args []string, sel
 	case "push":
 		dir = call.pushDir
 		options, err := parsePushOptions(call.args)
-		if err != nil && personal {
-			return runUncheckedGit(ctx, cmd, bin, args, err)
-		}
-		if err != nil {
+		overridden = overridden || personal && err != nil
+		if err != nil && !personal {
 			return err
 		}
 		if cmd.Flags().Changed("approval") && options.dryRun {
@@ -706,10 +714,12 @@ func launchNativeGit(ctx context.Context, cmd *cobra.Command, args []string, sel
 		if err != nil {
 			return err
 		}
-		if err := preflightGitPush(ctx, cmd, self, dir, options.target, approval.ID != "" || approval.Reason != "", overrideReason); err != nil {
-			return err
+		if !overridden {
+			if err := preflightGitPush(ctx, cmd, self, dir, options.target, approval.ID != "" || approval.Reason != "", overrideReason); err != nil {
+				return err
+			}
 		}
-		hooks, err := preparePushHooksWithOverride(ctx, bin, self, dir, approval, overrideReason, skipRepoHooks)
+		hooks, err := preparePushHooksWithOverride(ctx, bin, self, dir, call.pushFlags, approval, overrideReason, skipRepoHooks)
 		if err != nil {
 			return err
 		}
@@ -723,10 +733,12 @@ func launchNativeGit(ctx context.Context, cmd *cobra.Command, args []string, sel
 				return authError("checked pushes require 'nullify auth login'. Remove any API token from the environment")
 			}
 			target := extractSubcommandPushTarget(call.command, call.args)
-			if err := preflightGitPush(ctx, cmd, self, dir, target, false, overrideReason); err != nil {
-				return err
+			if !overridden {
+				if err := preflightGitPush(ctx, cmd, self, dir, target, false, overrideReason); err != nil {
+					return err
+				}
 			}
-			hooks, err := preparePushHooksWithOverride(ctx, bin, self, dir, gitfirewall.Approval{}, overrideReason, false)
+			hooks, err := preparePushHooksWithOverride(ctx, bin, self, dir, call.pushFlags, gitfirewall.Approval{}, overrideReason, false)
 			if err != nil {
 				return err
 			}
@@ -746,16 +758,37 @@ func launchNativeGit(ctx context.Context, cmd *cobra.Command, args []string, sel
 			break
 		}
 		if personal {
-			if value, _ := gitAliasValue(ctx, bin, call.prefix, call.command); strings.HasPrefix(value, "!") && strings.Contains(value, "push") {
-				return runUncheckedGit(ctx, cmd, bin, args, errors.New("the alias runs a shell command"))
+			value, _ := gitAliasValue(ctx, bin, call.prefix, call.command)
+			script, isShell := strings.CutPrefix(value, "!")
+			if !isShell || !strings.Contains(script, "git") {
+				break
 			}
-			break
+			if isGitShim("git") && len(call.commitFlags) == 0 && !overridden && runtime.GOOS != "windows" {
+				return runShellAlias(ctx, cmd, bin, call.pushDir, script, call.args)
+			}
+			return runUncheckedGit(ctx, cmd, bin, args, errors.New("the alias runs a shell command"))
 		}
 		if strings.HasPrefix(call.command, "remote-") || gitAlias(ctx, bin, call.prefix, call.command) {
 			return usageError("use the native Git command name. Aliases and remote helpers cannot run through this launcher")
 		}
 	}
 	return runNativeGit(ctx, cmd, bin, dir, args, gitChildEnv())
+}
+
+// runShellAlias runs the shell command of an alias from the top folder of the repository, as Git does. Git puts its own
+// programs first on PATH, so only here do the Git commands of the script go through the launcher.
+func runShellAlias(ctx context.Context, cmd *cobra.Command, bin, dir, script string, args []string) error {
+	env := gitChildEnv()
+	query := exec.CommandContext(ctx, bin, "rev-parse", "--show-toplevel", "--show-prefix")
+	query.Dir, query.Env = dir, env
+	if out, err := query.Output(); err == nil {
+		top, prefix, _ := strings.Cut(strings.TrimSuffix(string(out), "\n"), "\n")
+		dir, env = top, append(env, "GIT_PREFIX="+prefix)
+	}
+	if len(args) > 0 {
+		script += ` "$@"`
+	}
+	return runNativeGit(ctx, cmd, "sh", dir, slices.Concat([]string{"-c", script, script}, args), env)
 }
 
 // runUncheckedGit runs a command that the launcher cannot check, and says so. Only a managed computer refuses it.
@@ -803,7 +836,7 @@ const maxGitAliases = 10
 func expandGitAlias(ctx context.Context, bin string, args []string) []string {
 	for range maxGitAliases {
 		call, err := parseGitInvocation(args)
-		if err != nil || call.command == "" || checkedGitCommands[call.command] || builtinGitCommands[call.command] {
+		if err != nil && !call.overridden || call.command == "" || checkedGitCommands[call.command] || builtinGitCommands[call.command] {
 			return args
 		}
 		value, _ := gitAliasValue(ctx, bin, call.prefix, call.command)
@@ -887,19 +920,6 @@ func readBoundedFile(path string, maxBytes int64) ([]byte, error) {
 	return data, nil
 }
 
-func extractGitDirFlags(flags []string) []string {
-	var out []string
-	for i := 0; i < len(flags); i++ {
-		if flags[i] == "--git-dir" && i+1 < len(flags) {
-			out = append(out, "--git-dir", flags[i+1])
-			i++
-		} else if strings.HasPrefix(flags[i], "--git-dir=") {
-			out = append(out, flags[i])
-		}
-	}
-	return out
-}
-
 func resolveOriginalHooksDir(ctx context.Context, bin, dir string, extraFlags ...string) (string, error) {
 	args := append(slices.Clone(extraFlags), "rev-parse", "--path-format=absolute", "--git-path", "hooks")
 	query := exec.CommandContext(ctx, bin, args...)
@@ -916,8 +936,8 @@ func resolveOriginalHooksDir(ctx context.Context, bin, dir string, extraFlags ..
 	return original, nil
 }
 
-func preparePushHooksWithOverride(ctx context.Context, bin, self, dir string, approval gitfirewall.Approval, overrideReason string, skipRepoHooks bool) (string, error) {
-	original, err := resolveOriginalHooksDir(ctx, bin, dir)
+func preparePushHooksWithOverride(ctx context.Context, bin, self, dir string, pushFlags []string, approval gitfirewall.Approval, overrideReason string, skipRepoHooks bool) (string, error) {
+	original, err := resolveOriginalHooksDir(ctx, bin, dir, pushFlags...)
 	if err != nil {
 		return "", err
 	}
@@ -998,7 +1018,7 @@ func writePushHooksWithOverride(hooks, original, self string, approval gitfirewa
 }
 
 func prepareCommitHooks(ctx context.Context, bin, self, dir string, commitFlags []string, overrideReason string, skipRepoHooks bool) (string, error) {
-	original, err := resolveOriginalHooksDir(ctx, bin, dir, extractGitDirFlags(commitFlags)...)
+	original, err := resolveOriginalHooksDir(ctx, bin, dir, commitFlags...)
 	if err != nil {
 		return "", err
 	}

@@ -100,10 +100,17 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 	if len(gitCalls) == 0 {
 		return pkgpolicy.GateAllow, ""
 	}
+	const envDenial = "Developer firewall blocked this command: GIT_CONFIG_* / GIT_EXEC_PATH environment overrides are prohibited."
+	if envBypass && !personal {
+		return pkgpolicy.GateDeny, envDenial
+	}
 	type operation struct {
 		dir, target, executable string
+		// skipsHooks is set when the command skips the installed hooks and no launcher puts the check back.
+		skipsHooks bool
 	}
 	var commits, pushes []operation
+	staged, unknown := false, false
 	if cwd == "" || !filepath.IsAbs(cwd) {
 		cwd = "."
 	}
@@ -112,10 +119,10 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 		if err != nil {
 			return pkgpolicy.GateDeny, "Developer firewall blocked this command: " + chat.SafeLine(err.Error())
 		}
-		if personal {
-			call.args, _ = withoutNoVerify(call.command, call.args)
-		}
 		op := operation{dir: call.pushDir, executable: gitArgs[0]}
+		if rest, skipped := withoutNoVerify(call.command, call.args); skipped && personal {
+			call.args, op.skipsHooks = rest, !isGitShim(gitArgs[0])
+		}
 		if !filepath.IsAbs(op.dir) {
 			op.dir = filepath.Join(cwd, op.dir)
 		}
@@ -125,6 +132,9 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 		case "commit":
 			if err := parseCommitOptions(call.args); err != nil {
 				return pkgpolicy.GateDeny, "Developer firewall blocked this command: " + chat.SafeLine(err.Error())
+			}
+			if op.skipsHooks && (staged || commitStages(call.args)) {
+				return pkgpolicy.GateDeny, "The Developer firewall cannot check files that this command stages and commits at once without hooks. Stage them first, or remove --no-verify"
 			}
 			commits = append(commits, op)
 		case "merge", "cherry-pick", "rebase", "am":
@@ -144,16 +154,19 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 				op.target = extractSubcommandPushTarget(call.command, call.args)
 				pushes = append(pushes, op)
 			}
+		case "add", "rm", "mv", "apply", "checkout", "restore", "reset", "stash":
+			staged = true
+		default:
+			unknown = unknown || !builtinGitCommands[call.command]
 		}
+	}
+	if envBypass && (unknown || len(commits)+len(pushes) > 0) {
+		return pkgpolicy.GateDeny, envDenial
 	}
 
 	if len(commits) == 0 && len(pushes) == 0 {
 		return pkgpolicy.GateAllow, ""
 	}
-	if envBypass {
-		return pkgpolicy.GateDeny, "Developer firewall blocked this command: GIT_CONFIG_* / GIT_EXEC_PATH environment overrides are prohibited."
-	}
-
 	ctx, cancel := context.WithTimeout(ctx, hookDeadline)
 	defer cancel()
 	policyTimeout := hookDeadline
@@ -185,6 +198,9 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 			return pkgpolicy.GateDeny, formatGitHookDecision("push", d)
 		}
 		routed := gitPushRouted(ctx, bin, op.dir, op.executable)
+		if routed && op.skipsHooks {
+			return pkgpolicy.GateDeny, "The Nullify hook checks the outgoing commits of this repository, and --no-verify skips it. Remove --no-verify"
+		}
 		if !routed && personal {
 			warnings = append(warnings, "Nullify did not check the outgoing commits. Run 'nullify firewall setup' to check each push")
 		}
@@ -267,14 +283,16 @@ func hookWordValue(w *syntax.Word) string {
 	return b.String()
 }
 
-func gitPushRouted(ctx context.Context, bin, dir, executable string) bool {
+// isGitShim reports whether the executable that a command names is the Nullify launcher.
+func isGitShim(executable string) bool {
 	home, homeErr := os.UserHomeDir()
 	self, selfErr := os.Executable()
-	if homeErr == nil && selfErr == nil {
-		shims := localfirewall.BinDir(home)
-		if localfirewall.IsShim(shims, self, executable) {
-			return true
-		}
+	return homeErr == nil && selfErr == nil && localfirewall.IsShim(localfirewall.BinDir(home), self, executable)
+}
+
+func gitPushRouted(ctx context.Context, bin, dir, executable string) bool {
+	if isGitShim(executable) {
+		return true
 	}
 	hooks, err := resolveOriginalHooksDir(ctx, bin, dir)
 	if err != nil {

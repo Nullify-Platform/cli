@@ -183,10 +183,10 @@ func checkGitDestination(ctx context.Context, cmd *cobra.Command, single bool) e
 	}
 	target := string(raw)
 	local := !single && !managedPush() && gitfirewall.LocalDestination(ctx, ".", target)
-	personal := !single && !managedPush()
+	personal := !single && (local || !managedSettings.Present())
 	timeout := pushPolicyTimeout
 	if personal {
-		timeout = personalPushTimeout(local)
+		timeout = personalPolicyTimeout
 	}
 	authCtx, p, err := gitPolicyWithin(ctx, timeout)
 	if err != nil && personal {

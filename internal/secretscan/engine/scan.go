@@ -56,11 +56,11 @@ type Match struct {
 	Confidence string
 }
 
-// Ruleset holds the compiled credential rules.
 // binaryProbe is the number of bytes that tell a binary file from text, as Git does. In a binary file only a rule with
 // high confidence applies, because the other rules match random bytes.
 const binaryProbe = 8000
 
+// Ruleset holds the compiled credential rules.
 type Ruleset struct {
 	rules []compiledRule
 }
