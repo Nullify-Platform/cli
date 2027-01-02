@@ -158,9 +158,7 @@ func TestInstallChecksTheLockedVersions(t *testing.T) {
 	const manifest = `{"name":"fixture","version":"1.0.0","private":true,"workspaces":["a"],`
 	locked := []string{"lodash 4.18.1", "minimist 1.2.8", "mkdirp 0.5.6"}
 	with := func(more ...string) []string { return append(slices.Clone(locked), more...) }
-	declared := func(lockfile, command string, more ...string) []string {
-		return append(more, "lodash ^4.18.1", "mkdirp ^0.5.1", unfrozen(lockfile, command))
-	}
+	declared := func(more ...string) []string { return append(more, "lodash ^4.18.1", "mkdirp ^0.5.1") }
 	const yarnRoot = `{"name":"fixture","workspaces":["a"],"dependencies":{"lodash":"^4.18.1"}`
 	unreadable := []string{manifestName + " : " + problemInputs}
 	unreadableLock := append(slices.Clone(unreadable), "lodash ^4.18.1", "mkdirp ^0.5.1")
@@ -172,26 +170,32 @@ func TestInstallChecksTheLockedVersions(t *testing.T) {
 		{name: "npm", project: "npm", command: "npm ci", want: locked},
 		{name: "npm without a frozen lockfile", project: "npm", command: "npm install", want: locked},
 		{name: "pnpm", project: "pnpm", command: "pnpm install --frozen-lockfile", want: locked},
-		{name: "pnpm without a frozen lockfile", project: "pnpm", command: "pnpm install", want: declared("pnpm-lock.yaml", "pnpm install --frozen-lockfile")},
-		{name: "pnpm with a flag that takes the frozen one back", project: "pnpm", command: "pnpm install --frozen-lockfile --no-frozen-lockfile", want: declared("pnpm-lock.yaml", "pnpm install --frozen-lockfile")},
-		{name: "pnpm with a value that takes the frozen flag back", project: "pnpm", command: "pnpm install --frozen-lockfile false", want: declared("pnpm-lock.yaml", "pnpm install --frozen-lockfile")},
+		{name: "pnpm without a frozen lockfile", project: "pnpm", command: "pnpm install", want: locked},
+		{name: "pnpm with a flag that takes the frozen one back", project: "pnpm", command: "pnpm install --frozen-lockfile --no-frozen-lockfile", want: locked},
+		{name: "pnpm with a value that takes the frozen flag back", project: "pnpm", command: "pnpm install --frozen-lockfile false", want: locked},
 		{name: "pnpm ci", project: "pnpm", command: "pnpm ci", want: locked},
 		{name: "yarn", project: "yarn", command: "yarn install --frozen-lockfile", want: locked},
-		{name: "yarn without a frozen lockfile", project: "yarn", command: "yarn", want: declared("yarn.lock", "yarn install --frozen-lockfile")},
-		{name: "yarn 1 with the flag of yarn 2", project: "yarn", command: "yarn install --immutable", want: declared("yarn.lock", "yarn install --frozen-lockfile")},
+		{name: "yarn without a frozen lockfile", project: "yarn", command: "yarn", want: locked},
+		{name: "yarn 1 with the flag of yarn 2", project: "yarn", command: "yarn install --immutable", want: locked},
 		{name: "yarn berry without a frozen lockfile", project: "yarn-berry", command: "yarn install", files: map[string]string{"package.json": yarnRoot + `,"packageManager":"yarn@4.5.0"}`},
-			want: declared("yarn.lock", "yarn install --immutable")},
-		{name: "a berry lockfile that yarn 1 ignores", project: "yarn-berry", command: "yarn install --immutable", want: declared("yarn.lock", "yarn install --frozen-lockfile")},
+			want: locked},
+		{name: "a berry lockfile that yarn 1 ignores", project: "yarn-berry", command: "yarn install --immutable", want: declared(yarnOneIgnores)},
 		{name: "a yarn 1 that does not read packageManager", project: "yarn-berry", command: "yarn install --immutable",
 			files: map[string]string{"package.json": yarnRoot + `,"packageManager":"yarn@4.5.0"}`, "bin/yarn": "", "bin/node_modules/yarn/package.json": `{"name":"yarn","version":"1.22.19"}`},
-			want:  declared("yarn.lock", "yarn install --frozen-lockfile")},
+			want:  declared(yarnOneIgnores)},
 		{name: "a yarn 1 that starts the release of the project", project: "yarn-berry", command: "yarn install --immutable",
 			files: map[string]string{".yarnrc.yml": "yarnPath: .yarn/releases/yarn-4.5.0.cjs\n", "bin/yarn": "", "bin/node_modules/yarn/package.json": `{"name":"yarn","version":"1.22.19"}`}, want: locked},
 		{name: "yarn berry", project: "yarn-berry", command: "yarn install --immutable", files: map[string]string{"package.json": yarnRoot + `,"packageManager":"yarn@4.5.0"}`}, want: locked},
 		{name: "bun", project: "bun", command: "bun install --frozen-lockfile", want: locked},
-		{name: "bun without a frozen lockfile", project: "bun", command: "bun install", want: declared("bun.lock", "bun install --frozen-lockfile")},
+		{name: "bun without a frozen lockfile", project: "bun", command: "bun install", want: locked},
+		{name: "bun that resolves every version again", project: "bun", command: "bun install --force", want: with("lodash ^4.18.1", "mkdirp ^0.5.1")},
 		{name: "bun ci", project: "bun", command: "bun ci", want: locked},
 		{name: "uv", project: "uv", command: "uv sync --frozen", want: []string{"jinja2 3.1.6", "markupsafe 2.1.5"}},
+		{name: "uv without a frozen lockfile", project: "uv", command: "uv sync", want: []string{"jinja2 3.1.6", "markupsafe 2.1.5"}},
+		{name: "uv with a range that the lockfile does not satisfy", project: "uv", command: "uv sync",
+			files: map[string]string{"pyproject.toml": "[project]\nname = \"x\"\ndependencies = [\"jinja2>=4\"]\n"}, want: []string{"jinja2 >=4", "jinja2 3.1.6", "markupsafe 2.1.5"}},
+		{name: "cargo without a frozen lockfile", project: "cargo", command: "cargo fetch", want: []string{"itoa 1.0.1", "memchr 2.4.0"}},
+		{name: "bundler without a frozen lockfile", project: "bundler", command: "bundle install", want: []string{"nokogiri 1.19.5", "racc 1.7.3", "rack 2.2.26"}},
 		{name: "poetry", project: "poetry", command: "poetry install", want: []string{"jinja2 3.1.6", "markupsafe 2.1.5"}},
 		{name: "cargo", project: "cargo", command: "cargo fetch --locked", want: []string{"itoa 1.0.1", "memchr 2.4.0"}},
 		{name: "bundler", project: "bundler", command: "bundle install --frozen", want: []string{"nokogiri 1.19.5", "racc 1.7.3", "rack 2.2.26"}},
@@ -217,10 +221,10 @@ func TestInstallChecksTheLockedVersions(t *testing.T) {
 			files: map[string]string{"package.json": manifest + `"packageManager":"yarn@4.5.0","dependencies":{"lodash":"^4.18.1","local":"link:./a"}}`}, want: locked},
 		{name: "a peer dependency of the project", project: "pnpm", command: "pnpm install",
 			files: map[string]string{"package.json": manifest + `"dependencies":{"lodash":"^4.18.1"},"peerDependencies":{"is-number":"^7.0.0"}}`},
-			want:  declared("pnpm-lock.yaml", "pnpm install --frozen-lockfile", "is-number ^7.0.0")},
+			want:  with("is-number ^7.0.0")},
 		{name: "a lockfile that the configuration turns off", project: "npm", command: "npm install",
 			files: map[string]string{".npmrc": "package-lock=false\n"}, want: with("lodash ^4.18.1", "mkdirp ^0.5.1")},
-		{name: "an update", project: "pnpm", command: "pnpm update", want: declared("pnpm-lock.yaml", "pnpm install --frozen-lockfile")},
+		{name: "an update", project: "pnpm", command: "pnpm update", want: declared()},
 		{name: "a lockfile with a different download address", project: "yarn", command: "yarn install --frozen-lockfile",
 			files: map[string]string{"yarn.lock": "# yarn lockfile v1\nlodash@^4.18.1:\n  version \"4.18.1\"\n  resolved \"https://example.org/lodash-4.18.1.tgz\"\n\nmkdirp@^0.5.1:\n  version \"0.5.6\"\n  resolved \"https://registry.yarnpkg.com/mkdirp/-/mkdirp-0.5.6.tgz\"\n"},
 			want:  []string{"lodash 4.18.1: " + problemOtherSource, "mkdirp 0.5.6"}},
@@ -262,10 +266,8 @@ func TestInstallChecksTheLockedVersions(t *testing.T) {
 	}
 }
 
-// unfrozen is the answer for a lockfile that the command does not have to obey.
-func unfrozen(lockfile, command string) string {
-	return lockfile + " : this command can install versions that it does not pin. Use '" + command + "'"
-}
+// yarnOneIgnores is the answer for a Yarn 2 lockfile in a project that runs Yarn 1.
+const yarnOneIgnores = "yarn.lock : Yarn 1 does not read it and can install other versions. Use Yarn 2 or later"
 
 func checkedPackages(t *testing.T, command, dir string) []string {
 	t.Helper()
@@ -362,7 +364,7 @@ func TestInstallChecksWhatTheManagerResolvesItself(t *testing.T) {
 			want:  []string{"ms 2.0.0", "@a/b 2.0.0"}},
 		{name: "yarn berry, Corepack told to run Yarn 1", command: "COREPACK_ENABLE_PROJECT_SPEC=0 yarn install --immutable",
 			files: map[string]string{"package.json": `{"packageManager":"yarn@4.5.0","dependencies":{"ms":"^2.0.0"}}`, "yarn.lock": "__metadata:\n  version: 8\n\"ms@npm:^2.0.0\":\n  version: 2.0.0\n  resolution: \"ms@npm:2.0.0\"\n"},
-			want:  []string{"ms ^2.0.0", unfrozen("yarn.lock", "yarn install --frozen-lockfile")}},
+			want:  []string{"ms ^2.0.0", yarnOneIgnores}},
 		{name: "yarn berry, the entry of another package", command: "yarn install --immutable",
 			files: map[string]string{".yarnrc.yml": "yarnPath: yarn.cjs\n", "package.json": packageJSON, "yarn.lock": "__metadata:\n  version: 8\n\"is-number@npm:^7.0.0, is-odd@npm:^3.0.0\":\n  version: 7.0.0\n  resolution: \"is-number@npm:7.0.0\"\n"},
 			want:  []string{"is-number 7.0.0", "is-odd ^3.0.0"}},

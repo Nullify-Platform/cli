@@ -144,7 +144,9 @@ func runCheckedPackageWithOverride(cmd *cobra.Command, args []string, required b
 	}
 	pkgs, install := pkgpolicy.InstallPackages(command, dir, false)
 	if install {
-		report := newPackageChecker(ctx, cmd.ErrOrStderr(), 0).CheckManager(ctx, pkgs, args[0])
+		cfg := packageCheckerConfig(ctx, 0)
+		cfg.Public = pkgpolicy.PublicSources(dir)
+		report := pkgpolicy.NewChecker(cfg).CheckManager(ctx, pkgs, args[0])
 		report.DenyUnchecked = required || report.DenyUnchecked
 		if err := enforcePackageRunReport(ctx, cmd.InOrStdin(), cmd.ErrOrStderr(), stdinIsTTY(), report, args, overrideReason); err != nil {
 			return err
@@ -182,12 +184,6 @@ func resolvePackagePolicySettings(ctx context.Context) (pkgpolicy.PolicySettings
 }
 
 func enforcePackageRunReport(ctx context.Context, in io.Reader, errOut io.Writer, interactive bool, report pkgpolicy.Report, args []string, overrideReason string) error {
-	for _, verdict := range report.Verdicts {
-		if verdict.Ruling() == pkgpolicy.RulingUnknown || verdict.Status == pkgpolicy.StatusNotCovered {
-			report.DenyUnchecked = true
-			break
-		}
-	}
 	var settings pkgpolicy.PolicySettings
 	var client *api.Client
 	if report.Ruling() == pkgpolicy.RulingDeny {
@@ -224,22 +220,20 @@ func evaluateAndEnforcePackageRunWithInput(
 		if report.NoPolicyNote {
 			fmt.Fprintln(errOut, pkgpolicy.PackagePolicyProblem(pkgpolicy.ErrNoPolicy))
 		}
-		if eval.Silent {
-			return nil
-		}
 		for _, v := range eval.Warned {
-			fmt.Fprintf(errOut, "Warning: %s\n", v.Line())
-		}
-		for _, v := range report.Verdicts {
-			if v.Status == pkgpolicy.StatusAllowed && v.Reason != "" {
-				fmt.Fprintln(errOut, v.Line())
+			if v.Status == pkgpolicy.StatusBlocked {
+				fmt.Fprintf(errOut, "Warning: %s\n", v.Line())
 			}
+		}
+		if note := report.UncheckedNote(); note != "" {
+			fmt.Fprintln(errOut, note)
 		}
 		return nil
 	}
+	blocked := pkgpolicy.Report{Verdicts: eval.Blocked, DenyUnchecked: report.DenyUnchecked}
 
 	if overrideReason == "" && eval.Overridable && interactive && in != nil {
-		fmt.Fprint(errOut, report.Text())
+		fmt.Fprint(errOut, blocked.Text())
 		reader := bufio.NewReader(in)
 		ok, confirmErr := confirm(reader, errOut, "Override this block? [y/N] ")
 		if confirmErr == nil && ok {
@@ -261,7 +255,7 @@ func evaluateAndEnforcePackageRunWithInput(
 
 	if overrideReason != "" {
 		if !eval.Overridable {
-			fmt.Fprint(errOut, report.Text())
+			fmt.Fprint(errOut, blocked.Text())
 			return withExitCode(ExitFindings, errors.New("this package block cannot be overridden (hard block or non-overridable rule such as malware, canary, tenant_deny, reserved_name, private_namespace, cooldown_unknown, or disallowed license rule)"))
 		}
 		cleanReason, err := pkgpolicy.ValidateOverrideReason(overrideReason)
@@ -289,7 +283,7 @@ func evaluateAndEnforcePackageRunWithInput(
 		return nil
 	}
 
-	fmt.Fprint(errOut, report.Text())
+	fmt.Fprint(errOut, blocked.Text())
 	if eval.Overridable {
 		if settings.OverrideNotifySecurity {
 			fmt.Fprintf(errOut, "  To override (security notifications enabled): %s\n", pkgpolicy.OverrideCommandHint(args))

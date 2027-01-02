@@ -83,6 +83,15 @@ type Policy struct {
 	VulnMinSeverity        string   `json:"vulnMinSeverity,omitempty"`
 	ProtectedRefPatterns   []string `json:"protectedRefPatterns,omitempty"`
 	OverrideNotifySecurity bool     `json:"overrideNotifySecurity,omitempty"`
+
+	warnIncomplete bool
+}
+
+// ForPersonalDevice returns the policy for a computer that the organisation does not manage. A check that cannot finish
+// is a warning there, because it shows no problem in the change.
+func (p Policy) ForPersonalDevice() Policy {
+	p.warnIncomplete = true
+	return p
 }
 
 // Change holds one path at one outgoing commit. Empty object IDs mean absent files.

@@ -12,7 +12,6 @@ import (
 	"github.com/nullify-platform/cli/internal/gitfirewall"
 	"github.com/nullify-platform/cli/internal/localfirewall"
 	"github.com/nullify-platform/cli/internal/pkgpolicy"
-	"github.com/nullify-platform/cli/internal/scanfile"
 	"github.com/spf13/cobra"
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -58,6 +57,13 @@ func runGitPreToolHook(ctx context.Context, cmd *cobra.Command, args []string) e
 
 func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy.Gate, string) {
 	file, err := syntax.NewParser().Parse(strings.NewReader(command), "")
+	personal := !managedSettings.Present()
+	if err != nil && !strings.Contains(strings.ToLower(command), "git") {
+		return pkgpolicy.GateAllow, ""
+	}
+	if err != nil && personal {
+		return pkgpolicy.GateWarn, "Nullify did not check this command: the shell syntax cannot be read."
+	}
 	if err != nil {
 		return pkgpolicy.GateDeny, "Developer firewall could not parse this command. Run the Git operation separately"
 	}
@@ -94,10 +100,6 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 	if len(gitCalls) == 0 {
 		return pkgpolicy.GateAllow, ""
 	}
-	if envBypass {
-		return pkgpolicy.GateDeny, "Developer firewall blocked this command: GIT_CONFIG_* / GIT_EXEC_PATH environment overrides are prohibited."
-	}
-
 	type operation struct {
 		dir, target, executable string
 	}
@@ -109,6 +111,9 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 		call, err := parseGitInvocation(gitArgs[1:])
 		if err != nil {
 			return pkgpolicy.GateDeny, "Developer firewall blocked this command: " + chat.SafeLine(err.Error())
+		}
+		if personal {
+			call.args, _ = withoutNoVerify(call.command, call.args)
 		}
 		op := operation{dir: call.pushDir, executable: gitArgs[0]}
 		if !filepath.IsAbs(op.dir) {
@@ -145,21 +150,23 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 	if len(commits) == 0 && len(pushes) == 0 {
 		return pkgpolicy.GateAllow, ""
 	}
+	if envBypass {
+		return pkgpolicy.GateDeny, "Developer firewall blocked this command: GIT_CONFIG_* / GIT_EXEC_PATH environment overrides are prohibited."
+	}
 
 	ctx, cancel := context.WithTimeout(ctx, hookDeadline)
 	defer cancel()
-	commitOnly := len(pushes) == 0 && !managedSettings.Present()
 	policyTimeout := hookDeadline
-	if commitOnly {
+	if personal {
 		policyTimeout = personalPolicyTimeout
 	}
 	authCtx, p, err := gitPolicyWithin(ctx, policyTimeout)
-	if err != nil && commitOnly {
+	if err != nil && personal {
 		dirs := make([]string, 0, len(commits))
 		for _, op := range commits {
 			dirs = append(dirs, op.dir)
 		}
-		return offlineCommitGate(ctx, dirs, err)
+		return offlineGitGate(ctx, dirs, err)
 	}
 	if err != nil {
 		return pkgpolicy.GateDeny, "Developer firewall could not check this command: " + chat.SafeLine(err.Error())
@@ -177,7 +184,11 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 		if d.Blocked {
 			return pkgpolicy.GateDeny, formatGitHookDecision("push", d)
 		}
-		if !gitPushRouted(ctx, bin, op.dir, op.executable) {
+		routed := gitPushRouted(ctx, bin, op.dir, op.executable)
+		if !routed && personal {
+			warnings = append(warnings, "Nullify did not check the outgoing commits. Run 'nullify firewall setup' to check each push")
+		}
+		if !routed && !personal {
 			return pkgpolicy.GateDeny, "The outgoing commits could not be verified. Use 'nullify git push' or install the Developer firewall with 'nullify firewall setup'"
 		}
 		for _, f := range d.WarnFindings {
@@ -200,26 +211,26 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 	return pkgpolicy.GateAllow, ""
 }
 
-// offlineCommitGate is the answer for commits when there is no Git policy to read. It scans the staged changes for
-// secrets on this computer, and only a secret stops the commit.
-func offlineCommitGate(ctx context.Context, dirs []string, reason error) (pkgpolicy.Gate, string) {
-	var unread []string
+// offlineGitGate is the answer when there is no Git policy to read. It checks the staged changes of each commit for
+// secrets on this computer, and only a secret stops the command. The Git launcher checks a push.
+func offlineGitGate(ctx context.Context, dirs []string, reason error) (pkgpolicy.Gate, string) {
+	why := chat.SafeLine(strings.TrimSuffix(reason.Error(), "."))
+	if len(dirs) == 0 {
+		return pkgpolicy.GateWarn, fmt.Sprintf("Nullify did not check the Git policy for this command: %s.", why)
+	}
+	var notes []string
 	for _, dir := range dirs {
-		scan, err := scanfile.ScanStaged(ctx, dir)
-		if err != nil {
-			unread = append(unread, chat.SafeLine(err.Error()))
-			continue
+		d := gitfirewall.CheckLocalStaged(ctx, dir)
+		if d.Blocked {
+			return pkgpolicy.GateDeny, formatGitHookDecision("commit", d)
 		}
-		if len(scan.Findings) > 0 {
-			return pkgpolicy.GateDeny, "Developer firewall blocked this commit: " + strings.TrimSpace(scan.Text("staged changes"))
-		}
-		for _, file := range scan.Unread() {
-			unread = append(unread, chat.SafeLine(file))
+		for _, f := range d.WarnFindings[:min(len(d.WarnFindings), 5)] {
+			notes = append(notes, chat.SafeLine(strings.TrimSuffix(f.Message, ".")))
 		}
 	}
-	msg := fmt.Sprintf("Nullify checked this commit for secrets only: %s.", chat.SafeLine(strings.TrimSuffix(reason.Error(), ".")))
-	if len(unread) > 0 {
-		msg += " Not checked: " + strings.Join(unread[:min(len(unread), 5)], "; ") + "."
+	msg := fmt.Sprintf("Nullify checked this commit for secrets only: %s.", why)
+	if len(notes) > 0 {
+		msg += " " + strings.Join(notes, "; ") + "."
 	}
 	return pkgpolicy.GateWarn, msg
 }

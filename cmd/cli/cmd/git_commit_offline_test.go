@@ -26,11 +26,11 @@ func TestCommitHookScansForSecretsWhenSignedOut(t *testing.T) {
 		want     string
 	}{
 		{name: "a clean change passes and says what was checked", content: "a = 1\n", args: []string{"--hook"}, wantExit: ExitSuccess, want: notice},
-		{name: "a staged secret stops the commit", content: "key = \"AKIA" + "Z7QX5RTWPLM2VN4K\"\n", args: []string{"--hook"}, wantExit: ExitFindings, want: "a.py:1"},
+		{name: "a staged secret stops the commit", content: "key = \"AKIA" + "Z7QX5RTWPLM2VN4K\"\n", args: []string{"--hook"}, wantExit: ExitFindings, want: "a.py, line 1"},
 		{name: "the message hook does not repeat the scan", content: "key = \"AKIA" + "Z7QX5RTWPLM2VN4K\"\n", args: []string{"--hook", "--commit-msg", "MSG"}, wantExit: ExitSuccess, want: "Nullify did not check the commit message: "},
-		{name: "the launcher scans for secrets too", content: "key = \"AKIA" + "Z7QX5RTWPLM2VN4K\"\n", args: []string{"--launcher"}, wantExit: ExitFindings, want: "a.py:1"},
+		{name: "the launcher scans for secrets too", content: "key = \"AKIA" + "Z7QX5RTWPLM2VN4K\"\n", args: []string{"--launcher"}, wantExit: ExitFindings, want: "a.py, line 1"},
 		{name: "the launcher lets a clean change pass", content: "a = 1\n", args: []string{"--launcher"}, wantExit: ExitSuccess, want: notice},
-		{name: "a scan that cannot run lets the commit through and says so", content: "a = 1\n", config: "filter.x=y.clean", args: []string{"--hook"}, wantExit: ExitSuccess, want: "Nullify did not check this commit: "},
+		{name: "a scan that cannot run lets the commit through and says so", content: "a = 1\n", config: "filter.x=y.clean", args: []string{"--hook"}, wantExit: ExitSuccess, want: "Nullify did not finish the check of this commit: "},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -69,9 +69,12 @@ func TestAgentCommitWithoutPolicy(t *testing.T) {
 		wantMsg string
 	}{
 		{name: "a clean commit continues", content: "a = 1\n", command: "git commit -m x", want: pkgpolicy.GateWarn, wantMsg: "Nullify checked this commit for secrets only: "},
-		{name: "a staged secret stops the commit", content: secret, command: "git commit -m x", want: pkgpolicy.GateDeny, wantMsg: "a.py:1"},
-		{name: "a push stops", content: "a = 1\n", command: "git push origin HEAD", want: pkgpolicy.GateDeny, wantMsg: "could not check this command"},
-		{name: "a commit with a push stops", content: "a = 1\n", command: "git commit -m x && git push", want: pkgpolicy.GateDeny, wantMsg: "could not check this command"},
+		{name: "a staged secret stops the commit", content: secret, command: "git commit -m x", want: pkgpolicy.GateDeny, wantMsg: "a.py, line 1"},
+		{name: "a push continues, and the launcher checks it", content: "a = 1\n", command: "git push origin HEAD", want: pkgpolicy.GateWarn, wantMsg: "did not check the Git policy"},
+		{name: "a commit with a push continues", content: "a = 1\n", command: "git commit -m x && git push", want: pkgpolicy.GateWarn, wantMsg: "for secrets only"},
+		{name: "a secret with a push stops", content: secret, command: "git commit -m x && git push", want: pkgpolicy.GateDeny, wantMsg: "a.py, line 1"},
+		{name: "a commit that skips the repository hooks is still checked", content: secret, command: "git commit --no-verify -m x", want: pkgpolicy.GateDeny, wantMsg: "a.py, line 1"},
+		{name: "a push on a managed device stops", content: "a = 1\n", command: "git push", managed: &managed.Settings{Files: []string{"policy"}}, want: pkgpolicy.GateDeny, wantMsg: "could not check this command"},
 		{name: "a commit on a managed device stops", content: "a = 1\n", command: "git commit -m x", managed: &managed.Settings{Files: []string{"policy"}}, want: pkgpolicy.GateDeny, wantMsg: "could not check this command"},
 	}
 	for _, tt := range tests {
@@ -133,7 +136,7 @@ func TestOfflineChecksFindSecretsWithoutThePolicy(t *testing.T) {
 		err := checkGitPush(t.Context(), cmd, "--hook")
 
 		require.Equal(t, ExitFindings, ExitCodeForError(err))
-		require.Contains(t, stderr.String(), "possible aws credential")
+		require.Contains(t, stderr.String(), "aws credential")
 	})
 
 	t.Run("a folder that has the commit does not hide it from a server without a readable address", func(t *testing.T) {
@@ -149,7 +152,7 @@ func TestOfflineChecksFindSecretsWithoutThePolicy(t *testing.T) {
 		err := checkGitPush(t.Context(), cmd, "--hook")
 
 		require.Equal(t, ExitFindings, ExitCodeForError(err))
-		require.Contains(t, stderr.String(), "possible aws credential")
+		require.Contains(t, stderr.String(), "aws credential")
 	})
 
 	t.Run("a commit message with a secret stops", func(t *testing.T) {
@@ -159,7 +162,7 @@ func TestOfflineChecksFindSecretsWithoutThePolicy(t *testing.T) {
 		err := checkGitCommit(t.Context(), cmd, []string{"--launcher", "--commit-msg", "MSG"})
 
 		require.Equal(t, ExitFindings, ExitCodeForError(err))
-		require.Contains(t, stderr.String(), "possible aws credential")
+		require.Contains(t, stderr.String(), "aws credential")
 	})
 
 	t.Run("a folder that cannot be read does not hide a secret in the next one", func(t *testing.T) {
@@ -170,7 +173,7 @@ func TestOfflineChecksFindSecretsWithoutThePolicy(t *testing.T) {
 		gate, msg := evaluateGitHookCommand(t.Context(), "git -C "+t.TempDir()+" commit -m x; git commit -m x", ".")
 
 		require.Equal(t, pkgpolicy.GateDeny, gate)
-		require.Contains(t, msg, "a.py:1")
+		require.Contains(t, msg, "a.py, line 1")
 	})
 }
 

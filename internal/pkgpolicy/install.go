@@ -107,8 +107,8 @@ func (s *scan) installInputs(in install, script string) []Package {
 		}
 		out = append(out, deps...)
 	}
-	if pins, ok := s.frozenPins(root, rel, in); ok {
-		out = append(withoutPins(out, pins), pins...)
+	if pins, ok := s.lockedPins(root, rel, in); ok {
+		out = append(withoutPins(out, pins, frozenInstall(in.tool, in.args)), pins...)
 	}
 	if len(out) == 0 {
 		return []Package{unknown}

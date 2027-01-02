@@ -27,6 +27,10 @@ import (
 const detectorRevision = "nullify-credentials-v1"
 const maxCandidates = 128
 const referenceAudit = "typescript-reference"
+
+// possibleSecret is the rule of a match that only looks like a credential, such as a password in a test. It warns, and a
+// person decides.
+const possibleSecret = "possible-secret"
 const maxBatch = 24
 
 var compileCredentials = sync.OnceValues(func() (*engine.Ruleset, error) {
@@ -199,17 +203,17 @@ func SecretCheck(scope string, classify Classifier) Check {
 		var key []byte
 		var candidates []Evidence
 		occurrences := make(map[string][]Finding)
-		var confirmed, reported, references []Finding
+		var confirmed, reported, possible, references []Finding
 		for i, change := range changes {
 			if err := ctx.Err(); err != nil {
-				return append(confirmed, reported...), errSecretCoverage
+				return slices.Concat(confirmed, reported, possible), errSecretCoverage
 			}
 			if change.NewOID == "" {
 				continue
 			}
 			matches, err := ruleset.ScanContext(ctx, change.Path, change.After)
 			if err != nil {
-				return append(confirmed, reported...), errSecretCoverage
+				return slices.Concat(confirmed, reported, possible), errSecretCoverage
 			}
 			before := knownSecrets(ctx, ruleset, change, len(matches) > 0)
 			for _, match := range matches {
@@ -227,7 +231,11 @@ func SecretCheck(scope string, classify Classifier) Check {
 				if location == "" {
 					location = fmt.Sprintf("object %d", i+1)
 				}
-				f := Finding{Rule: "secrets", Message: fmt.Sprintf("possible %s credential in commit %.12s, %s, line %d", ev.Family, change.Commit, location, match.StartLine)}
+				place := fmt.Sprintf("%s credential in commit %.12s, %s, line %d", ev.Family, change.Commit, location, match.StartLine)
+				f := Finding{Rule: "secrets", Message: place}
+				if match.Confidence != engine.ConfidenceHigh && ev.Checksum != "pass" {
+					f = Finding{Rule: possibleSecret, Message: "possible " + place}
+				}
 				if ev.Checksum == "pass" || ev.Family == "private-key" {
 					confirmed = append(confirmed, f)
 					if len(confirmed) >= maxCandidates {
@@ -235,23 +243,29 @@ func SecretCheck(scope string, classify Classifier) Check {
 					}
 					continue
 				}
+				if !ev.Template && f.Rule == possibleSecret {
+					if len(possible) < maxCandidates {
+						possible = append(possible, f)
+					}
+					continue
+				}
 				if !ev.Template {
 					reported = append(reported, f)
 					if len(reported) >= maxCandidates {
-						return append(confirmed, reported...), nil
+						return slices.Concat(confirmed, reported, possible), nil
 					}
 					continue
 				}
 				if key == nil {
 					key, err = evidenceKey()
 					if err != nil {
-						return append(confirmed, append(reported, f)...), errSecretCoverage
+						return slices.Concat(confirmed, reported, possible, []Finding{f}), errSecretCoverage
 					}
 				}
 				ev = evidenceFor(key, scope, match)
 				if _, ok := occurrences[ev.ID]; !ok {
 					if len(candidates) == maxCandidates {
-						return append(confirmed, append(reported, f)...), errSecretCoverage
+						return slices.Concat(confirmed, reported, possible, []Finding{f}), errSecretCoverage
 					}
 					candidates = append(candidates, ev)
 				}
@@ -260,9 +274,9 @@ func SecretCheck(scope string, classify Classifier) Check {
 				}
 			}
 		}
-		reported = append(reported, references...)
+		reported = slices.Concat(reported, possible, references)
 		if len(confirmed) > 0 {
-			return confirmed, nil
+			return append(confirmed, possible...), nil
 		}
 		if len(candidates) == 0 {
 			return reported, nil
@@ -337,4 +351,9 @@ func CheckLocalMessage(ctx context.Context, message []byte) Decision {
 	return localSecretsPolicy.EvaluateCommitMessage(ctx, message, SecretCheck("", nil))
 }
 
-var localSecretsPolicy = Policy{Secrets: Block}
+// CheckLocalStaged reports the secrets in the staged changes. It uses the rules on this computer and no policy.
+func CheckLocalStaged(ctx context.Context, dir string) Decision {
+	return localSecretsPolicy.EvaluateStaged(ctx, dir, SecretCheck("", nil), nil)
+}
+
+var localSecretsPolicy = Policy{Secrets: Block}.ForPersonalDevice()

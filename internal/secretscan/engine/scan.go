@@ -52,9 +52,15 @@ type Match struct {
 	Entropy                                           float64
 	StartLine, EndLine, StartColumn, EndColumn        int
 	Encoded, TypeScriptReference                      bool
+	// Confidence is the confidence of the rule that matched.
+	Confidence string
 }
 
 // Ruleset holds the compiled credential rules.
+// binaryProbe is the number of bytes that tell a binary file from text, as Git does. In a binary file only a rule with
+// high confidence applies, because the other rules match random bytes.
+const binaryProbe = 8000
+
 type Ruleset struct {
 	rules []compiledRule
 }
@@ -156,7 +162,11 @@ func (r compiledRule) capture(indices []int) (int, int) {
 
 func (rs *Ruleset) scan(ctx context.Context, path string, content []byte, line int, encoded bool, hits *[]Match) error {
 	lower := bytes.ToLower(content)
+	binary := bytes.IndexByte(content[:min(len(content), binaryProbe)], 0) >= 0
 	for _, r := range rs.rules {
+		if binary && r.Confidence != ConfidenceHigh {
+			continue
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -192,7 +202,7 @@ func (rs *Ruleset) scan(ctx context.Context, path string, content []byte, line i
 				number += bytes.Count(content[prev:start], []byte{'\n'})
 				prev = start
 			}
-			hit := Match{RuleID: r.ID, File: path, SecretType: r.SecretType, Secret: secret, Match: full, Checksum: checksum, Entropy: entropy, Encoded: encoded}
+			hit := Match{RuleID: r.ID, File: path, SecretType: r.SecretType, Secret: secret, Match: full, Checksum: checksum, Entropy: entropy, Encoded: encoded, Confidence: r.Confidence}
 			if !encoded && r.ID == "generic-credential-assignment" && entropy < 4.15 {
 				hit.TypeScriptReference = typeScriptReference(path, content, start, end)
 			}

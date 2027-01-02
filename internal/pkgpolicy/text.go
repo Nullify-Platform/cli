@@ -2,6 +2,7 @@ package pkgpolicy
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -123,6 +124,41 @@ func (r Report) Text() string {
 		}
 	}
 	return b.String()
+}
+
+// notedPackages and notedReasons bound the names and the reasons in UncheckedNote.
+const (
+	notedPackages = 3
+	notedReasons  = 2
+)
+
+// UncheckedNote returns one line about the packages that the policy did not check, or "" when it checked them all.
+// An allowed version whose release time is not known counts as checked.
+func (r Report) UncheckedNote() string {
+	var names, reasons []string
+	for _, v := range r.Verdicts {
+		answered := v.Rule == "cooldown_unknown" && v.Action == "allow"
+		if answered || v.Ruling() != RulingUnknown && v.Status != StatusNotCovered {
+			continue
+		}
+		names = append(names, v.Label())
+		reason := "your package policy does not cover it"
+		if v.Problem != "" {
+			reason = strings.TrimSuffix(chat.SafeLine(v.Problem), ".")
+		}
+		if !slices.Contains(reasons, reason) {
+			reasons = append(reasons, reason)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+
+	list := strings.Join(names[:min(len(names), notedPackages)], ", ")
+	if more := len(names) - notedPackages; more > 0 {
+		list += fmt.Sprintf(" and %d more", more)
+	}
+	return "Nullify did not check " + list + ": " + strings.Join(reasons[:min(len(reasons), notedReasons)], "; ") + ". The command continues."
 }
 
 // Denial tells the model why the policy stopped the change and which actions it can suggest.

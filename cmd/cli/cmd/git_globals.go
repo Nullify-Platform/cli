@@ -3,6 +3,7 @@ package cmd
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -166,44 +167,64 @@ func extractSubcommandPushTarget(command string, args []string) string {
 	return ""
 }
 
-func parseCommitOptions(args []string) error {
-	valuedShort := map[byte]bool{'m': true, 'F': true, 'C': true, 'c': true, 't': true}
-	valuedLong := map[string]bool{
-		"--message": true, "--file": true, "--reuse-message": true, "--reedit-message": true,
-		"--fixup": true, "--squash": true, "--template": true, "--cleanup": true,
-		"--author": true, "--date": true, "--pathspec-from-file": true,
-		"--trailer": true,
+// withoutNoVerify returns the arguments without the flags that skip the hooks of the repository, and whether there was
+// such a flag. git merge -n and git push -n mean something else, so only git commit has the short flag.
+func withoutNoVerify(command string, args []string) (rest []string, skipped bool) {
+	if !slices.Contains([]string{"commit", "merge", "cherry-pick", "rebase", "am", "push"}, command) {
+		return args, false
 	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		if a == "--" {
-			return nil
-		}
-		if !strings.HasPrefix(a, "-") || a == "-" {
+		key, _, attached := strings.Cut(a, "=")
+		takesNext := false
+		switch {
+		case a == "--":
+			return append(rest, args[i:]...), skipped
+		case len(key) >= 6 && strings.HasPrefix("--no-verify", key):
+			skipped = true
 			continue
-		}
-		if strings.HasPrefix(a, "--") {
-			key, _, attached := strings.Cut(a, "=")
-			if key == "--no-verify" || (len(key) >= 6 && strings.HasPrefix("--no-verify", key)) {
-				return usageError("the Developer firewall requires pre-commit verification (remove --no-verify / -n)")
+		case command != "commit" || !strings.HasPrefix(a, "-"):
+		case strings.HasPrefix(a, "--"):
+			takesNext = commitValuedLong[key] && !attached
+		default:
+			flags, value := a, ""
+			if at := strings.IndexAny(a, commitValuedShort+commitOptionalShort); at > 0 {
+				flags, value = a[:at], a[at:]
+				takesNext = len(value) == 1 && strings.Contains(commitValuedShort, value)
 			}
-			if !attached && valuedLong[key] {
-				i++
-			}
-			continue
-		}
-		for j := 1; j < len(a); j++ {
-			ch := a[j]
-			if ch == 'n' {
-				return usageError("the Developer firewall requires pre-commit verification (remove --no-verify / -n)")
-			}
-			if valuedShort[ch] {
-				if j == len(a)-1 {
-					i++
-				}
-				break
+			kept := strings.ReplaceAll(flags, "n", "")
+			skipped = skipped || kept != flags
+			a = kept + value
+			if a == "-" && kept != flags {
+				continue
 			}
 		}
+		rest = append(rest, a)
+		if takesNext && i+1 < len(args) {
+			i++
+			rest = append(rest, args[i])
+		}
+	}
+	return rest, skipped
+}
+
+// commitValuedShort are the short flags of git commit that take a value, and commitOptionalShort the ones whose value
+// can only be attached.
+const (
+	commitValuedShort   = "mFCct"
+	commitOptionalShort = "uS"
+)
+
+var commitValuedLong = map[string]bool{
+	"--message": true, "--file": true, "--reuse-message": true, "--reedit-message": true,
+	"--fixup": true, "--squash": true, "--template": true, "--cleanup": true,
+	"--author": true, "--date": true, "--pathspec-from-file": true,
+	"--trailer": true,
+}
+
+func parseCommitOptions(args []string) error {
+	if _, skipped := withoutNoVerify("commit", args); skipped {
+		return usageError("the Developer firewall requires pre-commit verification (remove --no-verify / -n)")
 	}
 	return nil
 }

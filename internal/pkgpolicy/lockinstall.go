@@ -92,31 +92,26 @@ var (
 
 const yarnHeader = "# yarn lockfile v1"
 
-// thawed says why an install of pnpm, Yarn or Bun can use other versions than the ones in its lockfile, or returns ""
-// when it cannot. Without a frozen flag these managers ignore a lockfile that they cannot use, and resolve the ranges
-// of package.json again.
-func (p npmProject) thawed(in install, data []byte, config string) string {
-	frozen := frozenInstall(in.tool, in.args)
-	command := in.tool + " install --frozen-lockfile"
-	if in.tool == "yarn" {
-		text := strings.ReplaceAll(string(data), "\r\n", "\n")
-		headers := strings.Count("\n"+text+"\n", "\n"+yarnHeader+"\n")
-		switch modern := p.modernYarn(config); {
-		case yarnBerry(text) && modern:
-			command = "yarn install --immutable"
-		case yarnBerry(text):
-			frozen = frozen && slices.Contains(in.args, "--frozen-lockfile")
-		case headers == 0 || headers != strings.Count(text, "yarn lockfile v") || strings.Contains(text, "__metadata"):
-			return "Yarn can ignore it, because it does not have the one line '" + yarnHeader + "'"
-		default:
-			frozen = frozen && slices.Contains(in.args, "--frozen-lockfile")
-		}
-		frozen = frozen && !yarnForce.MatchString(config)
-	}
-	if frozen {
+// ignoredLock says why Yarn does not read the lockfile of the project, or returns "" when the manager reads it. An
+// install without a frozen flag also keeps each locked version that satisfies package.json.
+func (p npmProject) ignoredLock(in install, data []byte, config string) string {
+	if in.tool != "yarn" {
 		return ""
 	}
-	return "this command can install versions that it does not pin. Use '" + command + "'"
+
+	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+	headers := strings.Count("\n"+text+"\n", "\n"+yarnHeader+"\n")
+	switch {
+	case yarnBerry(text):
+		frozen := frozenInstall(in.tool, in.args) && slices.Contains(in.args, "--frozen-lockfile") && !yarnForce.MatchString(config)
+		if p.modernYarn(config) || frozen {
+			return ""
+		}
+		return "Yarn 1 does not read it and can install other versions. Use Yarn 2 or later"
+	case headers == 0 || headers != strings.Count(text, "yarn lockfile v") || strings.Contains(text, "__metadata"):
+		return "Yarn can ignore it, because it does not have the one line '" + yarnHeader + "'"
+	}
+	return ""
 }
 
 // modernYarn reports whether the project runs Yarn 2 or later, which obeys --immutable. Yarn 1 ignores that flag. It
@@ -316,7 +311,7 @@ func (s *scan) npmInputs(root *os.Root, rel string, in install, script string) [
 		return append(s.declared(root, rel, p, lockfile, "", nil), unknown...)
 	}
 	if in.tool != "npm" {
-		if why := p.thawed(in, data, config); why != "" || updateVerbs[in.verb] {
+		if why := p.ignoredLock(in, data, config); why != "" || updateVerbs[in.verb] {
 			return s.declared(root, rel, p, lockfile, why, unknown)
 		}
 	}
@@ -324,7 +319,8 @@ func (s *scan) npmInputs(root *os.Root, rel string, in install, script string) [
 	if err != nil {
 		return append(s.declared(root, rel, p, lockfile, "", nil), unknown...)
 	}
-	loose := locked.stale || !readable || updateVerbs[in.verb] || lockOff.MatchString(config) ||
+	refetch := in.tool == "bun" && (slices.Contains(in.args, "--force") || slices.Contains(in.args, "-f"))
+	loose := refetch || locked.stale || !readable || updateVerbs[in.verb] || lockOff.MatchString(config) ||
 		inWorkspace(in.tool, filepath.Join(s.root, rel))
 
 	manifests, ok := s.workspaceManifests(root, rel, p, locked.folders)
@@ -1164,11 +1160,14 @@ func (w npmBunWorkspace) specs() map[string]string {
 		OptionalDependencies: w.OptionalDependencies, PeerDependencies: w.PeerDependencies}.specs()
 }
 
-// frozenPins returns the versions that the lockfile of uv, poetry, cargo or bundler pins for a frozen install. ok is
-// false when the install can use other versions.
-func (s *scan) frozenPins(root *os.Root, rel string, in install) (pins []Package, ok bool) {
+// upgradeFlag matches an argument that makes uv, cargo or bundler ignore versions of the lockfile.
+var upgradeFlag = regexp.MustCompile(`^(?:-U|-P.*|--upgrade.*|--refresh.*|--resolution.*|--prerelease.*|--update.*|--redownload)$`)
+
+// lockedPins returns the versions that the lockfile of uv, poetry, cargo or bundler pins for an install. ok is false
+// when the install does not start from the lockfile.
+func (s *scan) lockedPins(root *os.Root, rel string, in install) (pins []Package, ok bool) {
 	name := frozenLockfiles[in.tool]
-	if name == "" || !frozenInstall(in.tool, in.args) || len(in.files) > 0 || inWorkspace(in.tool, filepath.Join(s.root, rel)) {
+	if name == "" || updateVerbs[in.verb] || slices.ContainsFunc(in.args, upgradeFlag.MatchString) || len(in.files) > 0 || inWorkspace(in.tool, filepath.Join(s.root, rel)) {
 		return nil, false
 	}
 	data, ok := s.readInput(root, filepath.Join(rel, name), maxLockfileBytes)
@@ -1249,19 +1248,38 @@ func lockAddresses(eco Ecosystem, data []byte) []string {
 }
 
 // withoutPins returns the declared dependencies that need a check of their own when the versions come from pins: the
-// ones that have no pin, and the ones that do not come from the public registry.
-func withoutPins(declared, pins []Package) []Package {
+// ones that have no pin, the ones that do not come from the public registry, and, unless the install is frozen, the
+// ones whose range no pin satisfies.
+func withoutPins(declared, pins []Package, frozen bool) []Package {
 	name := func(p Package) string {
 		if p.Ecosystem == EcosystemPyPI {
 			return normalizeLockPyPIName(p.Name)
 		}
 		return p.Name
 	}
-	pinned := map[string]bool{}
+	pinned := map[string][]string{}
 	for _, p := range pins {
-		pinned[name(p)] = true
+		pinned[name(p)] = append(pinned[name(p)], p.Version)
 	}
 	return slices.DeleteFunc(declared, func(p Package) bool {
-		return (p.Problem == "" || p.gatewayHost != "") && pinned[name(p)]
+		held := frozen && len(pinned[name(p)]) > 0 ||
+			slices.ContainsFunc(pinned[name(p)], func(version string) bool { return satisfies(p, version) })
+		return (p.Problem == "" || p.gatewayHost != "") && held
 	})
+}
+
+// satisfies reports whether the locked version answers the declared dependency.
+func satisfies(p Package, locked string) bool {
+	spec := strings.TrimSpace(cmp.Or(p.Version, p.Spec))
+	switch {
+	case spec == "" || spec == locked:
+		return true
+	case p.Ecosystem == EcosystemCargo && spec[0] >= '0' && spec[0] <= '9':
+		spec = "^" + spec
+	case p.Ecosystem == EcosystemGem:
+		spec = strings.ReplaceAll(spec, "~>", "~=")
+	}
+	r, ok := rangeFor(p.Ecosystem, spec)
+	v, parsed := parseVersion(locked)
+	return ok && parsed && r.matches(v)
 }

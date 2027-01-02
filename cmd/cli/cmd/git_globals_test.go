@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/nullify-platform/cli/internal/localfirewall"
+	"github.com/nullify-platform/cli/internal/managed"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
@@ -82,6 +83,9 @@ func TestGitShimNativeCommands(t *testing.T) {
 }
 
 func TestGitShimPushGuardrails(t *testing.T) {
+	prev := managedSettings
+	t.Cleanup(func() { managedSettings = prev })
+	managedSettings = &managed.Settings{Files: []string{"managed.json"}}
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_TERMINAL_PROMPT", "0")

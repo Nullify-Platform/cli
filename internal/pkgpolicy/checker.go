@@ -1,6 +1,7 @@
 package pkgpolicy
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -38,6 +39,18 @@ const maxPackages = 50
 // gatewayBatches bounds the concurrent batches that this device asks its gateway about.
 const gatewayBatches = 4
 
+// problemNoVersion is the problem of a package whose version only the package manager knows.
+const problemNoVersion = "pin an exact package version"
+
+// launcherConcurrency bounds the concurrent lookups of one launcher batch, so that a large lockfile fits the deadline.
+const launcherConcurrency = 32
+
+// maxExplainBatch and explainBatches bound the packages of one batch request and the concurrent requests.
+const (
+	maxExplainBatch = 500
+	explainBatches  = 4
+)
+
 // batchConcurrency bounds concurrent explainer requests during lockfile batch audits.
 const batchConcurrency = 8
 
@@ -53,6 +66,11 @@ type Config struct {
 	RegistryClient *http.Client
 	// NPMRegistry, PyPI and Conda opt into version resolution for the specified registries.
 	NPMRegistry, PyPI, Conda string
+	// Public reports whether the machine takes the package from the default public registry, so that its version can be
+	// resolved there. nil: only the registries above resolve versions.
+	Public func(Package) bool
+	// Unavailable is why there is no Explainer.
+	Unavailable error
 	// DenyUnchecked refuses a package that could not be checked, as the organisation's managed settings
 	// requiredGuardrails.packagePolicyUnavailable "deny" ask. False lets the user decide.
 	DenyUnchecked bool
@@ -63,6 +81,8 @@ type Checker struct {
 	gateway          string
 	explicitRegistry map[Ecosystem]bool
 	explainer        Explainer
+	public           func(Package) bool
+	unavailable      error
 	userAgent        string
 	registry         *http.Client
 	npmURL           string
@@ -84,7 +104,7 @@ func NewChecker(cfg Config) *Checker {
 			EcosystemPyPI:  cfg.PyPI != "",
 			EcosystemConda: cfg.Conda != "",
 		},
-		explainer: cfg.Explainer, userAgent: cfg.UserAgent,
+		explainer: cfg.Explainer, public: cfg.Public, unavailable: cfg.Unavailable, userAgent: cfg.UserAgent,
 		registry: cfg.RegistryClient, npmURL: cfg.NPMRegistry, pypiURL: cfg.PyPI, condaURL: cfg.Conda,
 		denyUnchecked: cfg.DenyUnchecked || cfg.Gateway != "",
 	}
@@ -292,6 +312,29 @@ func (c *Checker) CheckManager(ctx context.Context, pkgs []Package, manager stri
 		pkgs = pkgs[:maxPackages]
 	}
 
+	var verdicts []Verdict
+	together := false
+	if manager != "" {
+		verdicts, together = c.checkTogether(ctx, pkgs)
+	}
+	if !together {
+		verdicts = c.checkInBatches(ctx, pkgs, manager)
+	}
+	rep.Verdicts = append(verdicts, rep.Verdicts...)
+	if c.gateway == "" && ctx.Err() == nil {
+		c.markNoPolicy(ctx, rep.Verdicts)
+	}
+	sort.SliceStable(rep.Verdicts, func(i, j int) bool { return rep.Verdicts[i].Status > rep.Verdicts[j].Status })
+
+	for _, v := range rep.Verdicts {
+		if v.Status == StatusNoPolicy && c.noted.CompareAndSwap(false, true) {
+			rep.NoPolicyNote = true
+		}
+	}
+	return rep
+}
+
+func (c *Checker) checkInBatches(ctx context.Context, pkgs []Package, manager string) []Verdict {
 	verdicts := make([]Verdict, len(pkgs))
 	var batches errgroup.Group
 	batches.SetLimit(1)
@@ -306,18 +349,7 @@ func (c *Checker) CheckManager(ctx context.Context, pkgs []Package, manager stri
 		})
 	}
 	_ = batches.Wait()
-	rep.Verdicts = append(verdicts, rep.Verdicts...)
-	if c.gateway == "" && ctx.Err() == nil {
-		c.markNoPolicy(ctx, rep.Verdicts)
-	}
-	sort.SliceStable(rep.Verdicts, func(i, j int) bool { return rep.Verdicts[i].Status > rep.Verdicts[j].Status })
-
-	for _, v := range rep.Verdicts {
-		if v.Status == StatusNoPolicy && c.noted.CompareAndSwap(false, true) {
-			rep.NoPolicyNote = true
-		}
-	}
-	return rep
+	return verdicts
 }
 
 // checkBatch writes the verdict of each package to verdicts. After the deadline, no package is checked.
@@ -334,7 +366,7 @@ func (c *Checker) checkBatch(ctx context.Context, pkgs []Package, verdicts []Ver
 	}
 
 	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(4)
+	g.SetLimit(launcherConcurrency)
 	for i, p := range pkgs {
 		g.Go(func() error {
 			verdicts[i] = c.checkOne(gctx, p)
@@ -349,8 +381,8 @@ func (c *Checker) preparePackage(p Package) Package {
 		return Package{Ecosystem: p.Ecosystem, Name: "(private source)", Problem: problemNotRegistry}
 	}
 	if p.Problem == "" && p.Ecosystem.requiresPin() &&
-		p.Version == "" && p.Name != "nullify-pkgfirewall-canary" {
-		p.Problem = "pin an exact package version"
+		p.Version == "" && p.Name != policyProbeName {
+		p.Problem = problemNoVersion
 	}
 	if p.gatewayHost != "" && p.gatewayHost == c.gateway && p.Problem == problemOtherSource {
 		p.Problem = ""
@@ -359,44 +391,167 @@ func (c *Checker) preparePackage(p Package) Package {
 }
 
 func (c *Checker) checkOne(ctx context.Context, p Package) Verdict {
+	s := c.subjectOf(ctx, p)
+	if s.settled {
+		return s.verdict
+	}
+	pkg := s.verdict.Package
+	d, err := c.explain(ctx, pkg.Ecosystem, pkg.Name, pkg.Version)
+	return c.settle(s, d, err)
+}
+
+// subject is a package on its way to a verdict.
+type subject struct {
+	verdict Verdict
+	// settled is set when the verdict needs no policy decision.
+	settled bool
+	// noVersion says why the version is not known. Only the rules that cover every version of the name can decide then.
+	noVersion string
+}
+
+// subjectOf finds the version of p that the package manager installs.
+func (c *Checker) subjectOf(ctx context.Context, p Package) subject {
 	v := Verdict{Package: p}
 	switch {
+	case p.Problem == problemNoVersion:
+		return subject{verdict: v, noVersion: p.Problem}
 	case unverifiable(p.Problem):
 		v.Status, v.Problem = StatusUnverified, p.Problem
-		return v
+		return subject{verdict: v, settled: true}
 	case p.Problem != "":
 		v.Status, v.Problem = StatusUnchecked, p.Problem
-		return v
+		return subject{verdict: v, settled: true}
 	case !p.Ecosystem.Covered():
 		v.Status = StatusNotCovered
-		return v
+		return subject{verdict: v, settled: true}
 	}
 
-	if p.Version == "" && c.explicitRegistry[p.Ecosystem] {
+	if p.Version == "" && p.Name == policyProbeName {
+		v.Package.Version = policyProbeVersion
+		return subject{verdict: v}
+	}
+	if p.Version == "" && (c.explicitRegistry[p.Ecosystem] || c.public != nil && c.public(p)) {
 		version, from, err := c.resolve(ctx, p)
 		if err != nil {
-			v.Status, v.Problem = StatusUnchecked, "no exact version: "+err.Error()
-			return v
+			return subject{verdict: v, noVersion: "no exact version: " + err.Error()}
 		}
 		v.Package.Version, v.Resolved = version, from
 	}
+	return subject{verdict: v}
+}
 
-	d, err := c.explain(ctx, p.Ecosystem, p.Name, v.Package.Version)
+// settle turns the answer of the policy into the verdict of s.
+func (c *Checker) settle(s subject, d Decision, err error) Verdict {
+	v := s.verdict
 	switch {
 	case errors.Is(err, ErrNoPolicy):
 		v.Status = StatusNoPolicy
 		return v
 	case err != nil:
-		v.Status, v.Problem = StatusUnchecked, err.Error()
+		v.Status, v.Problem = StatusUnchecked, cmp.Or(s.noVersion, err.Error())
 		return v
 	}
+
 	verdict := VerdictFromDecision(v.Package, d)
 	verdict.Resolved = v.Resolved
-	if verdict.Status == StatusAllowed && verdict.Package.Version == "" && p.Ecosystem != EcosystemBrew && c.denyUnchecked {
+	switch {
+	case verdict.Status == StatusBlocked:
+		return verdict
+	case s.noVersion != "":
+		v.Status, v.Problem = StatusUnchecked, s.noVersion
+		return v
+	case verdict.Status == StatusAllowed && verdict.Package.Version == "" && v.Package.Ecosystem != EcosystemBrew && c.denyUnchecked:
 		verdict.Status = StatusUnchecked
 		verdict.Problem = "pin an exact version or use the managed gateway to check the download"
 	}
 	return verdict
+}
+
+// checkTogether checks the packages of a launcher with the batch route of the policy. ok is false when the server has
+// no such route.
+func (c *Checker) checkTogether(ctx context.Context, pkgs []Package) (verdicts []Verdict, ok bool) {
+	batch, supported := c.explainer.(BatchExplainer)
+	if !supported || c.gateway != "" {
+		return nil, false
+	}
+
+	subjects := make([]subject, len(pkgs))
+	var resolving errgroup.Group
+	resolving.SetLimit(launcherConcurrency)
+	for i, p := range pkgs {
+		resolving.Go(func() error {
+			subjects[i] = c.subjectOf(ctx, p)
+			return nil
+		})
+	}
+	_ = resolving.Wait()
+
+	verdicts = make([]Verdict, len(pkgs))
+	var open []int
+	named := false
+	for i, s := range subjects {
+		verdicts[i] = s.verdict
+		if !s.settled {
+			open = append(open, i)
+			named = named || s.noVersion != ""
+		}
+	}
+	if len(open) == 1 && !named {
+		pkg := subjects[open[0]].verdict.Package
+		d, err := c.explain(ctx, pkg.Ecosystem, pkg.Name, pkg.Version)
+		verdicts[open[0]] = c.settle(subjects[open[0]], d, err)
+		return verdicts, true
+	}
+
+	var missing atomic.Bool
+	var asking errgroup.Group
+	asking.SetLimit(explainBatches)
+	for chunk := range slices.Chunk(open, maxExplainBatch) {
+		asking.Go(func() error {
+			ask := make([]Package, len(chunk))
+			for i, at := range chunk {
+				ask[i] = subjects[at].verdict.Package
+			}
+			answers, err := batch.ExplainBatch(ctx, ask)
+			if errors.Is(err, ErrNoFirewall) {
+				missing.Store(true)
+				return nil
+			}
+			for i, at := range chunk {
+				var d Decision
+				answerErr := err
+				if err == nil {
+					d, answerErr = checkedDecision(ask[i], answers[i])
+				}
+				verdicts[at] = c.settle(subjects[at], d, answerErr)
+			}
+			return nil
+		})
+	}
+	_ = asking.Wait()
+	if missing.Load() {
+		return nil, false
+	}
+	return verdicts, true
+}
+
+// checkedDecision returns the decision of a batch answer that is about pkg.
+func checkedDecision(pkg Package, answer BatchAnswer) (Decision, error) {
+	if answer.Problem != "" {
+		return Decision{}, fmt.Errorf("%w: Nullify did not accept the package: %s", ErrFirewall, answer.Problem)
+	}
+	if d := answer.Decision; d.Ecosystem != string(pkg.Ecosystem) || d.Name != pkg.Name || d.PackageVersion != pkg.Version {
+		return Decision{}, fmt.Errorf("%w: response does not match the requested package", ErrFirewall)
+	}
+	return knownAction(answer.Decision)
+}
+
+func knownAction(d Decision) (Decision, error) {
+	switch d.Action {
+	case "allow", "hide", "block", "audit", "warn", "block_with_override":
+		return d, nil
+	}
+	return Decision{}, fmt.Errorf("%w: unknown action %q", ErrFirewall, d.Action)
 }
 
 // VerdictFromDecision converts a policy Decision for pkg into a Verdict.
@@ -521,6 +676,9 @@ func (c *Checker) markNoPolicy(ctx context.Context, verdicts []Verdict) {
 }
 
 func (c *Checker) explain(ctx context.Context, e Ecosystem, name, version string) (Decision, error) {
+	if c.explainer == nil && c.unavailable != nil {
+		return Decision{}, fmt.Errorf("%w: %w", ErrFirewall, c.unavailable)
+	}
 	if c.explainer == nil {
 		return Decision{}, fmt.Errorf("%w: sign in to Nullify to check packages", ErrFirewall)
 	}
@@ -532,11 +690,7 @@ func (c *Checker) explain(ctx context.Context, e Ecosystem, name, version string
 		(d.Ecosystem != string(e) || d.Name != name || d.PackageVersion != version) {
 		return Decision{}, fmt.Errorf("%w: response does not match the requested package", ErrFirewall)
 	}
-	switch d.Action {
-	case "allow", "hide", "block", "audit", "warn", "block_with_override":
-		return d, nil
-	}
-	return Decision{}, fmt.Errorf("%w: unknown action %q", ErrFirewall, d.Action)
+	return knownAction(d)
 }
 
 // Probe asks the policy route about a package that does not exist, to learn whether the package firewall answers.

@@ -625,40 +625,64 @@ func TestPackagesExplainCooldownUnknownMatchesCheck(t *testing.T) {
 	require.NotContains(t, polText.String(), "Policy Mode:")
 }
 
-func TestLauncherRequiresPolicyDecision(t *testing.T) {
+func TestLauncherStopsOnlyOnADecision(t *testing.T) {
+	const name = "npm example 1.0.0"
+	pkg := pkgpolicy.Package{Ecosystem: pkgpolicy.EcosystemNPM, Name: "example", Version: "1.0.0"}
+	noPolicy := pkgpolicy.PackagePolicyProblem(pkgpolicy.ErrNoPolicy) + "\n"
 	for _, tc := range []struct {
-		name        string
-		status      pkgpolicy.Status
-		managedDeny bool
-		allow       bool
+		name     string
+		verdict  pkgpolicy.Verdict
+		strict   bool
+		note     bool
+		wantExit int
+		want     string
 	}{
-		{"allowed", pkgpolicy.StatusAllowed, false, true},
-		{"authenticated disabled tenant", pkgpolicy.StatusNoPolicy, false, true},
-		{"managed requires policy", pkgpolicy.StatusNoPolicy, true, false},
-		{"unavailable", pkgpolicy.StatusUnchecked, false, false},
-		{"unverifiable", pkgpolicy.StatusUnverified, false, false},
-		{"unsupported", pkgpolicy.StatusNotCovered, false, false},
+		{name: "allowed", verdict: pkgpolicy.Verdict{Status: pkgpolicy.StatusAllowed, Reason: "No rule blocks it."}},
+		{name: "no policy", verdict: pkgpolicy.Verdict{Status: pkgpolicy.StatusNoPolicy}, note: true, want: noPolicy},
+		{name: "service unavailable", verdict: pkgpolicy.Verdict{Status: pkgpolicy.StatusUnchecked, Problem: "Nullify is unreachable"},
+			want: "Nullify did not check " + name + ": Nullify is unreachable. The command continues.\n"},
+		{name: "git source", verdict: pkgpolicy.Verdict{Status: pkgpolicy.StatusUnverified, Problem: "not from the public registry"},
+			want: "Nullify did not check " + name + ": not from the public registry. The command continues.\n"},
+		{name: "ecosystem without a policy", verdict: pkgpolicy.Verdict{Status: pkgpolicy.StatusNotCovered},
+			want: "Nullify did not check " + name + ": your package policy does not cover it. The command continues.\n"},
+		{name: "allowed with an unknown release time", verdict: pkgpolicy.Verdict{Status: pkgpolicy.StatusUnchecked, Action: "allow", Rule: "cooldown_unknown", Problem: "release time unavailable"}},
+		{name: "strict device, no policy", verdict: pkgpolicy.Verdict{Status: pkgpolicy.StatusNoPolicy}, strict: true, wantExit: ExitFindings,
+			want: name + ": not checked, no package policy for this organisation\n"},
+		{name: "strict device, service unavailable", verdict: pkgpolicy.Verdict{Status: pkgpolicy.StatusUnchecked, Problem: "Nullify is unreachable"}, strict: true, wantExit: ExitFindings,
+			want: name + ": could not check, Nullify is unreachable\n"},
+		{name: "strict device, git source", verdict: pkgpolicy.Verdict{Status: pkgpolicy.StatusUnverified, Problem: "not from the public registry"}, strict: true, wantExit: ExitFindings,
+			want: name + ": cannot be verified, not from the public registry\n"},
+		{name: "strict device, ecosystem without a policy", verdict: pkgpolicy.Verdict{Status: pkgpolicy.StatusNotCovered}, strict: true, wantExit: ExitFindings,
+			want: name + ": not covered by your package policy\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			v := pkgpolicy.Verdict{Package: pkgpolicy.Package{Ecosystem: pkgpolicy.EcosystemNPM, Name: "example", Version: "1.0.0"}, Status: tc.status}
-			report := pkgpolicy.Report{DenyUnchecked: tc.managedDeny, NoPolicyNote: tc.status == pkgpolicy.StatusNoPolicy, Verdicts: []pkgpolicy.Verdict{v}}
-			for _, reason := range []string{"", "urgent update"} {
-				var out bytes.Buffer
-				err := enforcePackageRunReport(t.Context(), nil, &out, false, report, []string{"npm", "install", "example@1.0.0"}, reason)
-				if tc.allow {
-					require.NoError(t, err)
-					if tc.status == pkgpolicy.StatusNoPolicy {
-						require.Equal(t, pkgpolicy.PackagePolicyProblem(pkgpolicy.ErrNoPolicy)+"\n", out.String())
-					} else {
-						require.Empty(t, out.String())
-					}
-				} else {
-					require.Error(t, err)
-					require.NotContains(t, out.String(), "To override")
-				}
-			}
+			tc.verdict.Package = pkg
+			report := pkgpolicy.Report{DenyUnchecked: tc.strict, NoPolicyNote: tc.note, Verdicts: []pkgpolicy.Verdict{tc.verdict}}
+			var out bytes.Buffer
+
+			err := enforcePackageRunReport(t.Context(), nil, &out, false, report, []string{"npm", "install", "example@1.0.0"}, "")
+
+			require.Equal(t, tc.wantExit, ExitCodeForError(err))
+			require.Equal(t, tc.want, out.String())
 		})
 	}
+}
+
+func TestLauncherListsOnlyTheBlockedPackages(t *testing.T) {
+	verdict := func(name string, status pkgpolicy.Status, rule, problem string) pkgpolicy.Verdict {
+		return pkgpolicy.Verdict{Package: pkgpolicy.Package{Ecosystem: pkgpolicy.EcosystemNPM, Name: name, Version: "1.0.0"}, Status: status, Rule: rule, Problem: problem}
+	}
+	report := pkgpolicy.Report{Verdicts: []pkgpolicy.Verdict{
+		verdict("evil", pkgpolicy.StatusBlocked, "malware", ""),
+		verdict("remote", pkgpolicy.StatusUnchecked, "", "Nullify is unreachable"),
+		verdict("fine", pkgpolicy.StatusAllowed, "", ""),
+	}}
+	var out bytes.Buffer
+
+	err := evaluateAndEnforcePackageRun(t.Context(), &out, report, pkgpolicy.PolicySettings{EnforcementTier: pkgpolicy.TierAudit}, nil, []string{"npm", "ci"}, "")
+
+	require.Equal(t, ExitFindings, ExitCodeForError(err))
+	require.Equal(t, "npm evil 1.0.0: blocked by your package policy (rule malware)\n  Malware blocks cannot be overridden. Remove this version or update the dependency that requires it.\n", out.String())
 }
 
 func TestMandatoryPackageBlocksStopAgentAndLauncher(t *testing.T) {

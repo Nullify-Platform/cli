@@ -48,11 +48,11 @@ func TestGitSecretCheck(t *testing.T) {
 		content string
 		want    []string
 	}{
-		{name: "a token is reported without its value", content: token, want: []string{"possible github credential in commit cccccccccccc, app.yml, line 1"}},
-		{name: "an AWS key is reported", content: "id = " + awsKey, want: []string{"possible aws credential in commit cccccccccccc, app.yml, line 1"}},
-		{name: "a real key next to a published example is reported", content: awsExample + "\n" + awsKey, want: []string{"possible aws credential in commit cccccccccccc, app.yml, line 2"}},
+		{name: "a token is reported without its value", content: token, want: []string{"github credential in commit cccccccccccc, app.yml, line 1"}},
+		{name: "an AWS key is reported", content: "id = " + awsKey, want: []string{"aws credential in commit cccccccccccc, app.yml, line 1"}},
+		{name: "a real key next to a published example is reported", content: awsExample + "\n" + awsKey, want: []string{"aws credential in commit cccccccccccc, app.yml, line 2"}},
 		{name: "a secret that the file already held passes", before: "id = " + awsKey, content: "# moved\nid = " + awsKey},
-		{name: "a new secret in a file that held another is reported", before: token, content: token + "\n" + awsKey, want: []string{"possible aws credential in commit cccccccccccc, app.yml, line 2"}},
+		{name: "a new secret in a file that held another is reported", before: token, content: token + "\n" + awsKey, want: []string{"aws credential in commit cccccccccccc, app.yml, line 2"}},
 		{name: "a published example key passes", content: "AWS_ACCESS_KEY_ID=" + awsExample},
 		{name: "a published example secret passes", content: "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/" + "bPxRfiCYEXAMPLEKEY"},
 		{name: "a default password on localhost passes", content: "postgres://postgres:postgres@localhost:5432/app"},
@@ -93,7 +93,7 @@ func TestGitSecretCheck(t *testing.T) {
 			require.Zero(t, calls)
 			var got []string
 			for _, f := range findings {
-				require.Equal(t, "secrets", f.Rule)
+				require.Equal(t, strings.HasPrefix(f.Message, "possible "), f.Rule == possibleSecret)
 				got = append(got, f.Message)
 			}
 			require.Equal(t, tt.want, got)
@@ -193,8 +193,40 @@ func TestTypeScriptReferenceAudit(t *testing.T) {
 		builder.add(f, Block)
 	}
 	decision := builder.finish()
-	require.True(t, decision.Blocked)
+	require.False(t, decision.Blocked)
 	require.Len(t, decision.AuditFindings, 1)
-	require.Len(t, decision.BlockedFindings, 1)
-	require.Contains(t, decision.BlockedFindings[0].Message, "line 3")
+	require.Len(t, decision.WarnFindings, 1)
+	require.Contains(t, decision.WarnFindings[0].Message, "line 3")
+}
+
+func TestOnlyASureSecretBlocks(t *testing.T) {
+	tests := []struct {
+		name     string
+		content  string
+		blocked  bool
+		warnings int
+	}{
+		{name: "an AWS key", content: "id = AKIA" + "Z7QX5RTWPLM2VN4K", blocked: true},
+		{name: "a private key", content: "-----BEGIN RSA PRIVATE " + "KEY-----\n" + strings.Repeat("MIIEowIBAAKCAQEA7Qx9Zk3v", 20) + "\n-----END RSA PRIVATE " + "KEY-----", blocked: true},
+		{name: "a test password", content: "password = \"correct-horse-" + "battery-staple-9x2\"", warnings: 1},
+		{name: "a test database URL", content: "postgres://app:" + "S3cr3tPr0dPw9x@localhost/app", warnings: 1},
+		{name: "no secret", content: "a = 1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := CheckLocalMessage(t.Context(), []byte(tt.content))
+
+			require.Equal(t, tt.blocked, result.Blocked)
+			require.Len(t, result.WarnFindings, tt.warnings)
+		})
+	}
+}
+
+func TestAnUnfinishedCheckStopsOnlyAManagedDevice(t *testing.T) {
+	policy := Policy{Secrets: Block, Incomplete: Block}
+	unfinished := func(context.Context, []Change) ([]Finding, error) { return nil, errSecretCoverage }
+
+	require.True(t, policy.EvaluateCommitMessage(t.Context(), []byte("x"), unfinished).Blocked)
+	require.False(t, policy.ForPersonalDevice().EvaluateCommitMessage(t.Context(), []byte("x"), unfinished).Blocked)
+	require.Len(t, policy.ForPersonalDevice().EvaluateCommitMessage(t.Context(), []byte("x"), unfinished).WarnFindings, 1)
 }

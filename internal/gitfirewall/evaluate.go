@@ -78,6 +78,7 @@ func approvableRule(rule string) bool {
 type decisionBuilder struct {
 	modes            map[string]Mode
 	incompleteMode   Mode
+	warnIncomplete   bool
 	approval         bool
 	result           Decision
 	deferred         []string
@@ -90,6 +91,7 @@ func newDecisionBuilder(p Policy, approval bool) *decisionBuilder {
 	return &decisionBuilder{
 		modes:          p.modes(),
 		incompleteMode: p.Incomplete,
+		warnIncomplete: p.warnIncomplete,
 		approval:       approval,
 	}
 }
@@ -137,6 +139,12 @@ func (b *decisionBuilder) add(f Finding, fallback Mode) {
 		b.result.AuditFindings = append(b.result.AuditFindings, f)
 		return
 	}
+	if f.Rule == possibleSecret {
+		f.Rule = "secrets"
+		b.result.Findings = append(b.result.Findings, f)
+		b.result.WarnFindings = append(b.result.WarnFindings, f)
+		return
+	}
 	mandatory := f.Rule == mandatoryPackageBlock
 	if mandatory {
 		f.Rule = "packages"
@@ -154,6 +162,8 @@ func (b *decisionBuilder) add(f Finding, fallback Mode) {
 	if f.Rule == "incomplete" {
 		if b.approval {
 			eff = Block
+		} else if b.warnIncomplete {
+			eff = Warn
 		} else if fb := fallback.Effective(); modeRank(fb) > modeRank(eff) {
 			eff = fb
 		}
