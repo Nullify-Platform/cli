@@ -278,8 +278,9 @@ You can type and edit a prompt while the full-screen chat connects in the backgr
 
 In full-screen chat, press **Cmd+Shift+Space** on Mac or **Ctrl+Shift+Space**
 on Windows and Linux to open Assistant from a prompt, list or detail view.
-If your terminal intercepts the shortcut or drops Shift, use **Ctrl+Space**,
-`/assistant` or `/talk`. Type a question and
+In the dashboard terminal, that shortcut opens the dashboard Assistant.
+Use **Ctrl+Space** for the CLI, or enter `/assistant` or `/talk` at the main
+prompt if the terminal intercepts the shortcut. Type a question and
 press **Enter**. Try “Which agents are running?” and then “Ask the build
 agent to summarise its progress.” Assistant can inspect the current view,
 query sessions, and pass instructions to other agents. It asks you to
@@ -288,12 +289,13 @@ Finish any active trust or approval prompt before opening Assistant.
 
 | Key | In Assistant |
 | --- | --- |
-| Alt+F, `/agents` or F5 | Open the agent list to inspect, steer, pause, resume or stop jobs |
+| Alt+F with an empty draft, `/agents` or F5 | Open the agent list to inspect, steer, pause, resume or stop jobs |
 | PgUp / PgDn | Read previous turns |
 | Ctrl+C | Stop the current typed request |
 | Esc or F6 | Hide Assistant and restore the previous view and draft |
 | Alt+V, `/voice` or F7 | Show the microphone prompt or stop live voice |
 
+While editing an Assistant draft, **Alt+F** moves forward one word.
 On Mac, use **Option** for **Alt** if your terminal sends Option as Meta.
 Otherwise, use the slash commands.
 
@@ -309,11 +311,12 @@ typed conversation memory. For a single question from your shell, run
 **Live voice.** Install SoX (`sox` on your PATH) and use headphones. On a
 server with live voice, enter `/voice start` to talk. You can also press
 **Alt+V** or **F7**, then confirm with **F8** within 12 seconds. In terminals
-that report key repeats, holding the Assistant shortcut shows the same prompt.
+that distinguish key repeats, holding the Assistant shortcut while idle shows the same prompt.
 The microphone stays off until you confirm. Starting voice sends audio from the default microphone to Nullify
 and plays replies aloud. During the call, type in Assistant to send text
 to the same voice session. Voice captions appear in the panel. Hiding the
-panel keeps the microphone on. Press **Alt+V**, **F7** or use `/voice stop` to disconnect.
+panel keeps the microphone on. Press **Alt+V** or **F7** to disconnect,
+even during an action review. You can also type `/voice stop` at an idle prompt.
 The session ends after a minute of inactivity. A new voice session has
 its own conversation context.
 

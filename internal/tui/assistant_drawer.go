@@ -137,7 +137,7 @@ func (m model) assistantKey(k tea.KeyPressMsg, quiet bool) (model, tea.Cmd) {
 		req := m.assistant.confirm
 		switch key {
 		case "ctrl+y":
-			if !quiet || !m.assistantActionFits() {
+			if k.IsRepeat || !quiet || !m.assistantActionFits() {
 				return m, nil
 			}
 			req.reply <- true
@@ -165,6 +165,9 @@ func (m model) assistantKey(k tea.KeyPressMsg, quiet bool) (model, tea.Cmd) {
 		}
 		return m, nil
 	case "f5", "alt+f":
+		if key == "alt+f" && m.drawer.input.Length() > 0 {
+			return m.editAssistant(k)
+		}
 		return m.assistantFleet()
 	case "pgup", "pgdown":
 		lines, space := m.assistantHistory()
@@ -288,12 +291,16 @@ func (m model) assistantView() string {
 }
 
 func (m model) assistantFooter(width int) string {
-	text := "Enter send · Alt+F agents · Alt+V voice · Esc hide"
+	agents := "Alt+F agents"
+	if m.drawer.input.Length() > 0 {
+		agents = "/agents"
+	}
+	text := agents + " · Alt+V voice · Esc hide"
+	if width >= 54 {
+		text = "Enter send · " + text
+	}
 	if width >= 74 {
 		text += " · PgUp/PgDn history"
-	}
-	if width < 54 {
-		text = "Alt+F agents · Alt+V voice · Esc hide"
 	}
 	if m.assistant != nil {
 		text = "Ctrl+C stop · Esc hide"

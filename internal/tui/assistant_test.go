@@ -238,8 +238,9 @@ func TestAssistantPromptEntry(t *testing.T) {
 			opts := chatOnly(t)
 			opts.Assistant = runner
 			m := newModel(t.Context(), opts, &backgroundWork{})
-			m.width, m.height = 100, 30
+			m.width, m.height = 80, 24
 			require.Contains(t, m.footerView(), assistantKeys()+" Assistant")
+			require.Contains(t, m.footerView(), "local tools off")
 			var next tea.Model
 			if entry == "F6" {
 				next, _ = m.handleKey(tea.KeyPressMsg{Code: tea.KeyF6})
@@ -314,6 +315,10 @@ func TestAssistantActionMustFitAndBeConfirmed(t *testing.T) {
 	require.Contains(t, m.screen(), `"session_id": "build"`)
 	require.Contains(t, m.screen(), `"action": "pause"`)
 	m, _ = m.assistantKey(key, false)
+	require.Empty(t, request.reply)
+	repeat := key
+	repeat.IsRepeat = true
+	m, _ = m.assistantKey(repeat, true)
 	require.Empty(t, request.reply)
 	m, _ = m.assistantKey(key, true)
 	require.Len(t, request.reply, 1)
@@ -462,9 +467,42 @@ func TestAssistantPlainSpaceAndVoice(t *testing.T) {
 	press(voice)
 	require.True(t, m.voiceConsentPending())
 	require.Nil(t, m.voice.cancel)
+	press(tea.KeyPressMsg{Code: tea.KeyF8, IsRepeat: true})
+	require.Nil(t, m.voice.cancel)
 	press(tea.KeyPressMsg{Code: tea.KeyF8})
 	require.NotNil(t, m.voice.cancel)
 	press(voice)
 	require.Nil(t, m.voice.cancel)
 	require.Equal(t, "do not send", m.drawer.input.Value())
+}
+
+func TestAssistantFleetShortcutWhileEditing(t *testing.T) {
+	opts := chatOnly(t)
+	opts.Assistant = &stubAssistantRunner{}
+	m := newModel(t.Context(), opts, &backgroundWork{})
+	m.width, m.height = 80, 24
+	m.fleet.remote = []FleetAgent{{ID: "sandbox:build", Target: FleetTargetSandbox, Status: FleetStatusRunning}}
+	m, _ = m.openAssistant()
+	m.drawer.input.SetValue("first second")
+	m.drawer.input.MoveToBegin()
+	require.Contains(t, m.footerView(), "/agents")
+
+	key := tea.KeyPressMsg{Code: 'f', Mod: tea.ModAlt}
+	next, _ := m.Update(key)
+	m = next.(model)
+	require.True(t, m.assistantVisible())
+	require.Equal(t, len("first"), m.drawer.input.Column())
+	repeat := key
+	repeat.IsRepeat = true
+	next, _ = m.Update(repeat)
+	m = next.(model)
+	require.Equal(t, len("first second"), m.drawer.input.Column())
+
+	m.drawer.input.Reset()
+	require.Contains(t, m.footerView(), "Alt+F agents")
+	next, _ = m.Update(key)
+	require.False(t, next.(model).assistantVisible())
+	next, _ = next.Update(repeat)
+	require.NotNil(t, next.(model).info)
+	require.Equal(t, infoFleet, next.(model).info.kind)
 }

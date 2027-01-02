@@ -84,6 +84,18 @@ func TestVoiceConsentRequiresDistinctConfirmation(t *testing.T) {
 	require.NotNil(t, m.voice.cancel)
 	press(tea.KeyF7)
 	require.Nil(t, m.voice.cancel)
+
+	shortcut := tea.KeyPressMsg{Code: tea.KeySpace, Mod: tea.ModCtrl}
+	next, _ := m.Update(shortcut)
+	shortcut.IsRepeat = true
+	next, _ = next.Update(shortcut)
+	require.True(t, next.(model).voiceConsentPending())
+	now = now.Add(12 * time.Second)
+	next, _ = next.Update(shortcut)
+	m = next.(model)
+	require.False(t, m.voiceConsentPending())
+	press(tea.KeyF8)
+	require.Nil(t, m.voice.cancel)
 }
 
 func TestVoiceReviewAndSessionIsolation(t *testing.T) {

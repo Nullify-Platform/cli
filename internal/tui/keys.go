@@ -43,13 +43,20 @@ func assistantShortcut(k tea.KeyPressMsg) bool {
 func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := k.String()
 	quiet := m.keyQuiet(k)
+	if k.IsRepeat {
+		switch key {
+		case "f5", "f6", "f7", "f8", "alt+v":
+			return m, nil
+		case "alt+f":
+			if !m.assistantVisible() || m.drawer.input.Length() == 0 {
+				return m, nil
+			}
+		}
+	}
 	if key == "f8" && m.voiceConsentPending() {
 		return m.startVoice()
 	}
 	if (key == "alt+v" || key == "f7") && (m.voice.cancel != nil || m.assistantAllowed()) {
-		if k.IsRepeat {
-			return m, nil
-		}
 		return m.toggleVoice()
 	}
 	if assistantShortcut(k) && m.assistantAllowed() {
@@ -57,7 +64,7 @@ func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if k.IsRepeat {
-			if m.voice.cancel != nil || m.assistant != nil || m.voiceConsentPending() {
+			if m.voice.cancel != nil || m.assistant != nil || !m.voice.armedUntil.IsZero() {
 				return m, nil
 			}
 			var open tea.Cmd
