@@ -184,6 +184,7 @@ func (m model) switchSession(opts Options) (model, tea.Cmd) {
 	m = m.restoreQueue()
 
 	next := newModel(m.ctx, opts, m.rt)
+	next.assistantID = m.assistantID
 	next.width, next.height = m.width, m.height
 	m.input.SetStyles(next.input.Styles())
 	m.input.Placeholder = next.input.Placeholder
@@ -213,6 +214,10 @@ func (m model) switchSession(opts Options) (model, tea.Cmd) {
 // endChat stops the local tool calls and the editor connection of the current chat, and returns the command that stops
 // its reply and closes its session.
 func (m *model) endChat() tea.Cmd {
+	m.stopVoice()
+	if m.assistant != nil {
+		m.assistant.cancel()
+	}
 	for _, rc := range m.runningCalls {
 		rc.cancel()
 	}

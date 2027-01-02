@@ -51,17 +51,15 @@ async def start_fixture(runner, home):
     port = runner.addresses[0][1]
     host = f"127.0.0.1:{port}/api"
     (home / ".nullify").mkdir()
+    login = dict(
+        access_token="local-fixture",
+        expires_at=4102444800,
+        query_parameters={"githubOwnerId": "42"},
+        installation="demo",
+    )
+    (home / ".nullify/hosts.json").write_text(json.dumps({host: {"tenant": "GitHub-42"}}))
     (home / ".nullify/credentials.json").write_text(
-        json.dumps(
-            {
-                host: {
-                    "access_token": "local-fixture",
-                    "expires_at": 4102444800,
-                    "query_parameters": {"githubOwnerId": "42"},
-                    "installation": "demo",
-                }
-            }
-        )
+        json.dumps({host: login, host + "#GitHub-42": login})
     )
     return dict(NULLIFY_HOST=f"https://{host}", NULLIFY_CA_BUNDLE=str(pem))
 
@@ -76,8 +74,50 @@ class Fixture:
         self.discovery = []
         self.context_reads = []
         self.fail_posture = True
+        self.assistant_requests = []
+        self.agent_reads = []
+        self.agent_writes = []
 
     async def handle(self, req):
+        if req.path.endswith("/auth/tenants"):
+            return web.json_response(dict(tenants=[dict(
+                id="GitHub-42", displayName="demo", current=True,
+                queryParameters={"githubOwnerId": "42"},
+            )]))
+        if req.path.endswith("/auth/ai-gateway/token"):
+            return web.json_response(dict(token="fixture-voice-free", allowedModels=["demo"]))
+        if req.path.endswith("/anthropic/v1/messages"):
+            assert req.headers["X-Api-Key"] == "fixture-voice-free"
+            messages = (await req.json())["messages"]
+            self.assistant_requests.append(messages)
+            last = messages[-1]["content"][0]
+            if last.get("text") == "Which jobs are running?":
+                block = dict(
+                    type="tool_use", id="list", name="list_agent_sessions",
+                    input=dict(state="running"),
+                )
+            elif last.get("text") == "Pause it":
+                block = dict(
+                    type="tool_use", id="pause", name="control_agent_session",
+                    input=dict(session_id="agent1", action="pause"),
+                )
+            elif last.get("tool_use_id") == "list":
+                assert "agent1" in last["content"]
+                block = dict(type="text", text="Build is running.")
+            else:
+                assert last.get("tool_use_id") == "pause" and last["is_error"]
+                assert "declined" in last["content"]
+                block = dict(type="text", text="No change made.")
+            return web.json_response(dict(content=[block], model="demo"))
+        if req.path.endswith("/manager/agent-sessions"):
+            self.agent_reads.append(req.query.get("group"))
+            return web.json_response(dict(sessions=[dict(
+                id="agent1", status="running", hostKind="sandbox",
+                agentBackend="nullify", display=dict(title="Build"),
+            )]))
+        if "/manager/agent-sessions/" in req.path and req.method != "GET":
+            self.agent_writes.append(req.path)
+            return web.json_response({}, status=400)
         if req.path.endswith("/admin/installations"):
             return web.json_response(
                 {
@@ -1081,6 +1121,48 @@ async def discovery(t, fixture):
         ("network", "payments-prod"),
     ]
     assert len(fixture.sent) == sent
+
+    await t.key("F6")
+    await t.expect("F5 agents")
+    await t.submit("Which jobs are running?")
+    await t.expect("Build is running.")
+    assert "running" in fixture.agent_reads
+    await t.shot("assistant")
+    await t.submit("Pause it")
+    await t.expect("Review Assistant action")
+    await t.expect("control_agent_session")
+    await t.shot("assistant-review")
+    await t.key("Escape")
+    await t.expect("No change made.")
+    assert len(fixture.assistant_requests) == 4
+    assert fixture.assistant_requests[-1][0]["content"][0]["text"] == "Which jobs are running?"
+    assert not fixture.agent_writes
+    await t.key("Escape")
+    await t.expect("2 · High or critical exposures")
+    await t.key("Escape")
+    await t.expect("Ask Nullify")
+    await t.paste("ordinary draft")
+    await t.key("F6")
+    await t.resize(42, 10)
+    await t.expect("No change made.")
+    await t.paste("assistant draft")
+    await t.expect("assistant draft")
+    await t.shot("assistant-compact")
+    await t.key("Escape")
+    await t.expect("❯ ordinary draft")
+    await t.key("F6")
+    await t.expect("assistant draft")
+    await t.key("F7")
+    await t.expect("F8 · send mic")
+    await t.key("Escape")
+    await t.expect("F8 · send mic", absent=True)
+    await t.expect("❯ ordinary draft")
+    await t.resize(90, 22)
+    await t.key("F6")
+    await t.key("F5")
+    await t.expect("Build")
+    await t.expect("RUNNING")
+    assert len(fixture.sent) == sent and len(fixture.assistant_requests) == 4
 
 
 async def main():

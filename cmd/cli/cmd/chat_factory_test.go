@@ -413,3 +413,39 @@ func TestChatFleetProviderRemoteHostsAndJournalTail(t *testing.T) {
 		return aErr == nil && strings.Contains(attached.Output, "remote-journal-hello")
 	}, 3*time.Second, 50*time.Millisecond)
 }
+
+func TestAssistantFleetListsAndSteersLinkedHost(t *testing.T) {
+	const linked = `{"id":"job","hostKind":"server","hostLabel":"build-1","status":"running","updatedAt":"2026-12-24T08:05:00Z","display":{"title":"Build"}}`
+	writes := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "GET /manager/agent-sessions":
+			if r.URL.Query().Get("hostKind") != "" {
+				_, _ = io.WriteString(w, `{"sessions":[]}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"sessions":[`+linked+`]}`)
+		case "GET /manager/agent-sessions/job":
+			_, _ = io.WriteString(w, linked)
+		case "POST /manager/agent-sessions/job/commands":
+			body, _ := io.ReadAll(r.Body)
+			writes <- string(body)
+			_, _ = io.WriteString(w, `{}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client := &api.Client{BaseURL: server.URL, HTTPClient: server.Client()}
+	fleet := chatFleetProviderWithHosts(nil, nil, client)
+	jobs, err := fleet.List(t.Context())
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	require.Equal(t, tui.FleetTargetLinked, jobs[0].Target)
+	require.Equal(t, "linked:job", jobs[0].ID)
+	require.Contains(t, summarizeRemoteFleet(jobs), "1 linked")
+	require.NoError(t, fleet.Steer(t.Context(), jobs[0].ID, "Update me"))
+	require.Len(t, writes, 1)
+	require.Contains(t, <-writes, `"kind":"message","text":"Update me"`)
+}

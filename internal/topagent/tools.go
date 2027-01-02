@@ -72,6 +72,8 @@ type Tool struct {
 type ToolDeps struct {
 	// UI is the live TUI controller when running inside the full-screen TUI.
 	UI UIController
+	// ConfirmAction asks the user to review a proposed change.
+	ConfirmAction func(context.Context, string, string) error
 	// API returns an authenticated Nullify API client. User RBAC is enforced server-side.
 	API func(ctx context.Context) (*api.Client, error)
 	// Daemon returns the local daemon client when the local daemon is running.
@@ -82,8 +84,9 @@ type ToolDeps struct {
 
 // ToolRegistry dispatches tool invocations by name.
 type ToolRegistry struct {
-	order []string
-	tools map[string]Tool
+	order   []string
+	tools   map[string]Tool
+	confirm func(context.Context, string, string) error
 }
 
 // NewToolRegistry creates a registry from tools.
@@ -126,11 +129,38 @@ func (r *ToolRegistry) Execute(ctx context.Context, name string, input json.RawM
 	if len(bytes.TrimSpace(input)) == 0 {
 		input = json.RawMessage(`{}`)
 	}
+	if r.confirm != nil && needsConfirmation(t.Spec.Name, input) {
+		if err := r.confirm(ctx, t.Spec.Name, string(input)); err != nil {
+			return "", err
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+	}
 	out, err := t.Handler(ctx, input)
 	if err != nil {
 		return "", err
 	}
 	return truncateOutput(out, maxToolOutputBytes), nil
+}
+
+func needsConfirmation(name string, input json.RawMessage) bool {
+	switch name {
+	case "list_agent_sessions", "get_agent_session", "list_local_sessions", "list_machines", "list_action_items", "read_screen", "navigate_view":
+		return false
+	case "call_nullify_api":
+		var req struct {
+			Method string `json:"method"`
+		}
+		return json.Unmarshal(input, &req) != nil || req.Method != "" && !strings.EqualFold(req.Method, "GET")
+	case "run_slash_command":
+		var req struct {
+			Command string `json:"command"`
+		}
+		return json.Unmarshal(input, &req) != nil || len(strings.Fields(req.Command)) > 1
+	default:
+		return true
+	}
 }
 
 // ValidNavigationViews are the TUI view names accepted by navigate_view.
@@ -202,6 +232,7 @@ func ValidateSlashCommand(command string) (string, error) {
 // BuildTools registers TUI, backend operator/platform API, and local daemon tools.
 func BuildTools(deps ToolDeps) *ToolRegistry {
 	reg := NewToolRegistry()
+	reg.confirm = deps.ConfirmAction
 
 	if deps.UI != nil {
 		reg.Register(readScreenTool(deps.UI))
@@ -336,6 +367,7 @@ func listAgentSessionsTool(apiFn func(context.Context) (*api.Client, error)) Too
 					"state": {"type": "string", "enum": ["needs-me", "running", "finished"], "description": "Filter by session state group."},
 					"host_kind": {"type": "string", "enum": ["sandbox", "server", "laptop"], "description": "Filter by host kind."},
 					"repo": {"type": "string", "description": "Filter by repository full name (owner/name)."},
+					"cursor": {"type": "string", "description": "Use nextCursor from the previous page with the same filters."},
 					"limit": {"type": "integer", "description": "Maximum sessions to return (default 20, max 100)."}
 				},
 				"additionalProperties": false
@@ -344,6 +376,7 @@ func listAgentSessionsTool(apiFn func(context.Context) (*api.Client, error)) Too
 		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
 			var in struct {
 				Mine     bool   `json:"mine"`
+				Cursor   string `json:"cursor"`
 				State    string `json:"state"`
 				HostKind string `json:"host_kind"`
 				Repo     string `json:"repo"`
@@ -358,7 +391,10 @@ func listAgentSessionsTool(apiFn func(context.Context) (*api.Client, error)) Too
 				return "", err
 			}
 
-			req := api.ListManagerAgentSessionsInput{}
+			req := api.ListManagerAgentSessionsInput{Limit: new(int32(limit))}
+			if in.Cursor != "" {
+				req.Cursor = &in.Cursor
+			}
 			if in.Mine {
 				owner := "me"
 				req.Owner = &owner
@@ -385,14 +421,15 @@ func listAgentSessionsTool(apiFn func(context.Context) (*api.Client, error)) Too
 				req.RepositoryID = &repoID
 			}
 
-			sessions, more, err := agentsession.List(ctx, c, req, limit)
+			page, err := c.ListManagerAgentSessions(ctx, req)
 			if err != nil {
 				return "", err
 			}
 			return marshalJSON(map[string]any{
-				"sessions": sessions,
-				"count":    len(sessions),
-				"hasMore":  more,
+				"sessions":   page.Sessions,
+				"count":      len(page.Sessions),
+				"hasMore":    page.NextCursor != nil && *page.NextCursor != "",
+				"nextCursor": page.NextCursor,
 			})
 		},
 	}
@@ -439,14 +476,11 @@ func getAgentSessionTool(apiFn func(context.Context) (*api.Client, error)) Tool 
 			out := map[string]any{"session": detail}
 			if in.IncludeEvents {
 				lim := int32(clampInt(in.EventsLimit, defaultEventsLimit, 1, maxEventsLimit))
-				events, err := c.ListManagerAgentSessionsSessionIdEvents(ctx, api.ListManagerAgentSessionsSessionIdEventsInput{
-					SessionID: sessionID,
-					Limit:     &lim,
-				})
+				events, err := agentsession.New(sessionID, c, nil).Newest(ctx, lim)
 				if err != nil {
 					return "", err
 				}
-				out["events"] = events.Events
+				out["events"] = events
 			}
 			return marshalJSON(out)
 		},

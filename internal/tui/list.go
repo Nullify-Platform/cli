@@ -26,7 +26,7 @@ func (m model) modelRows() listWindow {
 }
 
 func (m model) canPointList() bool {
-	if m.opts.Connect != nil || m.trust != nil || m.approvalOpen() || m.search != nil {
+	if m.assistantVisible() || m.opts.Connect != nil || m.trust != nil || m.approvalOpen() || m.search != nil {
 		return false
 	}
 	if m.info != nil {

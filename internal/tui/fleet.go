@@ -26,7 +26,7 @@ const (
 	fleetRailMinWidth    = 116
 	fleetActionLimit     = 30 * time.Second
 	fleetRefreshInterval = 3 * time.Second
-	fleetOverlayHelp     = "Enter inspect · n next approval · / filter · N spawn · s steer · b broadcast · a/d · p · x · v diff · 1-5 · Esc"
+	fleetOverlayHelp     = "Enter inspect · n next approval · / filter · N spawn · s steer · b broadcast · a/d · p · x · v diff · 1-6 · Esc"
 )
 
 var fleetBackoffSchedule = []time.Duration{
@@ -47,6 +47,7 @@ const (
 	FleetTargetDaemon   FleetTarget = "daemon"
 	FleetTargetSandbox  FleetTarget = "sandbox"
 	FleetTargetWorkflow FleetTarget = "workflow"
+	FleetTargetLinked   FleetTarget = "linked"
 )
 
 // FleetStatus represents the lifecycle state of a fleet agent.
@@ -190,6 +191,7 @@ const (
 	fleetFilterDaemon
 	fleetFilterSandbox
 	fleetFilterWorkflow
+	fleetFilterLinked
 )
 
 type fleetPromptMode int
@@ -339,7 +341,7 @@ func (m model) fleetRailVisible() bool {
 }
 
 func (m model) fleetAutoRefreshActive() bool {
-	return m.opts.Fleet != nil && (m.fleetRailVisible() || (m.info != nil && m.info.kind == infoFleet))
+	return m.opts.Fleet != nil && (m.assistantVisible() || m.fleetRailVisible() || (m.info != nil && m.info.kind == infoFleet))
 }
 
 func (m *model) stopFleetTick() {
@@ -583,6 +585,8 @@ func (m model) filteredFleetAgents() []FleetAgent {
 		want = FleetTargetSandbox
 	case fleetFilterWorkflow:
 		want = FleetTargetWorkflow
+	case fleetFilterLinked:
+		want = FleetTargetLinked
 	}
 	out := make([]FleetAgent, 0, len(all))
 	for _, a := range all {
@@ -863,6 +867,7 @@ func (m model) fleetOverlayView() string {
 		{"3", "Daemon", fleetFilterDaemon},
 		{"4", "Sandbox", fleetFilterSandbox},
 		{"5", "Workflow", fleetFilterWorkflow},
+		{"6", "Linked", fleetFilterLinked},
 	}
 	var tabParts []string
 	for _, t := range tabs {
@@ -926,7 +931,7 @@ func (m model) fleetOverlayView() string {
 		help = m.info.help
 	}
 	if ansi.StringWidth(help) > inner {
-		help = "Enter · n approval · / filter · N spawn · s · b · a/d · p · x · v · 1-5 · Esc"
+		help = "Enter · n approval · / filter · N spawn · s · b · a/d · p · x · v · 1-6 · Esc"
 	}
 	body = append(body, "", m.theme.Muted.Render(ansi.Truncate(help, inner, "…")))
 	return box(body, width, m.theme)
@@ -1094,7 +1099,7 @@ func (m model) filteredRunningRemoteFleetAgents() []FleetAgent {
 	filtered := m.filteredFleetAgents()
 	out := make([]FleetAgent, 0, len(filtered))
 	for _, a := range filtered {
-		if a.Status != FleetStatusRunning {
+		if a.Status != FleetStatusRunning || a.Target == FleetTargetLinked && m.fleet.filter != fleetFilterLinked {
 			continue
 		}
 		if j, _ := m.findLocalJobByFleetID(a.ID); j != nil {
@@ -1366,28 +1371,8 @@ func (m model) fleetOverlayKeyWithQuiet(key string, quiet bool) (tea.Model, tea.
 		m.fleet.clearPrompt()
 		m.fleet.clearConfirm()
 		return m.closeInfo(), nil
-	case "1":
-		m.fleet.filter, m.fleet.first = fleetFilterAll, 0
-		m.fleet.selectedID, m.fleet.selected = "", 0
-		m.syncFleetSelection(m.filteredFleetAgents())
-		return m, nil
-	case "2":
-		m.fleet.filter, m.fleet.first = fleetFilterLocal, 0
-		m.fleet.selectedID, m.fleet.selected = "", 0
-		m.syncFleetSelection(m.filteredFleetAgents())
-		return m, nil
-	case "3":
-		m.fleet.filter, m.fleet.first = fleetFilterDaemon, 0
-		m.fleet.selectedID, m.fleet.selected = "", 0
-		m.syncFleetSelection(m.filteredFleetAgents())
-		return m, nil
-	case "4":
-		m.fleet.filter, m.fleet.first = fleetFilterSandbox, 0
-		m.fleet.selectedID, m.fleet.selected = "", 0
-		m.syncFleetSelection(m.filteredFleetAgents())
-		return m, nil
-	case "5":
-		m.fleet.filter, m.fleet.first = fleetFilterWorkflow, 0
+	case "1", "2", "3", "4", "5", "6":
+		m.fleet.filter, m.fleet.first = fleetFilter(key[0]-'1'), 0
 		m.fleet.selectedID, m.fleet.selected = "", 0
 		m.syncFleetSelection(m.filteredFleetAgents())
 		return m, nil

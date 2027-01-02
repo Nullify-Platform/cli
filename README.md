@@ -276,8 +276,67 @@ You can type and edit a prompt while the full-screen chat connects in the backgr
 
 ### Talk and dictate
 
-In the chat TUI, press **F6** with an empty draft or enter `/assistant` or
-`/talk` to start a question. With `NULLIFY_STT_CMD` configured, enter
+In the full-screen chat, press **F6** from the prompt, a list, or a detail
+view. You can also enter `/assistant` or `/talk`. Type a question and
+press **Enter**. Try “Which agents are running?” and then “Ask the build
+agent to summarise its progress.” Assistant can inspect the current view,
+query sessions, and pass instructions to other agents. It asks you to
+review changes in the TUI. Press **Ctrl+Y** to approve or **Esc** to decline.
+Finish any active trust or approval prompt before opening Assistant.
+
+| Key | In Assistant |
+| --- | --- |
+| F5 | Open the agent list to inspect, steer, pause, resume or stop jobs |
+| PgUp / PgDn | Read previous turns |
+| Ctrl+C | Stop the current typed request |
+| Esc or F6 | Hide Assistant and restore the previous view and draft |
+| F7 | Show the microphone prompt. Confirm with F8 within 12 seconds. Press F7 to stop a live conversation |
+
+Fleet includes local jobs, daemons, workflows, and up to 50 recent
+Manager sessions across sandboxes and linked machines. Select **6** for
+linked hosts. A broadcast reaches linked machines only in that tab.
+
+Return with **F6** to continue. Assistant keeps its own draft and the last
+40 entries in the panel. Use `/assistant clear` at the main prompt to clear
+typed conversation memory. For a single question from your shell, run
+`nullify assistant "Which agents need me?"` (an alias for `nullify talk`).
+
+**Live voice.** Install SoX (`sox` on your PATH) and use headphones. On a
+server with live voice, press **F7** and then **F8** within 12 seconds or enter
+`/voice start`. This sends audio from the default microphone to Nullify
+and plays replies aloud. During the call, type in Assistant to send text
+to the same voice session. Voice captions appear in the panel. Hiding the
+panel keeps the microphone on. Press **F7** or use `/voice stop` to disconnect.
+The session ends after a minute of inactivity. A new voice session has
+its own conversation context.
+
+For a read-only conversation from your shell, run `nullify talk --live`.
+Type `start` to share microphone audio. Press **Ctrl+C** to disconnect.
+To change an agent, use the full-screen Assistant and review the proposed
+action before pressing **Ctrl+Y**. Press **Esc** to decline.
+
+**Google Meet and Zoom.** Use `nullify meeting join` in another terminal
+with a personal login and a voice-enabled workspace. For this command
+the meeting supplies the microphone and speaker. The guest has no tools
+or personal conversation history. Meeting participants hear its replies.
+
+1. Set `ATTENDEE_API_KEY` using your secret manager. Configure a trusted
+   TLS reverse proxy to forward WebSocket upgrades under `/nullify/audio/`
+   to `127.0.0.1:18749` (or the port selected with `--port`). Preserve the
+   path and disable URL logging. Set `NULLIFY_MEETING_ORIGIN` to the public
+   origin, for example `wss://meetings.example.org`.
+2. Get everyone's consent. [Attendee](https://docs.attendee.dev/guides/realtimeaudio)
+   receives the meeting link, including any Zoom passcode. Attendee, your
+   proxy and Nullify process live audio. The CLI requests no recording or
+   transcription from Attendee. Provider charges and voice limits apply.
+3. Run `nullify meeting join`. Paste a Meet code link or Zoom `/j/` link at
+   the hidden prompt. Type `join` to confirm. Admit **Nullify Assistant (AI)**
+   within three minutes. Say “Nullify” to address it.
+4. Keep the terminal open. Press **Ctrl+C** to request departure. If the
+   connection fails, check the call and remove the participant if needed.
+   The bot has a one-hour limit. Voice stream renewals start a new conversation.
+
+**Dictation.** With `NULLIFY_STT_CMD` configured, enter
 `/assistant voice` or `/talk voice` to dictate. Press **Esc** to cancel
 dictation. Review the transcript in the draft and press **Enter** to send.
 

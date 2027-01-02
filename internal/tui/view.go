@@ -47,6 +47,8 @@ func (m model) controls() string {
 	switch {
 	case m.approvalOpen():
 		sections = append(sections, m.approvalView())
+	case m.assistantVisible():
+		sections = append(sections, m.assistantView())
 	case m.info != nil:
 		sections = append(sections, m.infoView())
 	case m.overlay == overlayHelp:
@@ -500,12 +502,13 @@ func (m model) commandDescription(name string) string {
 func (m model) shortcutsView() string {
 	width := m.mainWidth()
 	var lines []string
-	half := (len(shortcutRows) + 1) / 2
+	rows := m.shortcuts()
+	half := (len(rows) + 1) / 2
 	for i := 0; i < half; i++ {
-		left := fmt.Sprintf("  %-14s %-34s", shortcutRows[i][0], shortcutRows[i][1])
+		left := fmt.Sprintf("  %-14s %-34s", rows[i][0], rows[i][1])
 		right := ""
-		if i+half < len(shortcutRows) {
-			right = fmt.Sprintf("%-14s %s", shortcutRows[i+half][0], shortcutRows[i+half][1])
+		if i+half < len(rows) {
+			right = fmt.Sprintf("%-14s %s", rows[i+half][0], rows[i+half][1])
 		}
 		lines = append(lines, ansi.Truncate(m.theme.Muted.Render(left+right), width, "…"))
 	}
@@ -514,6 +517,9 @@ func (m model) shortcutsView() string {
 
 func (m model) footerView() string {
 	width := m.mainWidth()
+	if m.assistantVisible() {
+		return m.assistantFooter(width)
+	}
 	left := "? shortcuts · /help commands · /exit quit"
 	if m.canPoint() && !m.isExternalCLI() && m.state.Turn == nil {
 		if (m.personaMode != "" || m.isGateway()) && width >= 66 {
@@ -618,8 +624,14 @@ func (m model) footerView() string {
 		right = m.theme.Error.Render("✗ disconnected") + m.theme.Muted.Render(" · /reconnect")
 	}
 
-	if m.opts.Assistant != nil && m.assistant == nil && m.canPoint() && m.input.Value() == "" {
-		const shortcut = "F6 Assistant · "
+	if status := m.voiceStatus(); status != "" {
+		return ansi.Truncate("  "+m.theme.Accent.Render(status), width, "…")
+	}
+	if m.assistantAllowed() {
+		shortcut := "F6 Assistant · "
+		if m.assistant != nil && m.assistant.confirm != nil {
+			return ansi.Truncate("  "+m.theme.Accent.Render("F6 Assistant · review requested"), width, "…")
+		}
 		if ansi.StringWidth(left)+ansi.StringWidth(right)+ansi.StringWidth(shortcut)+3 <= width {
 			right = m.theme.Muted.Render(shortcut) + right
 		}
@@ -905,7 +917,7 @@ func (m model) helpLines() []string {
 		body = append(body, "")
 		body = append(body, styleLines(m.theme.Muted.Render, wrapText("Add your own commands as Markdown files in .nullify/commands in this project, or in ~/.nullify/commands.", inner))...)
 	default:
-		for _, row := range shortcutRows {
+		for _, row := range m.shortcuts() {
 			body = append(body, fmt.Sprintf("%-16s %s", row[0], m.theme.Muted.Render(row[1])))
 		}
 	}

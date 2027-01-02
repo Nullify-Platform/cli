@@ -32,6 +32,21 @@ type filesMsg struct{ files []string }
 func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := k.String()
 	quiet := m.keyQuiet(k)
+	if key == "f8" && m.voiceConsentPending() {
+		return m.startVoice()
+	}
+	if key != "f7" {
+		m.cancelVoiceConsent()
+	}
+	if key == "f7" && (m.voice.cancel != nil || m.assistantAllowed()) {
+		return m.toggleVoice()
+	}
+	if m.assistantVisible() {
+		return m.assistantKey(k, quiet)
+	}
+	if key == "f6" && m.assistantAllowed() {
+		return m.openAssistant()
+	}
 	if k.Text == "" {
 		m.edit.typing = false
 	}
@@ -97,10 +112,6 @@ func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return runResume(m, "")
 	case "f5", "alt+f":
 		return m.toggleFleet()
-	case "f6":
-		if m.opts.Assistant != nil && m.opts.Connect == nil {
-			return runAssistant(m, "")
-		}
 	case "esc":
 		if m.assistant != nil && m.assistant.dictating {
 			m.assistant.cancel()

@@ -166,6 +166,8 @@ type model struct {
 	externalID  int
 	assistant   *assistantRun
 	assistantID int
+	drawer      assistantDrawer
+	voice       voiceState
 	submission  int
 
 	prefs       preferences
@@ -239,13 +241,7 @@ const (
 	overlayPicker
 )
 
-// newModel returns the model of a chat. It writes log lines to the logger of ctx.
-func newModel(ctx context.Context, opts Options, rt *backgroundWork) model {
-	if opts.Now == nil {
-		opts.Now = time.Now
-	}
-	theme := transcript.NewTheme(opts.Color)
-
+func newChatInput(theme transcript.Theme, placeholder string) textarea.Model {
 	ta := textarea.New()
 	ta.ShowLineNumbers = false
 	ta.Prompt = ""
@@ -260,8 +256,20 @@ func newModel(ctx context.Context, opts Options, rt *backgroundWork) model {
 	styles.Cursor.Blink = false
 	ta.SetStyles(styles)
 	ta.KeyMap.InsertNewline.SetKeys("shift+enter", "alt+enter", "ctrl+j")
-	ta.Placeholder = cmp.Or(chat.SafeLine(opts.Placeholder), "Ask Nullify or type / for commands")
+	ta.Placeholder = cmp.Or(chat.SafeLine(placeholder), "Ask Nullify or type / for commands")
 	ta.Focus()
+
+	return ta
+}
+
+// newModel returns the model of a chat. It writes log lines to the logger of ctx.
+func newModel(ctx context.Context, opts Options, rt *backgroundWork) model {
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	theme := transcript.NewTheme(opts.Color)
+
+	ta := newChatInput(theme, opts.Placeholder)
 
 	m := model{
 		ctx:         ctx,
@@ -420,6 +428,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case initConfirmedMsg:
 		return runInit(m, msg.args)
 	case tea.MouseMsg:
+		if m.assistantVisible() {
+			return m, nil
+		}
 		editing := m.pointer.input
 		var mouseCmd tea.Cmd
 		m, mouseCmd = m.mouse(msg)
@@ -467,6 +478,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	case tea.PasteMsg:
+		m.cancelVoiceConsent()
+		if m.assistantVisible() {
+			m.lastKey = m.now()
+			return m.editAssistant(msg)
+		}
 		m.pointer = pointerState{}
 		m.hint = ""
 		m.lastKey = m.now()
@@ -674,6 +690,16 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.doctorDone(msg)
 	case promptEditedMsg:
 		return m.promptEdited(msg)
+	case voiceMsg:
+		return m.handleVoice(msg)
+	case assistantConfirmMsg:
+		if m.assistant == nil || m.assistant.id != msg.id {
+			msg.reply <- false
+			return m, nil
+		}
+		m.assistant.confirm = &msg
+		m.lastKey = m.now()
+		return m.openAssistant()
 	case assistantStatusMsg:
 		return m.assistantStatusUpdated(msg), nil
 	case assistantDoneMsg:
@@ -924,6 +950,12 @@ func (m model) submit(text string) (model, tea.Cmd) {
 		m.input.SetValue(text)
 		m.setHint(reopeningHint)
 		return m, nil
+	}
+	if meetingInvocation(trimmed) {
+		return runMeeting(m, "")
+	}
+	if strings.HasPrefix(trimmed, "/assistant ") || strings.HasPrefix(trimmed, "/talk ") || strings.HasPrefix(trimmed, "/voice ") {
+		return m.runSlash(trimmed)
 	}
 	m.home.open = false
 	m.submission++
@@ -1342,6 +1374,7 @@ func (m model) offText() string {
 
 // shutdown stops the running turn and local work and closes the session. It runs after the program exits.
 func (m model) shutdown() {
+	m.stopVoice()
 	m.stopFleetTick()
 	for _, rc := range m.runningCalls {
 		rc.cancel()

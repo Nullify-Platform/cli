@@ -237,7 +237,7 @@ func TestAssistantPromptEntry(t *testing.T) {
 			runner := &stubAssistantRunner{}
 			opts := chatOnly(t)
 			opts.Assistant = runner
-			m := newModel(context.Background(), opts, &backgroundWork{})
+			m := newModel(t.Context(), opts, &backgroundWork{})
 			m.width, m.height = 100, 30
 			require.Contains(t, m.footerView(), "F6 Assistant")
 			var next tea.Model
@@ -248,20 +248,100 @@ func TestAssistantPromptEntry(t *testing.T) {
 				next, _ = m.enter()
 			}
 			m = next.(model)
-			require.Equal(t, "/assistant ", m.input.Value())
+			require.True(t, m.assistantVisible())
+			require.Empty(t, m.input.Value())
 			require.Nil(t, m.assistant)
 			require.Empty(t, runner.prompts)
-			m.input.InsertString("Which jobs need attention?")
-			next, _ = m.handleKey(tea.KeyPressMsg{Code: tea.KeyF6})
-			m = next.(model)
-			require.Equal(t, "/assistant Which jobs need attention?", m.input.Value())
-			next, _ = m.enter()
+			m.drawer.input.SetValue("Which jobs need attention?")
+			next, _ = m.handleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
 			m = next.(model)
 			require.NotNil(t, m.assistant)
 			defer m.assistant.cancel()
 			require.Equal(t, "thinking…", m.assistant.status)
+			require.Contains(t, m.screen(), "Which jobs need attention?")
+			next, _ = m.assistantFinished(assistantDoneMsg{id: m.assistant.id, answer: "Build needs you."})
+			m = next.(model)
+			require.Contains(t, m.screen(), "Build needs you.")
+			require.True(t, m.assistantVisible())
 		})
 	}
+}
+
+func TestAssistantFromPanelKeepsBothDraftsPrivate(t *testing.T) {
+	opts := chatOnly(t)
+	opts.Assistant = &stubAssistantRunner{}
+	m := newModel(t.Context(), opts, &backgroundWork{})
+	m.input.SetValue("ordinary draft")
+	m = m.openInfo(newPager("Review my changes", []string{"Change one", "Change two"}))
+	original := m.info
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyF6})
+	next, _ = next.Update(tea.PasteMsg{Content: "private question"})
+	next, _ = next.Update(tea.WindowSizeMsg{Width: 42, Height: 10})
+	m = next.(model)
+	require.Contains(t, m.screen(), "private question")
+	require.NotContains(t, m.screenSnapshot().Summary, "private question")
+	require.Contains(t, m.screenSnapshot().Summary, "Change one")
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m = next.(model)
+	require.Same(t, original, m.info)
+	require.Equal(t, "ordinary draft", m.input.Value())
+	require.Equal(t, "private question", m.drawer.input.Value())
+	m = m.closeInfo()
+	require.NotContains(t, m.screenSnapshot().Summary, "ordinary draft")
+	m = m.openInfo(newConfirm("Continue?", nil, "yes", "no", nil))
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyF6})
+	require.False(t, next.(model).assistantVisible())
+	require.Equal(t, confirmNo, next.(model).info.choice)
+}
+
+func TestAssistantActionMustFitAndBeConfirmed(t *testing.T) {
+	opts := chatOnly(t)
+	opts.Assistant = &stubAssistantRunner{}
+	m := newModel(t.Context(), opts, &backgroundWork{})
+	m, _ = runAssistant(m, "Pause the build")
+	defer m.assistant.cancel()
+	request := assistantConfirmMsg{id: m.assistant.id, tool: "control_agent_session", args: `{"session_id":"build","action":"pause"}`, reply: make(chan bool, 1)}
+	next, _ := m.Update(request)
+	next, _ = next.Update(tea.WindowSizeMsg{Width: 36, Height: 8})
+	m = next.(model)
+	require.Contains(t, m.screen(), "Enlarge to review")
+	key := tea.KeyPressMsg{Code: 'y', Mod: tea.ModCtrl}
+	m, _ = m.assistantKey(key, true)
+	require.Empty(t, request.reply)
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
+	m = next.(model)
+	require.Contains(t, m.screen(), "control_agent_session")
+	require.Contains(t, m.screen(), `"session_id": "build"`)
+	require.Contains(t, m.screen(), `"action": "pause"`)
+	m, _ = m.assistantKey(key, false)
+	require.Empty(t, request.reply)
+	m, _ = m.assistantKey(key, true)
+	require.Len(t, request.reply, 1)
+	require.True(t, <-request.reply)
+	require.Nil(t, m.assistant.confirm)
+	next, _ = m.Update(request)
+	next, _ = next.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	require.Len(t, request.reply, 1)
+	require.False(t, <-request.reply)
+	require.Nil(t, next.(model).assistant.confirm)
+}
+
+func TestMeetingShortcutDoesNotStoreOrForwardInvite(t *testing.T) {
+	opts := chatOnly(t)
+	opts.Assistant = &stubAssistantRunner{}
+	m := newModel(t.Context(), opts, &backgroundWork{})
+	const invite = "/meeting https://meet.google.com/abc-defg-hij"
+	m, cmd := m.submit(invite)
+	require.Empty(t, m.history)
+	require.Nil(t, m.assistant)
+	require.NotContains(t, cmd().(outputMsg).text, "abc-defg")
+	m, _ = m.openAssistant()
+	m.drawer.input.SetValue(invite)
+	m, cmd = m.assistantKey(tea.KeyPressMsg{Code: tea.KeyEnter}, true)
+	require.Nil(t, cmd)
+	require.Nil(t, m.assistant)
+	require.Contains(t, m.screen(), "nullify meeting join")
+	require.NotContains(t, m.screen(), "abc-defg")
 }
 
 func TestAssistantDictation(t *testing.T) {
@@ -305,4 +385,16 @@ func TestAssistantDictation(t *testing.T) {
 			require.Empty(t, runner.prompts)
 		})
 	}
+}
+
+func TestLinkedAgentBroadcastRequiresLinkedTab(t *testing.T) {
+	m := newModel(t.Context(), chatOnly(t), &backgroundWork{})
+	linked := FleetAgent{ID: "linked:server", Target: FleetTargetLinked, Status: FleetStatusRunning}
+	sandbox := FleetAgent{ID: "sandbox:build", Target: FleetTargetSandbox, Status: FleetStatusRunning}
+	m.fleet.remote = []FleetAgent{linked, sandbox}
+	require.Equal(t, []FleetAgent{sandbox}, m.filteredRunningRemoteFleetAgents())
+	next, _ := m.fleetOverlayKey("6")
+	m = next.(model)
+	require.Equal(t, []FleetAgent{linked}, m.filteredFleetAgents())
+	require.Equal(t, []FleetAgent{linked}, m.filteredRunningRemoteFleetAgents())
 }

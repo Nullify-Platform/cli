@@ -41,7 +41,7 @@ func cloudSessions(ctx context.Context, client *api.Client) ([]models.EndpointsA
 // listCloudAgents returns the cloud sessions for the agent list of the chat. It reads the sessions that wait for the
 // person in full, because a list does not carry their requests.
 func listCloudAgents(ctx context.Context, client *api.Client) []tui.FleetAgent {
-	sessions, err := cloudSessions(ctx, client)
+	sessions, _, err := agentsession.List(ctx, client, api.ListManagerAgentSessionsInput{}, maxFleetAgents)
 	if err != nil {
 		return nil
 	}
@@ -69,8 +69,9 @@ func readCloudAgent(ctx context.Context, client *api.Client, id string) (tui.Fle
 	if err != nil {
 		return tui.FleetAgent{}, err
 	}
+	fleetID, target := managerFleetTarget(detail.HostKind, detail.ID)
 	agent := tui.FleetAgent{
-		ID: fleetSandboxPrefix + detail.ID, Name: cmp.Or(detail.Display.Title, detail.ID), Target: tui.FleetTargetSandbox,
+		ID: fleetID, Name: cmp.Or(detail.Display.Title, detail.ID), Target: target,
 		Host: cmp.Or(value(detail.HostLabel), detail.HostKind), Backend: detail.AgentBackend, Model: value(detail.Model),
 		Status: cloudStatus(string(detail.Status), detail.NeedsMe), StartedAt: parseTime(detail.CreatedAt), UpdatedAt: parseTime(detail.UpdatedAt),
 		DiffSummary: value(detail.DiffSummary), PRURL: value(detail.PrURL), PendingApproval: cloudApproval(detail),
@@ -92,9 +93,17 @@ func readCloudAgent(ctx context.Context, client *api.Client, id string) (tui.Fle
 	return agent, nil
 }
 
+func managerFleetTarget(kind, id string) (string, tui.FleetTarget) {
+	if kind == agentwire.HostLaptop || kind == agentwire.HostServer {
+		return fleetLinkedPrefix + id, tui.FleetTargetLinked
+	}
+	return fleetSandboxPrefix + id, tui.FleetTargetSandbox
+}
+
 func cloudAgent(session models.EndpointsAgentSession) tui.FleetAgent {
+	fleetID, target := managerFleetTarget(session.HostKind, session.ID)
 	return tui.FleetAgent{
-		ID: fleetSandboxPrefix + session.ID, Name: cmp.Or(session.Display.Title, session.ID), Target: tui.FleetTargetSandbox,
+		ID: fleetID, Name: cmp.Or(session.Display.Title, session.ID), Target: target,
 		Host: cmp.Or(value(session.HostLabel), session.HostKind), Backend: session.AgentBackend, Model: value(session.Model),
 		Status: cloudStatus(string(session.Status), session.NeedsMe), StartedAt: parseTime(session.CreatedAt), UpdatedAt: parseTime(session.UpdatedAt),
 		LiveLine: agentsession.StatusLine(session.Display), DiffSummary: value(session.DiffSummary), PRURL: value(session.PrURL),

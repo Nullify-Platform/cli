@@ -75,7 +75,9 @@ func builtinCommands(opts Options) []slashCommand {
 	}
 	if opts.Assistant != nil {
 		commands = append(commands,
-			slashCommand{name: "assistant", aliases: []string{"talk"}, usage: "/assistant [question] | voice | clear | stop", description: "Ask Assistant (F6) or dictate with /assistant voice", run: runAssistant})
+			slashCommand{name: "assistant", aliases: []string{"talk"}, usage: "/assistant [question] | voice | clear | stop", description: "Open Assistant (F6), ask a question or dictate with /assistant voice", run: runAssistant},
+			slashCommand{name: "meeting", description: "Join a Meet or Zoom call from a separate terminal", run: runMeeting},
+			slashCommand{name: "voice", usage: "/voice [start | stop]", description: "Talk to Assistant live (F7)", acts: true, run: runVoice})
 	}
 	if opts.Usage != nil {
 		commands = append(commands,
@@ -980,6 +982,13 @@ var helpAgent = []string{
 // agent has its own.
 var agentUnavailable = []string{"review", "security-review", "init", "memory", "permissions", "add-dir", "diff", "rewind",
 	"btw", "compact", "context", "doctor", "ide"}
+
+func (m model) shortcuts() [][2]string {
+	if m.opts.Assistant == nil {
+		return shortcutRows
+	}
+	return slices.Insert(slices.Clone(shortcutRows), 1, [2]string{"F5 / F6 / F7", "Fleet / Assistant / live voice"})
+}
 
 var shortcutRows = [][2]string{
 	{"F3 / F4", "Home / saved sessions"},

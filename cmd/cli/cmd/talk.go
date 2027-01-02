@@ -46,6 +46,7 @@ type talkListener interface {
 }
 
 type talkOptions struct {
+	live     bool
 	voice    bool
 	ttsVoice string
 	ttsRate  int
@@ -60,17 +61,25 @@ func newTalkCmd() *cobra.Command {
 	var opts talkOptions
 
 	cmd := &cobra.Command{
-		Use:   "talk [prompt]",
-		Short: "Talk with the stateless Nullify top-level client agent",
+		Use:     "talk [prompt]",
+		Aliases: []string{"assistant"},
+		Short:   "Ask Assistant about your agents or give them instructions",
 		Long: "Start an interactive stateless conversation with the Nullify top-level client agent directly over the AI Gateway.\n\n" +
 			"The conversation stays in memory only (use /clear to reset instantly). Pass a prompt argument for a single turn, " +
 			"or use --voice for spoken replies. With --stt-cmd, press Enter on an empty line to dictate and send one message.",
 		Example: "  nullify talk\n" +
 			"  nullify talk --voice\n" +
+			"  nullify talk --live\n" +
 			"  nullify talk \"list my running agent sessions\"\n" +
 			"  nullify talk \"check open action items\" --json",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if opts.live {
+				if len(args) != 0 || cmd.Flags().NFlag() != 1 {
+					return usageError("use --live without a prompt or other flags")
+				}
+				return runLiveTalk(cmd)
+			}
 			if opts.ttsRate < 0 {
 				return usageError("--tts-rate must be zero or positive")
 			}
@@ -95,7 +104,8 @@ func newTalkCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().BoolVar(&opts.voice, "voice", false, "Enable real-time voice mode (non-blocking TTS with barge-in cancel and optional STT hook)")
+	cmd.Flags().BoolVar(&opts.live, "live", false, "Stream microphone audio to Nullify for a read-only conversation (requires SoX)")
+	cmd.Flags().BoolVar(&opts.voice, "voice", false, "Speak replies using system text-to-speech and optional dictation")
 	cmd.Flags().StringVar(&opts.ttsVoice, "tts-voice", "", "Override the system TTS voice name (for example a macOS say voice)")
 	cmd.Flags().IntVar(&opts.ttsRate, "tts-rate", 0, "Speech rate in words per minute (0 uses the system default)")
 	cmd.Flags().StringVar(&opts.sttCmd, "stt-cmd", "", "Trusted shell command that prints one transcript to stdout (default $NULLIFY_STT_CMD)")
@@ -483,6 +493,16 @@ func (m *mutableUIController) current() topagent.UIController {
 	return m.ctrl
 }
 
+func (m *mutableUIController) confirmAction(ctx context.Context, tool, args string) error {
+	controller, ok := m.current().(interface {
+		ConfirmAction(context.Context, string, string) error
+	})
+	if !ok {
+		return errors.New("cannot review this action without the Assistant panel")
+	}
+	return controller.ConfirmAction(ctx, tool, args)
+}
+
 func (m *mutableUIController) ReadScreen(ctx context.Context) (topagent.ScreenSnapshot, error) {
 	if c := m.current(); c != nil {
 		return c.ReadScreen(ctx)
@@ -531,11 +551,13 @@ func (r *chatAssistantRunner) ensureAgent(ctx context.Context) (*topagent.Agent,
 		return nil, err
 	}
 	tools := topagent.BuildTools(topagent.ToolDeps{
-		UI:      r.uiRef,
-		API:     r.clientFn,
-		Daemon:  defaultTopAgentDaemon,
-		WorkDir: r.cwd,
+		UI:            r.uiRef,
+		ConfirmAction: r.uiRef.confirmAction,
+		API:           r.clientFn,
+		Daemon:        defaultTopAgentDaemon,
+		WorkDir:       r.cwd,
 	})
+	tools.Register(localControlTool(chatFleetProviderWithHosts(defaultLocalDaemonClient, nil, nil)))
 	agent, err := topagent.NewAgent(topagent.AgentConfig{
 		Client: gw,
 		Tools:  tools,
