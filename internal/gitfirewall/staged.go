@@ -19,18 +19,17 @@ func (p Policy) EvaluateStaged(ctx context.Context, dir string, secrets, depende
 		return b.finish()
 	}
 
-	requireDeps := strictestBlockingMode(p.Dependencies, p.Packages, p.Integrity)
 	requireStaged := strictestBlockingMode(p.Dependencies, p.Packages, p.Integrity, p.Secrets, p.CodeVulns, p.Automation)
 
 	opts, err := gitsafe.OptionsWithGit(ctx, dir, gitExecutable(ctx))
 	if err != nil {
-		b.add(Finding{"incomplete", "Cannot safely inspect this Git repository."}, requireStaged)
+		b.add(incompleteCheck(ctx, err, "Repository inspection", "Cannot safely inspect this Git repository."), requireStaged)
 		return b.finish()
 	}
 	r := repository{dir: dir, opts: opts}
 	changes, err := r.stagedChanges(ctx)
 	if err != nil {
-		b.add(Finding{"incomplete", err.Error()}, requireStaged)
+		b.add(stagedFailure(ctx, err), requireStaged)
 		return b.finish()
 	}
 	if len(changes) == 0 {
@@ -48,37 +47,12 @@ func (p Policy) EvaluateStaged(ctx context.Context, dir string, secrets, depende
 	needBlobs := deps || p.Secrets.Enabled() || p.CodeVulns.Enabled()
 	if needBlobs && !b.hasHardBlock {
 		if err := r.loadBlobs(ctx, changes); err != nil {
-			b.add(Finding{"incomplete", err.Error()}, requireStaged)
+			b.add(stagedFailure(ctx, err), requireStaged)
 			return b.finish()
 		}
 	}
 
-	run := func(check Check, fallback Mode, message string) {
-		if b.hasHardBlock || len(changes) == 0 {
-			return
-		}
-		if check == nil || ctx.Err() != nil {
-			b.add(Finding{"incomplete", message}, fallback)
-			return
-		}
-		found, err := check(ctx, changes)
-		for _, f := range found {
-			b.add(f, fallback)
-		}
-		if err != nil || ctx.Err() != nil {
-			b.add(Finding{"incomplete", message}, fallback)
-		}
-	}
-
-	if deps {
-		run(dependencies, requireDeps, "Dependency or package checks did not complete.")
-	}
-	if p.CodeVulns.Enabled() {
-		run(CodeVulnCheck(p), strictestBlockingMode(p.CodeVulns), "Static security checks did not complete.")
-	}
-	if p.Secrets.Enabled() {
-		run(secrets, strictestBlockingMode(p.Secrets), "Secret detection or triage did not complete.")
-	}
+	b.checkChanges(ctx, changes, p, secrets, dependencies)
 	return b.finish()
 }
 
@@ -90,17 +64,7 @@ func (p Policy) EvaluateCommitMessage(ctx context.Context, message []byte, secre
 	}
 	secretsFallback := strictestBlockingMode(p.Secrets)
 	changes := []Change{{Commit: "STAGED", Path: "COMMIT_EDITMSG", NewOID: "staged", After: message}}
-	if secrets == nil || ctx.Err() != nil {
-		b.add(Finding{"incomplete", "Secret detection or triage did not complete."}, secretsFallback)
-		return b.finish()
-	}
-	found, err := secrets(ctx, changes)
-	for _, f := range found {
-		b.add(f, secretsFallback)
-	}
-	if err != nil || ctx.Err() != nil {
-		b.add(Finding{"incomplete", "Secret detection or triage did not complete."}, secretsFallback)
-	}
+	b.runCheck(ctx, changes, secrets, secretsFallback, "Secret detection or triage")
 	return b.finish()
 }
 

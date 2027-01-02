@@ -545,6 +545,11 @@ check block cannot be overridden or approved. If you receive HTTP 403,
 confirm the selected organization and ask your administrator to check
 your role and firewall subscription.
 
+When a check stops early, the CLI shows incomplete checks first. It displays up to 50 findings
+and reports how many others it omitted. Agent hooks show up to five. A timeout means the check
+ran out of time. A cancellation means it was interrupted. Retry the check before relying on the
+result. The display limit does not change the policy decision.
+
 If the CLI cannot read the workspace policy, for example offline or signed out, a commit or a push gets a
 secrets scan on your computer and continues when the scan finds none. A managed device that requires the
 Git hooks stops instead. `--no-verify` skips the hooks of the repository, and the Nullify check still runs.
@@ -1241,6 +1246,7 @@ The server tells the client when to use each tool, and the `review-local-change`
 |------|-----------------------|
 | Claude Code | Install the [Nullify Claude Code plugin](integrations/claude-code/), which starts the local server, or `claude mcp add --scope user nullify -- nullify mcp serve`, or `.mcp.json` in the project root with the `mcpServers` snippet below |
 | Codex | Install the [Nullify Codex plugin](integrations/codex/) from the public Git marketplace, or run `nullify integrate codex` to configure MCP directly |
+| GitHub Copilot CLI | Install the [read-only findings plugin](integrations/github-copilot/) or use `nullify integrate copilot` for the full setup |
 | Cursor | `.cursor/mcp.json` with the `mcpServers` snippet below |
 | VS Code | `.vscode/mcp.json` with the `servers` snippet below |
 

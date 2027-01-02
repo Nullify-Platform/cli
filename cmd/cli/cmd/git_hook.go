@@ -211,7 +211,7 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 	client := authCtx.APIClient()
 
 	ctx = gitfirewall.WithNativeGit(ctx, bin)
-	var warnings []string
+	warnings := gitFindingDisplay{limit: gitHookFindingLimit}
 	for _, op := range pushes {
 		d := p.CheckDestinations(ctx, op.dir, op.target, false)
 		if d.Blocked {
@@ -219,14 +219,12 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 		}
 		routed := gitPushRouted(ctx, bin, op.dir, op.executable)
 		if !routed && personal {
-			warnings = append(warnings, "Nullify did not check the outgoing commits. Run 'nullify firewall setup' to check each push")
+			warnings.add([]gitfirewall.Finding{{Rule: "incomplete", Message: "Nullify did not check the outgoing commits. Run 'nullify firewall setup' to check each push"}})
 		}
 		if !routed && !personal {
 			return pkgpolicy.GateDeny, "The outgoing commits could not be verified. Use 'nullify git push' or install the Developer firewall with 'nullify firewall setup'"
 		}
-		for _, f := range d.WarnFindings {
-			warnings = append(warnings, fmt.Sprintf("[%s] %s", f.Rule, chat.SafeLine(f.Message)))
-		}
+		warnings.add(d.WarnFindings)
 	}
 	for _, op := range commits {
 		repo := gitRepoCanonical(ctx, bin, op.dir)
@@ -234,12 +232,10 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 		if d.Blocked {
 			return pkgpolicy.GateDeny, formatGitHookDecision("commit", d)
 		}
-		for _, f := range d.WarnFindings {
-			warnings = append(warnings, fmt.Sprintf("[%s] %s", f.Rule, chat.SafeLine(f.Message)))
-		}
+		warnings.add(d.WarnFindings)
 	}
-	if len(warnings) > 0 {
-		return pkgpolicy.GateWarn, "Developer firewall warning: " + strings.Join(warnings, "; ")
+	if warnings.total > 0 {
+		return pkgpolicy.GateWarn, "Developer firewall warning: " + strings.Join(warnings.lines(), "; ")
 	}
 	return pkgpolicy.GateAllow, ""
 }
@@ -251,34 +247,36 @@ func offlineGitGate(ctx context.Context, dirs []string, reason error) (pkgpolicy
 	if len(dirs) == 0 {
 		return pkgpolicy.GateWarn, fmt.Sprintf("Nullify did not check the Git policy for this command: %s.", why)
 	}
-	var notes []string
+
+	warnings := gitFindingDisplay{limit: gitHookFindingLimit}
 	for _, dir := range dirs {
 		d := gitfirewall.CheckLocalStaged(ctx, dir)
 		if d.Blocked {
 			return pkgpolicy.GateDeny, formatGitHookDecision("commit", d)
 		}
-		for _, f := range d.WarnFindings[:min(len(d.WarnFindings), 5)] {
-			notes = append(notes, chat.SafeLine(strings.TrimSuffix(f.Message, ".")))
-		}
+		warnings.add(d.WarnFindings)
 	}
+
 	msg := fmt.Sprintf("Nullify checked this commit for secrets only: %s.", why)
-	if len(notes) > 0 {
-		msg += " " + strings.Join(notes, "; ") + "."
+	if len(warnings.incomplete) > 0 {
+		msg = "Nullify could not complete the local secrets check."
+	}
+	if warnings.total > 0 {
+		msg += " " + strings.Join(warnings.lines(), "; ")
 	}
 	return pkgpolicy.GateWarn, msg
 }
 
+const gitHookFindingLimit = 5
+
 func formatGitHookDecision(phase string, d gitfirewall.Decision) string {
-	var parts []string
-	for _, f := range d.BlockedFindings[:min(len(d.BlockedFindings), 5)] {
-		parts = append(parts, fmt.Sprintf("[%s] %s", f.Rule, chat.SafeLine(f.Message)))
+	findings := d.BlockedFindings
+	if len(findings) == 0 {
+		findings = d.Findings
 	}
-	if len(parts) == 0 {
-		for _, f := range d.Findings[:min(len(d.Findings), 5)] {
-			parts = append(parts, fmt.Sprintf("[%s] %s", f.Rule, chat.SafeLine(f.Message)))
-		}
-	}
-	return fmt.Sprintf("Developer firewall blocked this %s: %s", phase, strings.Join(parts, "; "))
+	display := gitFindingDisplay{limit: gitHookFindingLimit}
+	display.add(findings)
+	return fmt.Sprintf("Developer firewall blocked this %s: %s", phase, strings.Join(display.lines(), "; "))
 }
 
 func hookWordValue(w *syntax.Word) string {
