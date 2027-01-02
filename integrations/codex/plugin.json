@@ -1,11 +1,12 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "nullify",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Review code changes, check dependencies, scan edited files for secrets, and read Nullify findings in Codex.",
   "author": {
     "name": "Nullify",
-    "url": "https://nullify.ai"
+    "url": "https://nullify.ai",
+    "email": "support@nullify.ai"
   },
   "homepage": "https://github.com/Nullify-Platform/cli/tree/main/integrations/codex",
   "repository": "https://github.com/Nullify-Platform/cli",
@@ -15,9 +16,16 @@
       "hooks": "./hooks/hooks.json",
       "interface": {
         "displayName": "Nullify",
-        "shortDescription": "Review code changes for security issues and read Nullify findings.",
+        "shortDescription": "Read findings and check changes",
         "developerName": "Nullify",
-        "websiteURL": "https://nullify.ai"
+        "websiteURL": "https://nullify.ai",
+        "longDescription": "Use your Nullify CLI sign-in to read existing findings from Nullify Cloud or a self-hosted workspace. Review the optional hooks before trusting them to check package installs and local changes.",
+        "category": "Developer Tools",
+        "supportURL": "https://docs.nullify.ai/clients/coding-agents/codex#install-the-plugin",
+        "privacyPolicyURL": "https://www.nullify.ai/legal#privacy",
+        "termsOfServiceURL": "https://www.nullify.ai/legal#agreements",
+        "composerIcon": "./assets/icon.png",
+        "logo": "./assets/icon.png"
       }
     }
   }
