@@ -67,12 +67,7 @@ func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			if m.voice.cancel != nil || m.assistant != nil || !m.voice.armedUntil.IsZero() {
 				return m, nil
 			}
-			var open tea.Cmd
-			if !m.assistantVisible() {
-				m, open = m.openAssistant()
-			}
-			m, prompt := m.toggleVoice()
-			return m, tea.Batch(open, prompt)
+			return m.toggleVoice()
 		}
 		m.cancelVoiceConsent()
 		if !m.assistantVisible() {

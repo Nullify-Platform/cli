@@ -16,6 +16,8 @@ type voiceRunner interface {
 	RunVoice(context.Context, voice.Options) error
 }
 
+type voicePromptExpiredMsg struct{}
+
 type voiceState struct {
 	armedUntil time.Time
 	cancel     context.CancelFunc
@@ -49,7 +51,7 @@ func (m model) voiceStatus() string {
 		return m.voice.status + " · Alt+V stop"
 	}
 	if m.voiceConsentPending() {
-		return "/voice start or F8 · send mic to Nullify"
+		return "/voice start or F8 · 12s · Esc cancel"
 	}
 	return ""
 }
@@ -92,8 +94,15 @@ func (m model) toggleVoice() (model, tea.Cmd) {
 		return m, nil
 	}
 
-	m.voice.armedUntil = m.now().Add(12 * time.Second)
-	return m.voiceLine("Voice", "Enter /voice start or press F8 within 12 seconds to send microphone audio to Nullify and play replies aloud. Use headphones. Alt+V stops.")
+	const window = 12 * time.Second
+	m.voice.armedUntil = m.now().Add(window)
+	m.drawer.offset = 0
+	expire := tea.Tick(window, func(time.Time) tea.Msg { return voicePromptExpiredMsg{} })
+	if m.assistantVisible() {
+		return m, expire
+	}
+	m, open := m.openAssistant()
+	return m, tea.Batch(open, expire)
 }
 
 func (m *model) stopVoice() {

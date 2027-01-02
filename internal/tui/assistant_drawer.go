@@ -224,6 +224,10 @@ func (m model) assistantWidth() int { return max(8, min(100, m.mainWidth())) }
 func (m model) assistantHistory() ([]string, int) {
 	inner := m.assistantWidth() - 4
 	rows := max(1, m.height-6-m.drawer.input.Height())
+	if m.voiceConsentPending() {
+		prompt := wrapText("Send microphone audio to Nullify? Replies play aloud. Use headphones.", inner)
+		return prompt[:min(rows, len(prompt))], rows
+	}
 	if len(m.drawer.lines) == 0 {
 		return wrapText("Try “Which agents need me?” or “Summarise the running jobs.”", inner), rows
 	}
