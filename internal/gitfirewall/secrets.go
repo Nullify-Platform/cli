@@ -110,6 +110,64 @@ func commentLine(file string, content []byte, number int) bool {
 	return bytes.HasPrefix(line, []byte("//")) || bytes.HasPrefix(line, []byte("/*")) || bytes.HasPrefix(line, []byte("* "))
 }
 
+const (
+	// largeFile is the size from which only the lines near a change are scanned first.
+	largeFile = 256 << 10
+	// changeContext is the number of lines to keep around a changed line. A private key has fewer lines.
+	changeContext = 100
+)
+
+// newMatches scans a changed file. It returns the matches, the content that they are from, and the secrets that the file
+// held before. A scan of a large generated file takes many seconds, so it scans the lines near the change first. That
+// result is final when the old file has no text of a match. Otherwise a full scan decides.
+func newMatches(ctx context.Context, ruleset *engine.Ruleset, change Change) (matches []engine.Match, content []byte, before map[string]bool, err error) {
+	if near := nearChanges(change); near != nil {
+		matches, err = ruleset.ScanContext(ctx, change.Path, near)
+		old := func(m engine.Match) bool { return m.Encoded || bytes.Contains(change.Before, []byte(m.Secret)) }
+		if err == nil && !slices.ContainsFunc(matches, old) {
+			return matches, near, nil, nil
+		}
+	}
+
+	matches, err = ruleset.ScanContext(ctx, change.Path, change.After)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return matches, change.After, knownSecrets(ctx, ruleset, change, len(matches) > 0), nil
+}
+
+// nearChanges returns a large text file with only the lines near a line that the old file does not have. The other lines
+// hold no text, so the line numbers stay the same. It returns nil for a file that needs a full scan.
+func nearChanges(change Change) []byte {
+	if len(change.After) < largeFile || len(change.Before) == 0 || bytes.IndexByte(change.After, 0) >= 0 {
+		return nil
+	}
+	old := make(map[string]struct{})
+	for line := range bytes.Lines(change.Before) {
+		old[string(bytes.TrimRight(line, "\r\n"))] = struct{}{}
+	}
+	lines := bytes.Split(change.After, []byte("\n"))
+	keep := make([]bool, len(lines))
+	kept := 0
+	for i, line := range lines {
+		if _, ok := old[string(bytes.TrimRight(line, "\r"))]; ok {
+			continue
+		}
+		for kept = max(kept, i-changeContext); kept < min(len(lines), i+changeContext+1); kept++ {
+			keep[kept] = true
+		}
+	}
+
+	// The control character keeps a pattern from joining the text before a gap to the text after it.
+	gap := []byte{1}
+	for i := range lines {
+		if !keep[i] {
+			lines[i] = gap
+		}
+	}
+	return bytes.Join(lines, []byte("\n"))
+}
+
 // knownSecrets returns the secrets that the file held before the change. The commit that added them is the one to report.
 // When the old content cannot be scanned, it returns none, and the check reports every match.
 func knownSecrets(ctx context.Context, ruleset *engine.Ruleset, change Change, needed bool) map[string]bool {
@@ -211,11 +269,10 @@ func SecretCheck(scope string, classify Classifier) Check {
 			if change.NewOID == "" {
 				continue
 			}
-			matches, err := ruleset.ScanContext(ctx, change.Path, change.After)
+			matches, content, before, err := newMatches(ctx, ruleset, change)
 			if err != nil {
 				return slices.Concat(confirmed, reported, possible), errSecretCoverage
 			}
-			before := knownSecrets(ctx, ruleset, change, len(matches) > 0)
 			for _, match := range matches {
 				if match.TypeScriptReference {
 					if len(references) < maxCandidates {
@@ -223,7 +280,7 @@ func SecretCheck(scope string, classify Classifier) Check {
 					}
 					continue
 				}
-				if before[match.Secret] || knownPublic(change.Path, change.After, match) {
+				if before[match.Secret] || knownPublic(change.Path, content, match) {
 					continue
 				}
 				ev := evidenceFor(key, scope, match)

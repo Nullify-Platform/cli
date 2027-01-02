@@ -1,11 +1,13 @@
 package gitfirewall
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -229,4 +231,60 @@ func TestAnUnfinishedCheckStopsOnlyAManagedDevice(t *testing.T) {
 	require.True(t, policy.EvaluateCommitMessage(t.Context(), []byte("x"), unfinished).Blocked)
 	require.False(t, policy.ForPersonalDevice().EvaluateCommitMessage(t.Context(), []byte("x"), unfinished).Blocked)
 	require.Len(t, policy.ForPersonalDevice().EvaluateCommitMessage(t.Context(), []byte("x"), unfinished).WarnFindings, 1)
+}
+
+func TestLargeFileReportsOnlyNewSecrets(t *testing.T) {
+	filler := func(name string) string {
+		var b strings.Builder
+		for i := range 8000 {
+			fmt.Fprintf(&b, "  %s%d: string; // filler text\n", name, i)
+		}
+		return b.String()
+	}
+	head, tail := filler("a"), filler("b")
+	awsKey := "id = AKIA" + "Z7QX5RTWPLM2VN4K\n"
+	privateKey := func(lines int) string {
+		return "-----BEGIN RSA PRIVATE " + "KEY-----\n" + strings.Repeat("MIIEowIBAAKCAQEA7Qx9Zk3v\n", lines) + "-----END RSA PRIVATE " + "KEY-----\n"
+	}
+	encoded := "blob = " + base64.StdEncoding.EncodeToString([]byte(strings.TrimSpace(awsKey))) + "\n"
+
+	tests := map[string]struct {
+		before, after string
+		want          []string
+	}{
+		"a new key between old lines":           {before: head + tail, after: head + awsKey + tail, want: []string{"line 8001"}},
+		"a new key on the last line":            {before: head + tail, after: head + tail + awsKey, want: []string{"line 16001"}},
+		"a new private key":                     {before: head + tail, after: head + privateKey(50) + tail, want: []string{"line 8001"}},
+		"a new encoded key":                     {before: head + tail, after: head + encoded + tail, want: []string{"line 8001"}},
+		"an old key far from the change":        {before: awsKey + head + tail, after: awsKey + head + "x\n" + tail},
+		"an old key near the change":            {before: head + awsKey + tail, after: head + "x\n" + awsKey + tail},
+		"an old private key cut by the context": {before: head + privateKey(300) + tail, after: head + "x\n" + privateKey(300) + tail},
+		"an old key and a new one":              {before: head + awsKey + tail, after: head + awsKey + "id = AKIA" + "Q3WX5RTWPLM2VN7J\n" + tail, want: []string{"line 8002"}},
+		"a new file":                            {after: head + awsKey + tail, want: []string{"line 8001"}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			change := Change{Commit: "STAGED", Path: "types.gen.ts", NewOID: "new", Before: []byte(tt.before), After: []byte(tt.after)}
+
+			found, err := SecretCheck("", nil)(t.Context(), []Change{change})
+
+			require.ErrorIs(t, err, nil)
+			var lines []string
+			for _, f := range found {
+				lines = append(lines, f.Message[strings.LastIndex(f.Message, "line "):])
+			}
+			require.Equal(t, tt.want, lines)
+		})
+	}
+}
+
+func TestNearChangesLeavesOutTheRest(t *testing.T) {
+	old := strings.Repeat("the same line\n", 30000)
+	change := Change{Before: []byte(old), After: []byte(old + "a new line\n")}
+
+	near := nearChanges(change)
+
+	require.Less(t, len(near), len(change.After)/5)
+	require.Equal(t, bytes.Count(change.After, []byte("\n")), bytes.Count(near, []byte("\n")))
+	require.Contains(t, string(near), "a new line")
 }

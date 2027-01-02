@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -124,15 +125,7 @@ func (r repository) stagedChanges(ctx context.Context) ([]Change, error) {
 		if len(changes) == 0 {
 			break
 		}
-		differs, err := r.indexChanges(ctx, parent)
-		if err != nil {
-			return nil, err
-		}
-		paths := make(map[string]bool, len(differs))
-		for _, c := range differs {
-			paths[c.Path] = true
-		}
-		changes = slices.DeleteFunc(changes, func(c Change) bool { return !paths[c.Path] })
+		changes = r.withoutMerged(ctx, changes, parent)
 	}
 	if len(changes) > maxChanges {
 		return nil, errLimit
@@ -140,25 +133,45 @@ func (r repository) stagedChanges(ctx context.Context) ([]Change, error) {
 	return changes, nil
 }
 
-// mergeParents lists the commits that a merge in progress brings in. A file that comes unchanged from one of them is not
-// part of the merge commit, and the push check reads these commits. Git writes MERGE_HEAD only when the merge stops, so
+// withoutMerged leaves out the files that come unchanged from a commit that a merge brings in. They are not part of the
+// merge commit, and the push check reads the commit that has them. It keeps every file when the push check could not read
+// all the commits of the merge, or when the comparison fails.
+func (r repository) withoutMerged(ctx context.Context, changes []Change, parent string) []Change {
+	commits, err := r.outgoing(ctx, []string{parent}, nil, "--not", "--remotes", "HEAD")
+	if err != nil || len(commits) > maxCommits {
+		return changes
+	}
+	differs, err := r.indexChanges(ctx, parent)
+	if err != nil {
+		return changes
+	}
+	paths := make(map[string]bool, len(differs))
+	for _, c := range differs {
+		paths[c.Path] = true
+	}
+	return slices.DeleteFunc(changes, func(c Change) bool { return !paths[c.Path] })
+}
+
+// mergeParents lists the commits that a merge in progress brings in. Git writes MERGE_HEAD only when the merge stops, so
 // in the hook of a merge that has no conflict the commits are in the names of the GITHEAD variables.
 func (r repository) mergeParents(ctx context.Context) []string {
 	var parents []string
-	if data, err := r.git(ctx, "", 128, "rev-parse", "--verify", "--quiet", "MERGE_HEAD^{commit}"); err == nil {
-		parents = append(parents, strings.TrimSpace(string(data)))
+	if data, err := r.git(ctx, "", maxMetadata, "rev-parse", "--git-path", "MERGE_HEAD"); err == nil {
+		file := strings.TrimRight(string(data), "\r\n")
+		if !filepath.IsAbs(file) {
+			file = filepath.Join(r.dir, file)
+		}
+		heads, _ := os.ReadFile(file)
+		parents = strings.Fields(string(heads))
 	}
 	for _, v := range os.Environ() {
 		name, _, _ := strings.Cut(v, "=")
-		oid, ok := strings.CutPrefix(name, "GITHEAD_")
-		if !ok || !objectID.MatchString(oid) || slices.Contains(parents, oid) {
-			continue
-		}
-		if _, err := r.git(ctx, "", 128, "rev-parse", "--verify", "--quiet", oid+"^{commit}"); err == nil {
+		if oid, ok := strings.CutPrefix(name, "GITHEAD_"); ok {
 			parents = append(parents, oid)
 		}
 	}
-	return parents
+	slices.Sort(parents)
+	return slices.DeleteFunc(slices.Compact(parents), func(oid string) bool { return !objectID.MatchString(oid) })
 }
 
 // indexChanges lists the staged files that differ from a tree.

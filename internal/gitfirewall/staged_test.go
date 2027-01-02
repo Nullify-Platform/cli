@@ -26,9 +26,25 @@ git switch -q feature
 		"file added to a merge":               {script: "git merge -q main || true; echo both > edited; echo new > new; git add edited new", want: []string{"edited", "new"}},
 		"file changed after it was merged":    {script: "git merge -q main || true; git checkout -q --theirs edited; echo changed > main; git add edited main", want: []string{"main"}},
 		"conflict resolved to the other side": {script: "git merge -q main || true; git checkout -q --theirs edited; git add edited"},
-		"squash keeps every file":             {script: "git merge -q --squash main || true; echo both > edited; git add edited", want: []string{"edited", "main"}},
-		"hook of a merge without a conflict":  {script: "git read-tree main; echo new > new; git add new", header: true, want: []string{"new"}},
-		"the same index with no merge":        {script: "git read-tree main; echo new > new; git add new", want: []string{"edited", "feature", "main", "new"}},
+		"two branches merged together": {
+			script: "git branch third main~1; git switch -q third; echo third > third; git add .; git commit -qm third; git switch -q feature; echo main > edited; " +
+				"git read-tree main; git update-index --add --cacheinfo 100644,$(git rev-parse third:third),third; git rev-parse main third > .git/MERGE_HEAD; echo new > new; git add new",
+			want: []string{"new"},
+		},
+		"a deletion that comes from the merge":  {script: "git switch -q main; git rm -q shared; git commit -qm rm; git switch -q feature; git merge -q main || true; echo both > edited; git add edited", want: []string{"edited"}},
+		"a tag named MERGE_HEAD is not a merge": {script: "git tag MERGE_HEAD main; git read-tree main", want: []string{"edited", "feature", "main"}},
+		"a merged commit that is missing":       {script: "echo new > new; git add new; printf '%040d\\n' 7 > .git/MERGE_HEAD", want: []string{"new"}},
+		"more merged commits than a push check reads": {
+			script: "git switch -q main; many; git switch -q feature; git merge -q main || true; echo both > edited; git add edited",
+			want:   []string{"edited", "main"},
+		},
+		"many merged commits that a remote has": {
+			script: "git switch -q main; many; track main main; git switch -q feature; git merge -q main || true; echo both > edited; git add edited",
+			want:   []string{"edited"},
+		},
+		"squash keeps every file":            {script: "git merge -q --squash main || true; echo both > edited; git add edited", want: []string{"edited", "main"}},
+		"hook of a merge without a conflict": {script: "git read-tree main; echo new > new; git add new", header: true, want: []string{"new"}},
+		"the same index with no merge":       {script: "git read-tree main; echo new > new; git add new", want: []string{"edited", "feature", "main", "new"}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
