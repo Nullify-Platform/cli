@@ -106,7 +106,7 @@ func TestMeetingBridge(t *testing.T) {
 			url := base + strings.TrimPrefix(callback, cfg.Origin)
 			conn, _, err := websocket.Dial(ctx, url, nil)
 			require.NoError(t, err)
-			defer conn.CloseNow()
+			defer func() { _ = conn.CloseNow() }()
 			_, repeat, err := websocket.Dial(ctx, url, nil)
 			require.Error(t, err)
 			require.Equal(t, http.StatusNotFound, repeat.StatusCode)

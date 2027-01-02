@@ -47,7 +47,8 @@ func connect(ctx context.Context, token gateway.GatewayToken) (*websocket.Conn, 
 	if err != nil || u.Hostname() == "" || u.User != nil || token.Token == "" {
 		return nil, errors.New("missing or invalid voice gateway credentials")
 	}
-	if u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "::1")) {
+	loopbackHTTP := u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "::1")
+	if u.Scheme != "https" && !loopbackHTTP {
 		return nil, errors.New("voice gateway requires HTTPS")
 	}
 	u.RawQuery, u.Fragment = "", ""
@@ -81,7 +82,7 @@ func Run(ctx context.Context, token gateway.GatewayToken, audio Audio, opts Opti
 	}
 	var workers sync.WaitGroup
 	defer workers.Wait()
-	defer socket.CloseNow()
+	defer func() { _ = socket.CloseNow() }()
 	s := stream{socket: socket, prompt: ulid.Make().String(), mic: ulid.Make().String()}
 	if opts.Meeting {
 		opts.Tools, opts.Confirm, opts.Text = nil, nil, nil
@@ -189,7 +190,8 @@ func Run(ctx context.Context, token gateway.GatewayToken, audio Audio, opts Opti
 				audio.Interrupt()
 				pending = nil
 				stopTurn()
-				turnCtx, stopTurn = context.WithCancel(ctx)
+				nextTurn, cancelTurn := context.WithCancel(ctx)
+				turnCtx, stopTurn = nextTurn, cancelTurn
 				opts.status("Mic live")
 				continue
 			}

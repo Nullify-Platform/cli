@@ -57,7 +57,7 @@ func (a attendee) post(ctx context.Context, path string, body []byte) (*http.Res
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		resp.Body.Close()
-		return nil, fmt.Errorf("Attendee returned HTTP %d, check the bot state in the Attendee dashboard", resp.StatusCode)
+		return nil, fmt.Errorf("the Attendee API returned HTTP %d, check the bot state in the Attendee dashboard", resp.StatusCode)
 	}
 	return resp, nil
 }
@@ -89,7 +89,7 @@ func (a attendee) invite(ctx context.Context, link, callback string) (string, er
 		ID string `json:"id"`
 	}
 	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&bot) != nil || !botID.MatchString(bot.ID) {
-		return "", errors.New("Attendee did not return a valid bot ID, check the dashboard and remove any pending bot")
+		return "", errors.New("the Attendee API did not return a valid bot ID, check the dashboard and remove any pending bot")
 	}
 	return bot.ID, nil
 }

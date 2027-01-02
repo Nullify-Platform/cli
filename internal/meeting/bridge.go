@@ -94,7 +94,7 @@ func (c Config) serve(ctx context.Context, ln net.Listener, a attendee, link str
 			select {
 			case connected <- conn:
 			case <-ctx.Done():
-				conn.CloseNow()
+				_ = conn.CloseNow()
 			}
 		})}
 	done := make(chan error, 1)
@@ -121,7 +121,7 @@ func (c Config) serve(ctx context.Context, ln net.Listener, a attendee, link str
 	case <-time.After(3 * time.Minute):
 		return errors.New("no audio connection within three minutes, check admission and WebSocket forwarding")
 	case conn := <-connected:
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		conn.SetReadLimit(128 << 10)
 		audio := &stream{conn: conn, input: make(chan []byte, 16), output: make(chan []byte, 128), interrupt: make(chan struct{}, 1), failed: make(chan error, 1)}
 		readCtx, cancel := context.WithCancel(ctx)

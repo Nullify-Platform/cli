@@ -66,7 +66,7 @@ func confirmInvitation(in *os.File, out io.Writer) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer term.Restore(fd, state)
+	defer func() { _ = term.Restore(fd, state) }()
 	terminal := term.NewTerminal(struct {
 		io.Reader
 		io.Writer
