@@ -1,0 +1,589 @@
+{
+  "name": "nullify-vscode",
+  "displayName": "Nullify",
+  "description": "Nullify product security in your editor: findings, secrets, package policy, commit checks, fixes, and the Nullify tools for your coding agents.",
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#1b1b1b",
+    "theme": "dark"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Nullify-Platform/cli.git",
+    "directory": "integrations/vscode"
+  },
+  "homepage": "https://nullify.ai",
+  "bugs": {
+    "url": "https://github.com/Nullify-Platform/cli/issues"
+  },
+  "version": "0.2.0",
+  "publisher": "nullify",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Linters",
+    "Other"
+  ],
+  "keywords": [
+    "security",
+    "appsec",
+    "secrets",
+    "sast",
+    "sca",
+    "supply chain",
+    "vulnerabilities",
+    "autofix",
+    "cursor",
+    "devin",
+    "windsurf",
+    "mcp"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onUri"
+  ],
+  "main": "./dist/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "In an untrusted workspace Nullify does not run git or the CLI in the workspace folder, does not offer the MCP server and does not start the editor bridge."
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "nullify.developerFirewall",
+        "title": "Developer Firewall",
+        "category": "Nullify",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "nullify.getStarted",
+        "title": "Get Started",
+        "category": "Nullify"
+      },
+      {
+        "command": "nullify.setUpAgents",
+        "title": "Set Up Coding Agents",
+        "category": "Nullify",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "nullify.applyAgentPlan",
+        "title": "Make Changes",
+        "category": "Nullify",
+        "icon": "$(check)"
+      },
+      {
+        "command": "nullify.setUpGitHooks",
+        "title": "Set Up Git Hooks",
+        "category": "Nullify",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "nullify.signIn",
+        "title": "Sign In",
+        "category": "Nullify"
+      },
+      {
+        "command": "nullify.signOut",
+        "title": "Sign Out",
+        "category": "Nullify"
+      },
+      {
+        "command": "nullify.changeHost",
+        "title": "Change Host",
+        "category": "Nullify"
+      },
+      {
+        "command": "nullify.accountMenu",
+        "title": "Account",
+        "category": "Nullify"
+      },
+      {
+        "command": "nullify.scanCurrentFile",
+        "title": "Scan Current File for Secrets",
+        "category": "Nullify"
+      },
+      {
+        "command": "nullify.refreshFindings",
+        "title": "Refresh Findings",
+        "category": "Nullify",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "nullify.filterFindings",
+        "title": "Filter Findings",
+        "category": "Nullify",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "nullify.reviewChanges",
+        "title": "Review My Changes",
+        "category": "Nullify",
+        "icon": "$(checklist)",
+        "enablement": "isWorkspaceTrusted && !nullify.reviewRunning"
+      },
+      {
+        "command": "nullify.reviewStaged",
+        "title": "Review Staged Changes",
+        "category": "Nullify",
+        "icon": "$(checklist)",
+        "enablement": "isWorkspaceTrusted && !nullify.reviewRunning"
+      },
+      {
+        "command": "nullify.cancelReview",
+        "title": "Stop Review",
+        "category": "Nullify",
+        "icon": "$(debug-stop)",
+        "enablement": "nullify.reviewRunning"
+      },
+      {
+        "command": "nullify.reviewResult",
+        "title": "Show Last Review",
+        "category": "Nullify"
+      },
+      {
+        "command": "nullify.showStagedProblems",
+        "title": "Show Problems in Staged Changes",
+        "category": "Nullify"
+      },
+      {
+        "command": "nullify.explainFinding",
+        "title": "Explain",
+        "category": "Nullify"
+      },
+      {
+        "command": "nullify.fixFinding",
+        "title": "Fix with Nullify",
+        "category": "Nullify"
+      },
+      {
+        "command": "nullify.askAgentToFix",
+        "title": "Ask This Editor's Agent to Fix",
+        "category": "Nullify"
+      },
+      {
+        "command": "nullify.allowlistFinding",
+        "title": "Allowlist or Mark False Positive",
+        "category": "Nullify"
+      },
+      {
+        "command": "nullify.createTicket",
+        "title": "Create Ticket",
+        "category": "Nullify"
+      },
+      {
+        "command": "nullify.openInNullify",
+        "title": "Open in Nullify",
+        "category": "Nullify"
+      },
+      {
+        "command": "nullify.requestPackageException",
+        "title": "Request Package Exception",
+        "category": "Nullify"
+      },
+      {
+        "command": "nullify.openPackageException",
+        "title": "Open Package Exception Request",
+        "category": "Nullify"
+      },
+      {
+        "command": "nullify.whyPackageBlocked",
+        "title": "Why Is This Package Blocked?",
+        "category": "Nullify"
+      },
+      {
+        "command": "nullify.openFindingLocation",
+        "title": "Go to Finding",
+        "category": "Nullify"
+      },
+      {
+        "command": "nullify.openChat",
+        "title": "Open Nullify Chat",
+        "category": "Nullify",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "nullify.addSelectionToChat",
+        "title": "Add Selection to Nullify Chat",
+        "category": "Nullify"
+      },
+      {
+        "command": "nullify.diff.accept",
+        "title": "Accept Change",
+        "category": "Nullify",
+        "icon": "$(check)"
+      },
+      {
+        "command": "nullify.diff.reject",
+        "title": "Reject Change",
+        "category": "Nullify",
+        "icon": "$(close)"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "nullify.explainFinding",
+          "when": "false"
+        },
+        {
+          "command": "nullify.fixFinding",
+          "when": "false"
+        },
+        {
+          "command": "nullify.whyPackageBlocked",
+          "when": "false"
+        },
+        {
+          "command": "nullify.openPackageException",
+          "when": "false"
+        },
+        {
+          "command": "nullify.requestPackageException",
+          "when": "false"
+        },
+        {
+          "command": "nullify.askAgentToFix",
+          "when": "false"
+        },
+        {
+          "command": "nullify.allowlistFinding",
+          "when": "false"
+        },
+        {
+          "command": "nullify.createTicket",
+          "when": "false"
+        },
+        {
+          "command": "nullify.openInNullify",
+          "when": "false"
+        },
+        {
+          "command": "nullify.openFindingLocation",
+          "when": "false"
+        },
+        {
+          "command": "nullify.diff.accept",
+          "when": "resourceScheme == nullify-proposed"
+        },
+        {
+          "command": "nullify.diff.reject",
+          "when": "resourceScheme == nullify-proposed"
+        },
+        {
+          "command": "nullify.applyAgentPlan",
+          "when": "resourceScheme == nullify-plan && nullify.agentPlanWaiting"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "nullify.diff.accept",
+          "when": "resourceScheme == nullify-proposed",
+          "group": "navigation@1"
+        },
+        {
+          "command": "nullify.diff.reject",
+          "when": "resourceScheme == nullify-proposed",
+          "group": "navigation@2"
+        },
+        {
+          "command": "nullify.applyAgentPlan",
+          "when": "resourceScheme == nullify-plan && nullify.agentPlanWaiting",
+          "group": "navigation@1"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "nullify.addSelectionToChat",
+          "when": "editorHasSelection",
+          "group": "nullify@1"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "nullify.refreshFindings",
+          "when": "view == nullify.findings",
+          "group": "navigation@1"
+        },
+        {
+          "command": "nullify.filterFindings",
+          "when": "view == nullify.findings",
+          "group": "navigation@2"
+        },
+        {
+          "command": "nullify.reviewChanges",
+          "when": "view == nullify.findings",
+          "group": "navigation@3"
+        },
+        {
+          "command": "nullify.openChat",
+          "when": "view == nullify.findings",
+          "group": "navigation@4"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "nullify.explainFinding",
+          "when": "viewItem == nullifyFinding",
+          "group": "nullify@1"
+        },
+        {
+          "command": "nullify.fixFinding",
+          "when": "viewItem == nullifyFinding",
+          "group": "nullify@2"
+        },
+        {
+          "command": "nullify.askAgentToFix",
+          "when": "viewItem == nullifyFinding",
+          "group": "nullify@3"
+        },
+        {
+          "command": "nullify.allowlistFinding",
+          "when": "viewItem == nullifyFinding",
+          "group": "nullify@4"
+        },
+        {
+          "command": "nullify.createTicket",
+          "when": "viewItem == nullifyFinding",
+          "group": "nullify@5"
+        },
+        {
+          "command": "nullify.openInNullify",
+          "when": "viewItem == nullifyFinding",
+          "group": "nullify@6"
+        }
+      ],
+      "scm/title": [
+        {
+          "command": "nullify.reviewChanges",
+          "when": "scmProvider == git && !nullify.reviewRunning",
+          "group": "navigation@9"
+        },
+        {
+          "command": "nullify.cancelReview",
+          "when": "scmProvider == git && nullify.reviewRunning",
+          "group": "navigation@9"
+        },
+        {
+          "command": "nullify.setUpGitHooks",
+          "when": "scmProvider == git",
+          "group": "9_nullify@1"
+        }
+      ],
+      "scm/resourceGroup/context": [
+        {
+          "command": "nullify.reviewStaged",
+          "when": "scmProvider == git && scmResourceGroup == index",
+          "group": "9_nullify@1"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "nullify.addSelectionToChat",
+        "key": "ctrl+alt+k",
+        "mac": "cmd+alt+k",
+        "when": "editorHasSelection"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "nullify",
+          "title": "Nullify",
+          "icon": "media/nullify.svg"
+        }
+      ]
+    },
+    "views": {
+      "nullify": [
+        {
+          "id": "nullify.findings",
+          "name": "Findings"
+        },
+        {
+          "id": "nullify.dependencies",
+          "name": "Dependencies"
+        },
+        {
+          "id": "nullify.threats",
+          "name": "Threats and Pentests"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "nullify.findings",
+        "contents": "Nullify works through its command line tool, which is not installed on this machine.\n[Install and Sign In](command:nullify.getStarted)",
+        "when": "nullify.cliFound == false"
+      },
+      {
+        "view": "nullify.findings",
+        "contents": "Sign in to Nullify to see this repository's findings.\n[Sign In](command:nullify.signIn)\n[Get Started](command:nullify.getStarted)",
+        "when": "!nullify.signedIn && nullify.cliFound != false"
+      }
+    ],
+    "configuration": {
+      "title": "Nullify",
+      "properties": {
+        "nullify.enable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show Nullify findings, secrets and package policy results in the editor."
+        },
+        "nullify.binaryPath": {
+          "type": "string",
+          "default": "nullify",
+          "scope": "machine",
+          "description": "Path to the nullify CLI. Machine-scoped so a workspace cannot point it at another program."
+        },
+        "nullify.scanOnType": {
+          "type": "boolean",
+          "default": false,
+          "description": "Also scan the unsaved buffer for secrets while you type."
+        },
+        "nullify.findingsLimit": {
+          "type": "number",
+          "default": 500,
+          "minimum": 1,
+          "maximum": 2000,
+          "description": "Most findings to read for this repository."
+        },
+        "nullify.packagePolicy": {
+          "type": "boolean",
+          "default": true,
+          "description": "Check added or changed packages in dependency manifests against Nullify's package intelligence."
+        },
+        "nullify.checkStagedChanges": {
+          "type": "boolean",
+          "default": true,
+          "description": "Check the staged change for secrets and for packages that your organisation blocks, before you commit it."
+        },
+        "nullify.bridge": {
+          "type": "boolean",
+          "default": true,
+          "description": "Let the Nullify chat in a terminal read your selection and diagnostics, and show its proposed edits here."
+        },
+        "nullify.dashboardUrl": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Address of your Nullify dashboard, when Nullify cannot work it out from your sign-in (for example https://app.acme.nullify.ai)."
+        }
+      }
+    },
+    "mcpServerDefinitionProviders": [
+      {
+        "id": "nullify.mcp",
+        "label": "Nullify"
+      }
+    ],
+    "walkthroughs": [
+      {
+        "id": "nullify.getStarted",
+        "title": "Get Started with Nullify",
+        "description": "Find and fix security problems while you write code.",
+        "steps": [
+          {
+            "id": "install",
+            "title": "Install the Nullify CLI",
+            "description": "The extension runs the public nullify command line tool with your own sign-in.\n[Open Install Steps](https://github.com/Nullify-Platform/cli#installation)",
+            "media": {
+              "markdown": "media/walkthrough/install.md"
+            },
+            "completionEvents": [
+              "onContext:nullify.cliFound",
+              "onContext:nullify.cliFound && nullify.walkthroughOpen"
+            ]
+          },
+          {
+            "id": "sign-in",
+            "title": "Sign in",
+            "description": "Secrets are checked without a sign-in. Findings, package policy and fixes need one.\n[Sign In](command:nullify.signIn)",
+            "media": {
+              "markdown": "media/walkthrough/sign-in.md"
+            },
+            "completionEvents": [
+              "onContext:nullify.signedIn",
+              "onContext:nullify.signedIn && nullify.walkthroughOpen"
+            ]
+          },
+          {
+            "id": "findings",
+            "title": "See and fix findings",
+            "description": "Open findings of this repository are on the lines they point at. Use the quick fix menu to explain or fix one.\n[Show Findings](command:nullify.findings.focus)",
+            "media": {
+              "markdown": "media/walkthrough/findings.md"
+            },
+            "completionEvents": [
+              "onView:nullify.findings"
+            ]
+          },
+          {
+            "id": "agents",
+            "title": "Set up your coding agents",
+            "description": "Give Claude Code, Codex and the other agents on this machine the Nullify tools and checks. You see every change first.\n[Set Up Coding Agents](command:nullify.setUpAgents)",
+            "media": {
+              "markdown": "media/walkthrough/agents.md"
+            },
+            "completionEvents": [
+              "onCommand:nullify.setUpAgents"
+            ]
+          },
+          {
+            "id": "commit",
+            "title": "Check what you commit",
+            "description": "Nullify checks each staged change for secrets and blocked packages. A Git hook can check commits outside this editor too, against your workspace Git policy.\n[Set Up Git Hooks](command:nullify.setUpGitHooks)",
+            "media": {
+              "markdown": "media/walkthrough/commit.md"
+            },
+            "completionEvents": [
+              "onCommand:nullify.setUpGitHooks"
+            ]
+          },
+          {
+            "id": "review",
+            "title": "Review your changes",
+            "description": "Ask for a security review before you push. The button is in the Source Control view.\n[Review My Changes](command:nullify.reviewChanges)",
+            "media": {
+              "markdown": "media/walkthrough/review.md"
+            },
+            "completionEvents": [
+              "onCommand:nullify.reviewChanges"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "bundle": "esbuild src/extension.ts --bundle --platform=node --target=node18 --format=cjs --external:vscode --external:bufferutil --external:utf-8-validate --outfile=dist/extension.js --sourcemap --minify-syntax",
+    "vscode:prepublish": "npm run bundle",
+    "test": "tsc -p ./ && node --test out/*.test.js out/bridge/*.test.js",
+    "format": "prettier --write src",
+    "lint": "prettier --check src && tsc -p ./ --noEmit",
+    "package": "vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "@types/vscode": "~1.85.0",
+    "@types/ws": "^8.5.13",
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "^0.28.0",
+    "ovsx": "1.5.0",
+    "prettier": "^3.9.5",
+    "typescript": "^5.4.0"
+  },
+  "dependencies": {
+    "ws": "^8.23.4",
+    "zod": "^4.4.3"
+  },
+  "pricing": "Free"
+}
