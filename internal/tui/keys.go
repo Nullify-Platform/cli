@@ -29,18 +29,58 @@ const (
 
 type filesMsg struct{ files []string }
 
+func assistantShortcut(k tea.KeyPressMsg) bool {
+	if k.Code != tea.KeySpace {
+		return false
+	}
+	switch k.Mod &^ (tea.ModCapsLock | tea.ModNumLock | tea.ModScrollLock) {
+	case tea.ModCtrl, tea.ModCtrl | tea.ModShift, tea.ModSuper | tea.ModShift, tea.ModMeta | tea.ModShift:
+		return true
+	}
+	return false
+}
+
 func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := k.String()
 	quiet := m.keyQuiet(k)
+	if k.IsRepeat {
+		switch key {
+		case "f5", "f6", "f7", "f8", "alt+v":
+			return m, nil
+		case "alt+f":
+			if !m.assistantVisible() || m.drawer.input.Length() == 0 {
+				return m, nil
+			}
+		}
+	}
 	if key == "f8" && m.voiceConsentPending() {
 		return m.startVoice()
 	}
-	if key != "f7" {
-		m.cancelVoiceConsent()
-	}
-	if key == "f7" && (m.voice.cancel != nil || m.assistantAllowed()) {
+	if (key == "alt+v" || key == "f7") && (m.voice.cancel != nil || m.assistantAllowed()) {
 		return m.toggleVoice()
 	}
+	if assistantShortcut(k) && m.assistantAllowed() {
+		if m.assistant != nil && m.assistant.confirm != nil {
+			return m, nil
+		}
+		if k.IsRepeat {
+			if !m.voice.holdEligible || m.voice.cancel != nil || m.assistant != nil || !m.voice.armedUntil.IsZero() {
+				return m, nil
+			}
+			m.voice.holdEligible = false
+			return m.toggleVoice()
+		}
+		m.cancelVoiceConsent()
+		var cmd tea.Cmd
+		if !m.assistantVisible() {
+			m, cmd = m.openAssistant()
+		} else if k.Mod&tea.ModShift != 0 {
+			m.closeAssistant()
+		}
+		m.voice.holdEligible = m.voice.cancel == nil && m.assistant == nil
+		return m, cmd
+	}
+	m.cancelVoiceConsent()
 	if m.assistantVisible() {
 		return m.assistantKey(k, quiet)
 	}

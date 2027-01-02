@@ -16,12 +16,15 @@ type voiceRunner interface {
 	RunVoice(context.Context, voice.Options) error
 }
 
+type voicePromptExpiredMsg struct{}
+
 type voiceState struct {
-	armedUntil time.Time
-	cancel     context.CancelFunc
-	text       chan string
-	status     string
-	review     chan bool
+	holdEligible bool
+	armedUntil   time.Time
+	cancel       context.CancelFunc
+	text         chan string
+	status       string
+	review       chan bool
 }
 
 type voiceMsg struct {
@@ -34,6 +37,7 @@ type voiceMsg struct {
 }
 
 func (m *model) cancelVoiceConsent() {
+	m.voice.holdEligible = false
 	m.voice.armedUntil = time.Time{}
 }
 
@@ -44,12 +48,12 @@ func (m model) voiceConsentPending() bool {
 func (m model) voiceStatus() string {
 	if m.voice.cancel != nil {
 		if m.voice.review != nil {
-			return "Mic live · F7 stop · F6 review"
+			return "Mic live · Alt+V stop · Ctrl+Space review"
 		}
-		return m.voice.status + " · F7 stop"
+		return m.voice.status + " · Alt+V stop"
 	}
 	if m.voiceConsentPending() {
-		return "F8 · send mic to Nullify"
+		return "/voice start or F8 · 12s · Esc cancel"
 	}
 	return ""
 }
@@ -92,8 +96,15 @@ func (m model) toggleVoice() (model, tea.Cmd) {
 		return m, nil
 	}
 
-	m.voice.armedUntil = m.now().Add(12 * time.Second)
-	return m.voiceLine("Voice", "Press F8 within 12 seconds or enter /voice start to send microphone audio to Nullify and play replies aloud. Use headphones. F7 stops.")
+	const window = 12 * time.Second
+	m.voice.armedUntil = m.now().Add(window)
+	m.drawer.offset = 0
+	expire := tea.Tick(window, func(time.Time) tea.Msg { return voicePromptExpiredMsg{} })
+	if m.assistantVisible() {
+		return m, expire
+	}
+	m, open := m.openAssistant()
+	return m, tea.Batch(open, expire)
 }
 
 func (m *model) stopVoice() {

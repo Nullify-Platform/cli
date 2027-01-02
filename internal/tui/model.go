@@ -690,6 +690,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.doctorDone(msg)
 	case promptEditedMsg:
 		return m.promptEdited(msg)
+	case voicePromptExpiredMsg:
+		return m, nil
 	case voiceMsg:
 		return m.handleVoice(msg)
 	case assistantConfirmMsg:

@@ -123,13 +123,21 @@ func (m model) editAssistant(msg tea.Msg) (model, tea.Cmd) {
 	return m, cmd
 }
 
+func (m model) assistantFleet() (model, tea.Cmd) {
+	m.closeAssistant()
+	if m.info != nil && m.info.kind == infoFleet {
+		return m, nil
+	}
+	return m.openFleetOverlay()
+}
+
 func (m model) assistantKey(k tea.KeyPressMsg, quiet bool) (model, tea.Cmd) {
 	key := k.String()
 	if m.assistant != nil && m.assistant.confirm != nil {
 		req := m.assistant.confirm
 		switch key {
 		case "ctrl+y":
-			if !quiet || !m.assistantActionFits() {
+			if k.IsRepeat || !quiet || !m.assistantActionFits() {
 				return m, nil
 			}
 			req.reply <- true
@@ -156,12 +164,11 @@ func (m model) assistantKey(k tea.KeyPressMsg, quiet bool) (model, tea.Cmd) {
 			m.closeAssistant()
 		}
 		return m, nil
-	case "f5":
-		m.closeAssistant()
-		if m.info != nil && m.info.kind == infoFleet {
-			return m, nil
+	case "f5", "alt+f":
+		if key == "alt+f" && m.drawer.input.Length() > 0 {
+			return m.editAssistant(k)
 		}
-		return m.openFleetOverlay()
+		return m.assistantFleet()
 	case "pgup", "pgdown":
 		lines, space := m.assistantHistory()
 		delta := max(1, space-1)
@@ -185,13 +192,16 @@ func (m model) assistantKey(k tea.KeyPressMsg, quiet bool) (model, tea.Cmd) {
 		}
 		m.drawer.input.Reset()
 		m.hint = ""
+		if text == "/agents" {
+			return m.assistantFleet()
+		}
 		if meetingInvocation(text) {
 			return runMeeting(m, "")
 		}
 		if strings.HasPrefix(text, "/assistant ") || strings.HasPrefix(text, "/talk ") {
 			name, sub, _ := strings.Cut(text, " ")
 			if strings.EqualFold(strings.TrimSpace(sub), "voice") {
-				m.setHint("Use F7 for voice or dictate from the main prompt")
+				m.setHint("Use /voice for voice or dictate from the main prompt")
 				m.drawer.input.SetValue(name + " voice")
 				return m, nil
 			}
@@ -214,6 +224,10 @@ func (m model) assistantWidth() int { return max(8, min(100, m.mainWidth())) }
 func (m model) assistantHistory() ([]string, int) {
 	inner := m.assistantWidth() - 4
 	rows := max(1, m.height-6-m.drawer.input.Height())
+	if m.voiceConsentPending() {
+		prompt := wrapText("Send microphone audio to Nullify? Replies play aloud. Use headphones.", inner)
+		return prompt[:min(rows, len(prompt))], rows
+	}
 	if len(m.drawer.lines) == 0 {
 		return wrapText("Try “Which agents need me?” or “Summarise the running jobs.”", inner), rows
 	}
@@ -281,19 +295,23 @@ func (m model) assistantView() string {
 }
 
 func (m model) assistantFooter(width int) string {
-	text := "Enter send · F5 agents · F7 voice · Esc hide"
-	if width >= 70 {
-		text += " · PgUp/PgDn history"
+	agents := "Alt+F agents"
+	if m.drawer.input.Length() > 0 {
+		agents = "/agents"
 	}
-	if width < 48 {
-		text = "F5 agents · F7 voice · Esc hide"
+	text := agents + " · Alt+V voice · Esc hide"
+	if width >= 54 {
+		text = "Enter send · " + text
+	}
+	if width >= 74 {
+		text += " · PgUp/PgDn history"
 	}
 	if m.assistant != nil {
 		text = "Ctrl+C stop · Esc hide"
 	}
 	if m.assistant != nil && m.assistant.confirm != nil {
 		if m.voice.cancel != nil {
-			return ansi.Truncate("  Mic live · F7 stop · Review required", width, "…")
+			return ansi.Truncate("  Mic live · Alt+V stop · Review required", width, "…")
 		}
 		return ansi.Truncate("  Review required", width, "…")
 	}

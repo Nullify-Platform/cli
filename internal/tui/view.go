@@ -32,6 +32,7 @@ func (m model) View() tea.View {
 
 	v := tea.NewView(m.screen())
 	v.AltScreen = true
+	v.KeyboardEnhancements.ReportEventTypes = m.opts.Assistant != nil
 	if (m.canPoint() || m.canPointList()) && !m.nativeSelection {
 		v.MouseMode = tea.MouseModeCellMotion
 	}
@@ -520,15 +521,21 @@ func (m model) footerView() string {
 	if m.assistantVisible() {
 		return m.assistantFooter(width)
 	}
+	shortcut := ""
+	helpWidth := width
+	if m.assistantAllowed() {
+		shortcut = assistantKeys() + " Assistant · "
+		helpWidth -= ansi.StringWidth(shortcut)
+	}
 	left := "? shortcuts · /help commands · /exit quit"
 	if m.canPoint() && !m.isExternalCLI() && m.state.Turn == nil {
-		if (m.personaMode != "" || m.isGateway()) && width >= 66 {
+		if (m.personaMode != "" || m.isGateway()) && helpWidth >= 66 {
 			left = "? shortcuts · /help · F3 Home · F4 Sessions · F5 Fleet"
 		} else {
 			left = "? shortcuts · /help · F3 Home · F4 Sessions"
 		}
 	}
-	if width < 56 {
+	if helpWidth < 56 {
 		left = "? shortcuts · /help"
 	}
 	fleetApprovals, fleetRunning, _ := m.fleetCounts()
@@ -541,7 +548,7 @@ func (m model) footerView() string {
 		left = fmt.Sprintf("/agents · %d running", fleetRunning)
 	case m.opts.Connect == nil && !m.localOn && !isAgent(m.session):
 		left = "Chat only · local tools off" + m.theme.Muted.Render(" · /help commands")
-		if width < 59 {
+		if helpWidth < 59 {
 			left = "Chat only · local tools off"
 		}
 		if width < 42 {
@@ -627,12 +634,11 @@ func (m model) footerView() string {
 	if status := m.voiceStatus(); status != "" {
 		return ansi.Truncate("  "+m.theme.Accent.Render(status), width, "…")
 	}
-	if m.assistantAllowed() {
-		shortcut := "F6 Assistant · "
+	if shortcut != "" {
 		if m.assistant != nil && m.assistant.confirm != nil {
-			return ansi.Truncate("  "+m.theme.Accent.Render("F6 Assistant · review requested"), width, "…")
+			return ansi.Truncate("  "+m.theme.Accent.Render("Assistant · review with "+assistantKeys()), width, "…")
 		}
-		if ansi.StringWidth(left)+ansi.StringWidth(right)+ansi.StringWidth(shortcut)+3 <= width {
+		if ansi.StringWidth(left)+ansi.StringWidth(right)+3 <= helpWidth {
 			right = m.theme.Muted.Render(shortcut) + right
 		}
 	}

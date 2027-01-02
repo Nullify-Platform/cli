@@ -30,12 +30,16 @@ func TestVoiceConsentAndTypedTurn(t *testing.T) {
 	var messages []voiceMsg
 	m := newModel(t.Context(), opts, &backgroundWork{send: func(msg tea.Msg) { messages = append(messages, msg.(voiceMsg)) }})
 	m.input.SetValue("ordinary chat draft")
-	m, cmd := m.toggleVoice()
-	require.Contains(t, cmd().(outputMsg).text, "microphone")
+	m.width, m.height = 90, 22
+	m, _ = m.toggleVoice()
+	require.True(t, m.assistantVisible())
+	require.Contains(t, m.screen(), "Send microphone audio")
+	require.Empty(t, m.drawer.lines)
 	require.Nil(t, m.voice.cancel)
 	require.False(t, runner.started)
 	next, _ := m.handleKey(tea.KeyPressMsg{Code: tea.KeyEsc})
 	require.Empty(t, next.(model).voiceStatus())
+	require.NotContains(t, next.(model).screen(), "Send microphone audio")
 
 	next, run := m.handleKey(tea.KeyPressMsg{Code: tea.KeyF8})
 	m = next.(model)
@@ -83,6 +87,20 @@ func TestVoiceConsentRequiresDistinctConfirmation(t *testing.T) {
 	press(tea.KeyF8)
 	require.NotNil(t, m.voice.cancel)
 	press(tea.KeyF7)
+	require.Nil(t, m.voice.cancel)
+
+	shortcut := tea.KeyPressMsg{Code: tea.KeySpace, Mod: tea.ModCtrl}
+	next, _ := m.Update(shortcut)
+	shortcut.IsRepeat = true
+	next, _ = next.Update(shortcut)
+	require.True(t, next.(model).voiceConsentPending())
+	now = now.Add(12 * time.Second)
+	next, _ = next.Update(voicePromptExpiredMsg{})
+	require.False(t, next.(model).voiceConsentPending())
+	next, _ = next.Update(shortcut)
+	m = next.(model)
+	require.False(t, m.voiceConsentPending())
+	press(tea.KeyF8)
 	require.Nil(t, m.voice.cancel)
 }
 
