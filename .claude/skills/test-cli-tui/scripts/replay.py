@@ -1152,6 +1152,7 @@ async def discovery(t, fixture):
     await t.expect("❯ ordinary draft")
     await t.key("F6")
     await t.expect("assistant draft")
+    await t.page.evaluate("() => { t.options.macOptionIsMeta = true }")
     await t.key("Alt+v")
     await t.expect("/voice start or F8")
     await t.shot("assistant-microphone")

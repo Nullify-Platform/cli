@@ -294,6 +294,9 @@ Finish any active trust or approval prompt before opening Assistant.
 | Esc or F6 | Hide Assistant and restore the previous view and draft |
 | Alt+V, `/voice` or F7 | Show the microphone prompt or stop live voice |
 
+On Mac, use **Option** for **Alt** if your terminal sends Option as Meta.
+Otherwise, use the slash commands.
+
 Fleet includes local jobs, daemons, workflows, and up to 50 recent
 Manager sessions across sandboxes and linked machines. Select **6** for
 linked hosts. A broadcast reaches linked machines only in that tab.
