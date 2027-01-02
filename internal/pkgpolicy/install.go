@@ -1,10 +1,12 @@
 package pkgpolicy
 
 import (
+	"fmt"
 	"io"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -78,6 +80,7 @@ func (s *scan) installInputs(in install, script string) []Package {
 		}
 	}
 	var out []Package
+	included := requirements{seen: map[string]bool{}}
 	for _, file := range files {
 		if !filepath.IsLocal(file) || !IsManifest(file) {
 			return append(out, unknown)
@@ -90,6 +93,11 @@ func (s *scan) installInputs(in install, script string) []Package {
 		data, ok := s.readInput(root, filepath.Join(rel, file), maxInstallBytes)
 		if !ok {
 			return append(out, unknown)
+		}
+		if kindOf(file) == manifestRequirements {
+			included.lines, included.unread = nil, false
+			s.includeRequirements(root, filepath.Join(rel, file), data, false, &included)
+			data = included.lines
 		}
 		deps, err := ManifestChanges(file, nil, data)
 		if err != nil {
@@ -106,14 +114,109 @@ func (s *scan) installInputs(in install, script string) []Package {
 			}
 		}
 		out = append(out, deps...)
+		if included.unread {
+			out = append(out, Package{Ecosystem: EcosystemPyPI, Name: sourceName(file), Problem: problemSourceChanged})
+		}
 	}
-	if pins, ok := s.frozenPins(root, rel, in); ok {
-		out = append(withoutPins(out, pins), pins...)
+	included.limit(out, in.constrained)
+	if pins, ok := s.lockedPins(root, rel, in); ok {
+		out = append(withoutPins(out, pins, frozenInstall(in.tool, in.args)), pins...)
 	}
 	if len(out) == 0 {
 		return []Package{unknown}
 	}
 	return out
+}
+
+// requirementName is the name at the start of a requirement, which a version, an extra, a marker or an @ URL follows.
+var requirementName = regexp.MustCompile(`^([A-Za-z0-9][\w.-]*)\s*(?:$|[\[<>=!~;@(])`)
+
+var requirementsInclude = regexp.MustCompile(`^(-r|--requirement|-c|--constraint)[\s=]*(\S.*)$`)
+
+// requirements holds the content of a requirements file and of the files that it includes.
+type requirements struct {
+	// lines are the options of all the files, and the packages to install.
+	lines []byte
+	// constraints are the packages of the constraints files. They set versions and install nothing.
+	constraints []byte
+	// unread and unreadConstraint are set when an included file of that kind cannot be read.
+	unread, unreadConstraint bool
+	seen                     map[string]bool
+}
+
+// includeRequirements adds a requirements file and the files that it includes to out, as pip reads them.
+func (s *scan) includeRequirements(root *os.Root, path string, data []byte, constraint bool, out *requirements) {
+	key := fmt.Sprint(constraint, path)
+	if out.seen[key] {
+		return
+	}
+	out.seen[key] = true
+	for line := range strings.SplitSeq(strings.ReplaceAll(string(data), "\\\n", " "), "\n") {
+		trimmed := strings.TrimSpace(stripComment(line))
+		m := requirementsInclude.FindStringSubmatch(trimmed)
+		if m == nil && constraint && !strings.HasPrefix(trimmed, "-") {
+			out.constraints = append(out.constraints, line+"\n"...)
+			continue
+		}
+		if m == nil {
+			out.lines = append(out.lines, line+"\n"...)
+			continue
+		}
+
+		limits := constraint || strings.HasPrefix(m[1], "-c") || m[1] == "--constraint"
+		next := filepath.Join(filepath.Dir(path), strings.TrimSpace(m[2]))
+		var text []byte
+		ok := filepath.IsLocal(next) && !strings.Contains(m[2], "://")
+		if ok {
+			text, ok = s.readInput(root, next, maxInstallBytes)
+		}
+		switch {
+		case ok:
+			s.includeRequirements(root, next, text, limits, out)
+		case limits:
+			out.unreadConstraint = true
+		default:
+			out.unread = true
+			out.lines = append(out.lines, line+"\n"...)
+		}
+	}
+}
+
+// limit gives each package with no exact version the version of its constraint. A package whose constraint is not one
+// exact version, or can be in a file that was not read, has a version that only the package manager knows.
+func (r *requirements) limit(pkgs []Package, unknown bool) {
+	limits := map[string]string{}
+	unknown = unknown || r.unreadConstraint
+	for line := range strings.SplitSeq(string(r.constraints), "\n") {
+		line = strings.TrimSpace(stripComment(line))
+		if line == "" {
+			continue
+		}
+		m := requirementName.FindStringSubmatch(line)
+		if m == nil {
+			unknown = true
+			continue
+		}
+		name, version := normalizeLockPyPIName(m[1]), ""
+		if p := requirementsDeps(line); len(p) == 1 && p[0].Problem == "" && !strings.Contains(line, ";") {
+			version = p[0].Version
+		}
+		if before, ok := limits[name]; ok && before != version {
+			version = ""
+		}
+		limits[name] = version
+	}
+	for i, p := range pkgs {
+		if p.Ecosystem != EcosystemPyPI || p.Version != "" || p.Problem != "" {
+			continue
+		}
+		version, limited := limits[normalizeLockPyPIName(p.Name)]
+		if unknown || limited && version == "" {
+			pkgs[i].Problem = problemNoVersion
+			continue
+		}
+		pkgs[i].Version = version
+	}
 }
 
 // readInput reads a regular file. limit bounds the bytes of all the files read so far and of this one.

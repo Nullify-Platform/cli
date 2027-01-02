@@ -55,18 +55,14 @@ exit 37
 	require.Equal(t, "--demo\nwith space\n$(literal)\n", string(out))
 }
 
-func TestUnauthenticatedPackageLaunchStopsBeforeExecution(t *testing.T) {
+func TestUnauthenticatedPackageLaunch(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses a POSIX executable")
 	}
 	if os.Getenv("NULLIFY_TEST_OFFLINE_INSTALL") == "child" {
 		cmd := &cobra.Command{}
 		cmd.SetContext(t.Context())
-		var stderr bytes.Buffer
-		cmd.SetErr(&stderr)
-		err := runCheckedPackage(cmd, []string{"npm", "install", "example@1.0.0"}, false)
-		require.Error(t, err)
-		require.Contains(t, stderr.String(), "Packages cannot be checked")
+		require.NoError(t, runCheckedPackage(cmd, []string{"npm", "install", "example@1.0.0"}, false))
 		return
 	}
 
@@ -74,9 +70,14 @@ func TestUnauthenticatedPackageLaunchStopsBeforeExecution(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "npm"), []byte("#!/bin/sh\nexit 37\n"), 0700))
 	binary, err := os.Executable()
 	require.NoError(t, err)
-	cmd := exec.CommandContext(t.Context(), binary, "-test.run=^TestUnauthenticatedPackageLaunchStopsBeforeExecution$")
+	cmd := exec.CommandContext(t.Context(), binary, "-test.run=^TestUnauthenticatedPackageLaunch$")
 	cmd.Dir = dir
 	cmd.Env = []string{"HOME=" + dir, "PATH=" + dir, "NULLIFY_TEST_OFFLINE_INSTALL=child"}
+
 	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, string(out))
+
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit)
+	require.Equal(t, 37, exit.ExitCode(), string(out))
+	require.Contains(t, string(out), "nullify auth login")
 }

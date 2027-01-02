@@ -21,6 +21,7 @@ import (
 	"github.com/nullify-platform/cli/internal/pkgpolicy"
 	"github.com/nullify-platform/cli/internal/review"
 	"github.com/spf13/cobra"
+	"mvdan.cc/sh/v3/shell"
 )
 
 func init() {
@@ -214,9 +215,13 @@ func checkGitPush(ctx context.Context, cmd *cobra.Command, destination string) e
 		}
 		return reviewGitUpdates(ctx, cmd, updates)
 	}
-	if !managedPush() && approval == (gitfirewall.Approval{}) && folder {
-		if _, _, err := gitPolicyWithin(ctx, personalPolicyTimeout); err != nil {
+	if (!managedSettings.Present() || folder && !managedPush()) && approval == (gitfirewall.Approval{}) {
+		_, _, err := gitPolicyWithin(ctx, personalPushTimeout(folder))
+		switch {
+		case err != nil && folder:
 			return localSecretsError(cmd, gitfirewall.CheckLocalSecrets(ctx, ".", updates), "push")
+		case err != nil:
+			return checkPushOffline(ctx, cmd, updates, err)
 		}
 	}
 	return enforceGitUpdates(ctx, cmd, gitfirewall.Repository(destination), updates, approval, false)
@@ -243,11 +248,17 @@ func tryPersonalGitPushPolicy(ctx context.Context, cmd *cobra.Command, repo stri
 	if errors.Is(err, gitfirewall.ErrUnavailable) {
 		return false, nil
 	}
-	if err != nil {
+	if err != nil && managedSettings.Present() {
 		return true, networkError("%w", err)
+	}
+	if err != nil {
+		return true, checkPushOffline(ctx, cmd, updates, err)
 	}
 	if !p.HasActiveRules() {
 		return false, nil
+	}
+	if !managedSettings.Present() {
+		p = p.ForPersonalDevice()
 	}
 	return true, enforceGitUpdatesWithPolicy(checkCtx, cmd, authCtx, p, repo, updates, gitfirewall.Approval{}, false)
 }
@@ -289,6 +300,9 @@ func enforceGitUpdates(ctx context.Context, cmd *cobra.Command, repo string, upd
 	}
 	if err != nil {
 		return networkError("%w", err)
+	}
+	if !managedSettings.Present() && !receive {
+		p = p.ForPersonalDevice()
 	}
 	return enforceGitUpdatesWithPolicy(ctx, cmd, authCtx, p, repo, updates, approval, receive)
 }
@@ -391,16 +405,41 @@ const pushPolicyTimeout = 30 * time.Second
 // not manage the computer. It is short because a push to a server checks the same commits again.
 const personalPolicyTimeout = 5 * time.Second
 
+// personalPushTimeout bounds the policy lookup of a push from a computer that IT does not manage.
+func personalPushTimeout(folder bool) time.Duration {
+	if folder {
+		return personalPolicyTimeout
+	}
+	return 15 * time.Second
+}
+
 const maxCommitMsgBytes = 1 << 20
 
 // localSecretsError reports the result of a secrets check that used no policy. Only a secret is an error.
 func localSecretsError(cmd *cobra.Command, result gitfirewall.Decision, what string) error {
 	printGitFindings(cmd.ErrOrStderr(), result.Findings)
-	found := slices.ContainsFunc(result.Findings, func(f gitfirewall.Finding) bool { return f.Rule == "secrets" })
+	found := slices.ContainsFunc(result.BlockedFindings, func(f gitfirewall.Finding) bool { return f.Rule == "secrets" })
 	if found {
 		return withExitCode(ExitFindings, fmt.Errorf("the Developer firewall found a secret in this %s", what))
 	}
 	return nil
+}
+
+// checkPushOffline is the push check when there is no Git policy to read: it scans the outgoing commits for secrets on
+// this computer, and says why it checked nothing else. Only a secret stops the push.
+func checkPushOffline(ctx context.Context, cmd *cobra.Command, updates []gitfirewall.Update, reason error) error {
+	result := gitfirewall.CheckLocalSecrets(ctx, ".", updates)
+	err := localSecretsError(cmd, result, "push")
+	fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s.\n", secretsOnlyNote("push", result), chat.SafeLine(strings.TrimSuffix(reason.Error(), ".")))
+	return err
+}
+
+// secretsOnlyNote says what a check without a policy covered. what is "commit" or "push".
+func secretsOnlyNote(what string, result gitfirewall.Decision) string {
+	if slices.ContainsFunc(result.Findings, func(f gitfirewall.Finding) bool { return f.Rule == "incomplete" }) {
+		return "Nullify did not finish the check of this " + what
+	}
+	return "Nullify checked this " + what + " for secrets only"
 }
 
 // checkCommitOffline is the commit check when there is no Git policy to read: it scans the staged changes for secrets on
@@ -415,12 +454,9 @@ func checkCommitOffline(cmd *cobra.Command, commitMsgFile, reason string) error 
 		}
 		return localSecretsError(cmd, gitfirewall.CheckLocalMessage(cmd.Context(), message), "commit message")
 	}
-	err := scanStagedSecrets(cmd)
-	if err != nil && ExitCodeForError(err) != ExitFindings {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Nullify did not check this commit: %s.\n", chat.SafeLine(err.Error()))
-		return nil
-	}
-	fmt.Fprintf(cmd.ErrOrStderr(), "Nullify checked this commit for secrets only: %s.\n", reason)
+	result := gitfirewall.CheckLocalStaged(cmd.Context(), ".")
+	err := localSecretsError(cmd, result, "commit")
+	fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s.\n", secretsOnlyNote("commit", result), reason)
 	return err
 }
 
@@ -438,6 +474,9 @@ func gitPolicyWithin(ctx context.Context, timeout time.Duration) (*commandAuthCo
 	p, err := gitfirewall.FetchPolicyCached(ctx, authCtx.APIClient())
 	if err != nil {
 		return nil, gitfirewall.Policy{}, networkError("%w", err)
+	}
+	if !managedSettings.Present() {
+		p = p.ForPersonalDevice()
 	}
 	return authCtx, p, nil
 }
@@ -629,9 +668,24 @@ func launchNativeGit(ctx context.Context, cmd *cobra.Command, args []string, sel
 	if err != nil {
 		return err
 	}
+	personal := !managedSettings.Present()
+	if personal {
+		args = expandGitAlias(ctx, bin, args)
+	}
 	call, err := parseGitInvocation(args)
+	overridden := personal && call.overridden
+	if overridden {
+		call, err = call.withOverrides(), nil
+	}
+	if err != nil && personal {
+		return runUncheckedGit(ctx, cmd, bin, args, err)
+	}
 	if err != nil {
 		return err
+	}
+	rest, skipRepoHooks := withoutNoVerify(call.command, call.args)
+	if skipRepoHooks && personal {
+		call.args = rest
 	}
 
 	overrideReason := gitOverrideReason(cmd)
@@ -650,7 +704,7 @@ func launchNativeGit(ctx context.Context, cmd *cobra.Command, args []string, sel
 		if err := parseCommitOptions(call.args); err != nil {
 			return err
 		}
-		hooks, err := prepareCommitHooks(ctx, bin, self, dir, call.commitFlags, overrideReason)
+		hooks, err := prepareCommitHooks(ctx, bin, self, dir, call.commitFlags, overrideReason, skipRepoHooks)
 		if err != nil {
 			return err
 		}
@@ -662,7 +716,7 @@ func launchNativeGit(ctx context.Context, cmd *cobra.Command, args []string, sel
 		if err := parseNoVerifyOnly(call.command, call.args); err != nil {
 			return err
 		}
-		hooks, err := prepareCommitHooks(ctx, bin, self, dir, call.commitFlags, overrideReason)
+		hooks, err := prepareCommitHooks(ctx, bin, self, dir, call.commitFlags, overrideReason, skipRepoHooks)
 		if err != nil {
 			return err
 		}
@@ -680,23 +734,26 @@ func launchNativeGit(ctx context.Context, cmd *cobra.Command, args []string, sel
 	case "push":
 		dir = call.pushDir
 		options, err := parsePushOptions(call.args)
-		if err != nil {
+		overridden = overridden || personal && err != nil
+		if err != nil && !personal {
 			return err
 		}
 		if cmd.Flags().Changed("approval") && options.dryRun {
 			return usageError("a dry run cannot consume a Git approval")
 		}
-		if usesMachineToken() {
+		if !personal && usesMachineToken() {
 			return authError("checked pushes require 'nullify auth login'. Remove any API token from the environment")
 		}
 		approval, err := gitApprovalOptions(cmd)
 		if err != nil {
 			return err
 		}
-		if err := preflightGitPush(ctx, cmd, self, dir, options.target, approval.ID != "" || approval.Reason != "", overrideReason); err != nil {
-			return err
+		if !overridden {
+			if err := preflightGitPush(ctx, cmd, self, dir, options.target, approval.ID != "" || approval.Reason != "", overrideReason); err != nil {
+				return err
+			}
 		}
-		hooks, err := preparePushHooksWithOverride(ctx, bin, self, dir, approval, overrideReason)
+		hooks, err := preparePushHooksWithOverride(ctx, bin, self, dir, call.pushFlags, approval, overrideReason, skipRepoHooks)
 		if err != nil {
 			return err
 		}
@@ -706,14 +763,19 @@ func launchNativeGit(ctx context.Context, cmd *cobra.Command, args []string, sel
 	case "lfs", "subtree":
 		if gitSubcommand(call.args) == "push" {
 			dir = call.pushDir
-			if usesMachineToken() {
+			if overridden && call.command == "lfs" {
+				return runUncheckedGit(ctx, cmd, bin, args, errors.New("git LFS runs no hook, and an option can change its destination"))
+			}
+			if !personal && usesMachineToken() {
 				return authError("checked pushes require 'nullify auth login'. Remove any API token from the environment")
 			}
 			target := extractSubcommandPushTarget(call.command, call.args)
-			if err := preflightGitPush(ctx, cmd, self, dir, target, false, overrideReason); err != nil {
-				return err
+			if !overridden {
+				if err := preflightGitPush(ctx, cmd, self, dir, target, false, overrideReason); err != nil {
+					return err
+				}
 			}
-			hooks, err := preparePushHooksWithOverride(ctx, bin, self, dir, gitfirewall.Approval{}, overrideReason)
+			hooks, err := preparePushHooksWithOverride(ctx, bin, self, dir, call.pushFlags, gitfirewall.Approval{}, overrideReason, false)
 			if err != nil {
 				return err
 			}
@@ -722,18 +784,63 @@ func launchNativeGit(ctx context.Context, cmd *cobra.Command, args []string, sel
 			args = append(args, call.args...)
 		}
 	case "send-pack", "http-push", "remote-ext":
-		return usageError("use nullify git push for checked writes")
+		err := usageError("use nullify git push for checked writes")
+		if personal {
+			return runUncheckedGit(ctx, cmd, bin, args, err)
+		}
+		return err
 	case "":
 	default:
-		if strings.HasPrefix(call.command, "remote-") || (!builtinGitCommands[call.command] && gitAlias(ctx, bin, call.prefix, call.command)) {
+		if builtinGitCommands[call.command] {
+			break
+		}
+		if personal {
+			value, _ := gitAliasValue(ctx, bin, call.prefix, call.command)
+			script, isShell := strings.CutPrefix(value, "!")
+			if !isShell || !strings.Contains(script, "git") {
+				break
+			}
+			if isGitShim("git") && len(call.commitFlags) == 0 && !overridden && runtime.GOOS != "windows" {
+				return runShellAlias(ctx, cmd, bin, call.pushDir, script, call.args)
+			}
+			return runUncheckedGit(ctx, cmd, bin, args, errors.New("the alias runs a shell command"))
+		}
+		if strings.HasPrefix(call.command, "remote-") || gitAlias(ctx, bin, call.prefix, call.command) {
 			return usageError("use the native Git command name. Aliases and remote helpers cannot run through this launcher")
 		}
 	}
+	return runNativeGit(ctx, cmd, bin, dir, args, gitChildEnv())
+}
+
+// runShellAlias runs the shell command of an alias from the top folder of the repository, as Git does. Git puts its own
+// programs first on PATH, so only here do the Git commands of the script go through the launcher.
+func runShellAlias(ctx context.Context, cmd *cobra.Command, bin, dir, script string, args []string) error {
+	env := gitChildEnv()
+	query := exec.CommandContext(ctx, bin, "rev-parse", "--show-toplevel", "--show-prefix")
+	query.Dir, query.Env = dir, env
+	if out, err := query.Output(); err == nil {
+		top, prefix, _ := strings.Cut(strings.TrimSuffix(string(out), "\n"), "\n")
+		dir, env = top, append(env, "GIT_PREFIX="+prefix)
+	}
+	if len(args) > 0 {
+		script += ` "$@"`
+	}
+	return runNativeGit(ctx, cmd, "sh", dir, slices.Concat([]string{"-c", script, script}, args), env)
+}
+
+// runUncheckedGit runs a command that the launcher cannot check, and says so. Only a managed computer refuses it.
+func runUncheckedGit(ctx context.Context, cmd *cobra.Command, bin string, args []string, reason error) error {
+	fmt.Fprintf(cmd.ErrOrStderr(), "Nullify did not check this Git command: %s.\n", chat.SafeLine(strings.TrimSuffix(reason.Error(), ".")))
+	env := slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(strings.ToUpper(v), "NULLIFY_") })
+	return runNativeGit(ctx, cmd, bin, "", args, env)
+}
+
+func runNativeGit(ctx context.Context, cmd *cobra.Command, bin, dir string, args, env []string) error {
 	git := exec.CommandContext(ctx, bin, args...)
 	git.Dir = dir
 	git.Stdin, git.Stdout, git.Stderr = cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()
-	git.Env = gitChildEnv()
-	err = git.Run()
+	git.Env = env
+	err := git.Run()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
 		cmd.SilenceErrors = true
@@ -758,16 +865,45 @@ var builtinGitCommands = map[string]bool{
 	"tag": true, "version": true, "worktree": true,
 }
 
+// maxGitAliases bounds the aliases that name other aliases.
+const maxGitAliases = 10
+
+// expandGitAlias replaces an alias with its Git command, so that an alias of commit or push gets the same checks. An
+// alias that runs a shell command stays as it is.
+func expandGitAlias(ctx context.Context, bin string, args []string) []string {
+	for range maxGitAliases {
+		call, err := parseGitInvocation(args)
+		if err != nil && !call.overridden || call.command == "" || checkedGitCommands[call.command] || builtinGitCommands[call.command] {
+			return args
+		}
+		value, _ := gitAliasValue(ctx, bin, call.prefix, call.command)
+		words, err := shell.Fields(value, func(name string) string { return "$" + name })
+		if err != nil || len(words) == 0 || strings.HasPrefix(value, "!") {
+			return args
+		}
+		args = slices.Concat(call.prefix, words, call.args)
+	}
+	return args
+}
+
+var checkedGitCommands = map[string]bool{"commit": true, "merge": true, "cherry-pick": true, "rebase": true, "am": true,
+	"push": true, "send-pack": true, "http-push": true, "remote-ext": true}
+
 func gitAlias(ctx context.Context, bin string, prefix []string, name string) bool {
+	_, err := gitAliasValue(ctx, bin, prefix, name)
+	var exit *exec.ExitError
+	return !errors.As(err, &exit) || exit.ExitCode() != 1
+}
+
+func gitAliasValue(ctx context.Context, bin string, prefix []string, name string) (string, error) {
 	args := append(slices.Clone(prefix), "--no-pager", "config", "--get", "alias."+name)
 	query := exec.CommandContext(ctx, bin, args...)
 	query.Env = slices.DeleteFunc(os.Environ(), func(v string) bool {
 		upper := strings.ToUpper(v)
 		return strings.HasPrefix(upper, "NULLIFY_") || strings.HasPrefix(upper, "GIT_CONFIG=")
 	})
-	err := query.Run()
-	var exit *exec.ExitError
-	return !errors.As(err, &exit) || exit.ExitCode() != 1
+	out, err := query.Output()
+	return strings.TrimSpace(string(out)), err
 }
 
 func gitChildEnv() []string {
@@ -821,19 +957,6 @@ func readBoundedFile(path string, maxBytes int64) ([]byte, error) {
 	return data, nil
 }
 
-func extractGitDirFlags(flags []string) []string {
-	var out []string
-	for i := 0; i < len(flags); i++ {
-		if flags[i] == "--git-dir" && i+1 < len(flags) {
-			out = append(out, "--git-dir", flags[i+1])
-			i++
-		} else if strings.HasPrefix(flags[i], "--git-dir=") {
-			out = append(out, flags[i])
-		}
-	}
-	return out
-}
-
 func resolveOriginalHooksDir(ctx context.Context, bin, dir string, extraFlags ...string) (string, error) {
 	args := append(slices.Clone(extraFlags), "rev-parse", "--path-format=absolute", "--git-path", "hooks")
 	query := exec.CommandContext(ctx, bin, args...)
@@ -850,8 +973,8 @@ func resolveOriginalHooksDir(ctx context.Context, bin, dir string, extraFlags ..
 	return original, nil
 }
 
-func preparePushHooksWithOverride(ctx context.Context, bin, self, dir string, approval gitfirewall.Approval, overrideReason string) (string, error) {
-	original, err := resolveOriginalHooksDir(ctx, bin, dir)
+func preparePushHooksWithOverride(ctx context.Context, bin, self, dir string, pushFlags []string, approval gitfirewall.Approval, overrideReason string, skipRepoHooks bool) (string, error) {
+	original, err := resolveOriginalHooksDir(ctx, bin, dir, pushFlags...)
 	if err != nil {
 		return "", err
 	}
@@ -863,7 +986,7 @@ func preparePushHooksWithOverride(ctx context.Context, bin, self, dir string, ap
 	if err != nil {
 		return "", err
 	}
-	if err := writePushHooksWithOverride(hooks, original, self, approval, overrideReason); err != nil {
+	if err := writePushHooksWithOverride(hooks, original, self, approval, overrideReason, skipRepoHooks); err != nil {
 		_ = os.RemoveAll(hooks)
 		return "", err
 	}
@@ -877,10 +1000,10 @@ func preparePushHooksWithOverride(ctx context.Context, bin, self, dir string, ap
 }
 
 func writePushHooks(hooks, original, self string, approval gitfirewall.Approval) error {
-	return writePushHooksWithOverride(hooks, original, self, approval, "")
+	return writePushHooksWithOverride(hooks, original, self, approval, "", false)
 }
 
-func writePushHooksWithOverride(hooks, original, self string, approval gitfirewall.Approval, overrideReason string) error {
+func writePushHooksWithOverride(hooks, original, self string, approval gitfirewall.Approval, overrideReason string, skipRepoHooks bool) error {
 	scope, err := gitScopeArgs()
 	if err != nil {
 		return err
@@ -903,8 +1026,10 @@ func writePushHooksWithOverride(hooks, original, self string, approval gitfirewa
 	script := "#!/bin/sh\n" + block + "\n"
 	oldPath := filepath.Join(original, "pre-push")
 	old := shellPath(filepath.ToSlash(oldPath))
-	script += "if test -x " + old + "; then exec " + old + " \"$@\"; fi\n"
-	if info, err := os.Stat(oldPath); err == nil && info.Mode().IsRegular() && info.Size() < 1<<20 && info.Mode().Perm()&0111 != 0 {
+	if !skipRepoHooks {
+		script += "if test -x " + old + "; then exec " + old + " \"$@\"; fi\n"
+	}
+	if info, err := os.Stat(oldPath); err == nil && !skipRepoHooks && info.Mode().IsRegular() && info.Size() < 1<<20 && info.Mode().Perm()&0111 != 0 {
 		content, err := os.ReadFile(oldPath)
 		if err != nil {
 			return errors.New("cannot read the existing pre-push hook")
@@ -929,8 +1054,8 @@ func writePushHooksWithOverride(hooks, original, self string, approval gitfirewa
 	return nil
 }
 
-func prepareCommitHooks(ctx context.Context, bin, self, dir string, commitFlags []string, overrideReason string) (string, error) {
-	original, err := resolveOriginalHooksDir(ctx, bin, dir, extractGitDirFlags(commitFlags)...)
+func prepareCommitHooks(ctx context.Context, bin, self, dir string, commitFlags []string, overrideReason string, skipRepoHooks bool) (string, error) {
+	original, err := resolveOriginalHooksDir(ctx, bin, dir, commitFlags...)
 	if err != nil {
 		return "", err
 	}
@@ -942,7 +1067,7 @@ func prepareCommitHooks(ctx context.Context, bin, self, dir string, commitFlags 
 	if err != nil {
 		return "", err
 	}
-	if err := writeCommitHooks(hooks, original, self, overrideReason); err != nil {
+	if err := writeCommitHooks(hooks, original, self, overrideReason, skipRepoHooks); err != nil {
 		_ = os.RemoveAll(hooks)
 		return "", err
 	}
@@ -955,7 +1080,9 @@ func prepareCommitHooks(ctx context.Context, bin, self, dir string, commitFlags 
 	return hooks, nil
 }
 
-func writeCommitHooks(hooks, original, self, overrideReason string) error {
+// writeCommitHooks writes the hooks that check a commit and then run the hooks of the repository. skipRepoHooks leaves
+// out the repository hooks that git commit --no-verify skips.
+func writeCommitHooks(hooks, original, self, overrideReason string, skipRepoHooks bool) error {
 	scope, err := gitScopeArgs()
 	if err != nil {
 		return err
@@ -971,6 +1098,9 @@ func writeCommitHooks(hooks, original, self, overrideReason string) error {
 
 	writeChained := func(hookName, checkCmd string, managedHook gitHook) error {
 		script := "#!/bin/sh\n" + checkCmd + " || exit $?\n"
+		if skipRepoHooks {
+			return os.WriteFile(filepath.Join(hooks, hookName), []byte(script), 0700)
+		}
 		oldPath := filepath.Join(original, hookName)
 		old := shellPath(filepath.ToSlash(oldPath))
 		script += "if test -x " + old + "; then exec " + old + " \"$@\"; fi\n"

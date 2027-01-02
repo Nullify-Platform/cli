@@ -375,16 +375,10 @@ signing, deployment, revocation and the limits of executable checks.
 Review the package policy in **Developer firewall** at `/developer-firewall?tab=policy`.
 
 Use `/packages npm ci` in chat or `nullify packages check -- npm ci` in a terminal.
-An install from a lockfile checks every version that the lockfile pins, transitive packages too. This applies to `npm ci` and
-`npm install`, to `poetry install`, and to frozen installs of the other managers: `pnpm install --frozen-lockfile`,
-`bun install --frozen-lockfile`, `yarn install --frozen-lockfile` (Yarn 1), `yarn install --immutable` (Yarn 2 or later), and the
-frozen options of uv, Cargo and Bundler. Without the frozen option pnpm, Yarn and Bun can ignore the lockfile, so the check reads the
-versions of `package.json` and names the command to use. A declared range that the lockfile does not satisfy is not an exact
-version, so a policy that blocks unchecked packages stops it.
-The coding agent checks installs before executing tools or accepting dependency
-edits. Commands typed with `!` also stop on incomplete checks. Pin exact versions
-for a version-specific decision. The CLI does not send unpinned names to public
-registries for resolution.
+An install from a lockfile checks the versions that the lockfile pins, transitive packages too. This applies to npm, pnpm, Yarn,
+Bun, Poetry, uv, Cargo and Bundler installs. Without a pinned version, the CLI reads the
+version from the public registry, but only for a project that uses the public registry, so private package names stay private.
+The coding agent checks installs before it runs tools or accepts dependency edits.
 
 ```sh
 nullify packages run -- npm install lodash@4.17.21
@@ -400,11 +394,11 @@ Review the printed definitions before adding them to a shell profile. Run
 `nullify packages aliases` for all supported names. Each definition calls the CLI
 by path. The wrapper invokes the native executable with the original arguments
 and streams, strips Nullify environment variables and preserves the exit code.
-Use native executables on Windows. The wrapper refuses detected installs with
-unknown decisions. A sign-in failure or an unreachable policy server stops
-the install. On a personal device, the install can proceed when the server
-explicitly confirms your organization has no package policy. On a managed
-device, an administrator can require a policy even in that case.
+Use native executables on Windows. The wrapper stops an install only when a policy
+rule blocks a package. When it cannot check a package, for example offline or
+signed out, it prints one line that names the package and the reason, and the
+install continues. A managed device can require a complete check, and then the
+install stops.
 Malware, package canaries and explicit organization denials block in
 every tier, including audit and warning. You cannot override these
 decisions or request an exception. Other commands such as version checks
@@ -580,8 +574,9 @@ managed Git hooks, synthetic secret and code checks, and policy connectivity.
 These checks do not push commits or install packages.
 
 The launcher checks `git push` and `git commit`. Read-only commands such as
-`git status` pass through to native Git. Git aliases and unsupported push
-overrides are refused. The CLI also routes brew, npm, npx, pnpm, pnpx,
+`git status` pass through to native Git. Git aliases work, and an
+alias of `commit` or `push` gets the same checks. A managed computer refuses aliases
+and unsupported push overrides. The CLI also routes brew, npm, npx, pnpm, pnpx,
 yarn, bun, bunx, corepack, deno, volta, pip, pip3, uv, uvx, pipx, poetry,
 pdm, pipenv, conda, mamba, micromamba, pixi, go, cargo, gem, bundle and
 bundler. It checks recognized package commands through python, python3
@@ -601,9 +596,10 @@ direct registry downloads and Git host rules that restrict uploads. Use the
 ## Developer firewall for Git
 
 Install native Git and sign in with `nullify auth login`. Review the Git policy in
-**Developer firewall** at `/developer-firewall?tab=git`. The Developer firewall blocks secrets and
-incomplete checks even on the initial policy revision. An administrator
-can configure additional Git rules. A secret, integrity or incomplete
+**Developer firewall** at `/developer-firewall?tab=git`. The Developer firewall blocks a credential
+that its format identifies, such as a cloud access key or a private key. A value that only looks like a
+secret is a warning. A check that cannot finish is a warning on a personal computer and a block on a
+managed one. An administrator can configure additional Git rules. A secret, integrity or incomplete
 check block cannot be overridden or approved. If you receive HTTP 403,
 confirm the selected organization and ask your administrator to check
 your role and firewall subscription.
@@ -613,10 +609,9 @@ and reports how many others it omitted. Agent hooks show up to five. A timeout m
 ran out of time. A cancellation means it was interrupted. Retry the check before relying on the
 result. The display limit does not change the policy decision.
 
-If the CLI cannot read the workspace policy, for example offline or signed out, a commit gets a
-secrets scan on your computer and continues when the scan finds none. A push through the launcher
-stops until the policy can be read, except a push to a folder on the same computer, which gets the
-secrets scan. A managed device that requires the commit hooks stops the commit too.
+If the CLI cannot read the workspace policy, for example offline or signed out, a commit or a push gets a
+secrets scan on your computer and continues when the scan finds none. A managed device that requires the
+Git hooks stops instead. `--no-verify` skips the hooks of the repository, and the Nullify check still runs.
 
 ```bash
 nullify git status

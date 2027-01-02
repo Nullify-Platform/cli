@@ -209,9 +209,20 @@ func managedGateway() string {
 // says so on errOut, and every covered package is "could not check". A positive authLimit bounds the sign-in and the
 // organisation lookup.
 func newPackageChecker(ctx context.Context, errOut io.Writer, authLimit time.Duration) *pkgpolicy.Checker {
+	cfg := packageCheckerConfig(ctx, authLimit)
+	if cfg.Unavailable != nil {
+		fmt.Fprintf(errOut, "Packages cannot be checked against your policy: %s\n", chat.SafeLine(cfg.Unavailable.Error()))
+		cfg.Unavailable = nil
+	}
+	return pkgpolicy.NewChecker(cfg)
+}
+
+// packageCheckerConfig returns the settings of a checker for the signed-in organisation. Unavailable says why sign-in
+// failed.
+func packageCheckerConfig(ctx context.Context, authLimit time.Duration) pkgpolicy.Config {
 	cfg := pkgpolicy.Config{Gateway: managedGateway(), UserAgent: "Nullify-CLI/" + logger.Version, DenyUnchecked: managedDenyUnchecked(managedSettings)}
 	if cfg.Gateway != "" || managedHookState.loadErr != nil {
-		return pkgpolicy.NewChecker(cfg)
+		return cfg
 	}
 	authCtx := ctx
 	if authLimit > 0 {
@@ -221,16 +232,16 @@ func newPackageChecker(ctx context.Context, errOut io.Writer, authLimit time.Dur
 	}
 	signedIn, err := resolveCommandAuth(authCtx)
 	if err != nil {
-		fmt.Fprintf(errOut, "Packages cannot be checked against your policy: %s\n", chat.SafeLine(err.Error()))
-		return pkgpolicy.NewChecker(cfg)
+		cfg.Unavailable = err
+		return cfg
 	}
 	c, err := orgAPIClient(authCtx, signedIn, signedIn.QueryParams)
 	if err != nil {
-		fmt.Fprintf(errOut, "Packages cannot be checked against your policy: %s\n", chat.SafeLine(err.Error()))
-		return pkgpolicy.NewChecker(cfg)
+		cfg.Unavailable = err
+		return cfg
 	}
 	cfg.Explainer = pkgpolicy.APIExplainer{Client: func(context.Context) (*api.Client, error) { return c, nil }}
-	return pkgpolicy.NewChecker(cfg)
+	return cfg
 }
 
 // managedDenyUnchecked reports whether the managed settings refuse a package that could not be checked.

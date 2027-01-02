@@ -425,13 +425,7 @@ func (r repository) changed(ctx context.Context, oid string, parents []string) (
 		if !ok || !found || len(file) == 0 || len(fields) != 2*sides+3 || !objectID.MatchString(fields[sides+1]) || !objectID.MatchString(fields[2*sides+1]) {
 			return nil, errHistory
 		}
-		c := Change{Commit: oid, Path: string(file), OldOID: fields[sides+1], NewOID: fields[2*sides+1]}
-		if strings.Trim(c.OldOID, "0") == "" {
-			c.OldOID = ""
-		}
-		if strings.Trim(c.NewOID, "0") == "" {
-			c.NewOID = ""
-		}
+		c := Change{Commit: oid, Path: string(file), OldOID: blobID(fields[0], fields[sides+1]), NewOID: blobID(fields[sides], fields[2*sides+1])}
 		out = append(out, c)
 		if len(out) > maxChanges {
 			return nil, errLimit
@@ -439,6 +433,15 @@ func (r repository) changed(ctx context.Context, oid string, parents []string) (
 		data = rest
 	}
 	return out, nil
+}
+
+// blobID returns the object of one side of a raw diff entry. It is empty when that side has no file: the file does not
+// exist there, or it is a submodule, whose commit is in a different repository.
+func blobID(mode, oid string) string {
+	if strings.TrimLeft(mode, ":") == "160000" || strings.Trim(oid, "0") == "" {
+		return ""
+	}
+	return oid
 }
 
 func (r repository) loadBlobs(ctx context.Context, changes []Change) error {

@@ -20,6 +20,10 @@ import (
 func newFirewall(t *testing.T, decisions map[string]string, statuses map[string]int, calls *atomic.Int32) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			http.NotFound(w, r)
+			return
+		}
 		calls.Add(1)
 		require.Equal(t, "/pkgfirewall/exception-requests/explain", r.URL.Path)
 		require.Equal(t, "acme", r.URL.Query().Get("githubOwner"))
@@ -78,8 +82,10 @@ func TestCheckCommand(t *testing.T) {
 		"evil-pkg@1.0.0":                   `{"ecosystem":"npm","name":"evil-pkg","packageVersion":"1.0.0","action":"block","rule":"malware","reason":"Known malware.","requestable":false}`,
 		"fresh-pkg@2.0.0":                  `{"ecosystem":"npm","name":"fresh-pkg","packageVersion":"2.0.0","action":"hide","rule":"cooldown","reason":"Published 2 days ago.","requestable":true,"openRequest":{"requestId":"r1","state":"pending","url":"https://app.acme.nullify.ai/r/r1"}}`,
 		"typo-pkg@1.0.0":                   `{"ecosystem":"npm","name":"typo-pkg","packageVersion":"1.0.0","action":"block","rule":"typosquat","reason":"Looks like lodash.","requestable":true}`,
+		"no-such-pkg@":                     `{"ecosystem":"npm","name":"no-such-pkg","action":"allow"}`,
+		"serde@":                           `{"ecosystem":"cargo","name":"serde","action":"allow"}`,
 		"strange-pkg@1.0.0":                `{"action":"maybe"}`,
-		"nullify-pkgfirewall-canary@1.0.0": `{"action":"allow"}`,
+		"nullify-pkgfirewall-canary@1.0.0": `{"action":"block","rule":"canary","reason":"Test package.","requestable":false}`,
 	}
 	statuses := map[string]int{"down-pkg": http.StatusBadGateway, "denied-pkg": http.StatusForbidden}
 	tests := []struct {
@@ -113,6 +119,9 @@ func TestCheckCommand(t *testing.T) {
 		{name: "registry cannot give a version", command: "npm install no-such-pkg", installs: true,
 			want: "npm no-such-pkg: could not check, no exact version: the public registry could not give a version: the package is not on the registry (" +
 				"{registry})\n", outcome: OutcomeUnchecked},
+		{name: "the canary blocks with no version, though no registry has it", command: "npm install nullify-pkgfirewall-canary", installs: true,
+			want: "npm nullify-pkgfirewall-canary 1.0.0: blocked by your package policy (rule canary: Test package)\n" +
+				"  This rule does not take exception requests.\n", outcome: OutcomeBlocked},
 		{name: "git source asks", command: "pip install git+https://example.com/x.git", installs: true,
 			want: "pypi git+https://example.com/x.git: cannot be verified, it does not come from the public registry (a git host, URL or archive)\n", outcome: OutcomeUnchecked},
 		{name: "another registry asks", command: "npm install --registry https://evil.example lodash", installs: true,

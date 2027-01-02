@@ -396,6 +396,7 @@ func requirementsDeps(text string) []Package {
 		if line == "" || strings.HasPrefix(line, "-") {
 			continue
 		}
+		line, _, _ = strings.Cut(line, " --")
 		out = append(out, parsePEP508Arg(line))
 	}
 	return out

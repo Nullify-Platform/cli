@@ -30,7 +30,7 @@ func TestLargeLauncherInstall(t *testing.T) {
 	report := checker.CheckManager(t.Context(), pkgs, "pnpm")
 	require.Len(t, report.Verdicts, 130)
 	require.Equal(t, int32(130), exp.calls.Load())
-	require.LessOrEqual(t, exp.maxFlight.Load(), int32(4))
+	require.LessOrEqual(t, exp.maxFlight.Load(), int32(launcherConcurrency))
 	require.Equal(t, OutcomeAllowed, report.Outcome())
 
 	pkgs[129].Name = "evil-pkg-74"

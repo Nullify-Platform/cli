@@ -6,11 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/nullify-platform/cli/internal/pkgpolicy"
-	"github.com/nullify-platform/cli/internal/scanfile"
 	"github.com/stretchr/testify/require"
 )
 
@@ -30,31 +28,18 @@ func TestOfflineCommitCoverage(t *testing.T) {
 		dirs []string
 		want string
 	}{
-		{"unreadable", t.Context(), []string{missing}, "Files checked: 0."},
-		{"partial", t.Context(), []string{missing, dir}, "Files checked: 1."},
+		{"unreadable", t.Context(), []string{missing}, "[incomplete] Cannot safely inspect"},
+		{"partial", t.Context(), []string{missing, dir}, "[incomplete] Cannot safely inspect"},
 		{"canceled", canceled, []string{missing}, "was canceled"},
 		{"timeout", expired, []string{missing}, "timed out"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			gate, message := offlineCommitGate(tt.ctx, tt.dirs, errors.New("private details"))
+			gate, message := offlineGitGate(tt.ctx, tt.dirs, errors.New("private details"))
 			require.Equal(t, pkgpolicy.GateWarn, gate)
 			require.Contains(t, message, tt.want)
-			require.Contains(t, message, "Repository checks that failed: 1.")
+			require.Contains(t, message, "could not complete the local secrets check")
 			require.NotContains(t, message, "Nullify checked this commit")
 			require.NotContains(t, message, "private")
 		})
 	}
-}
-
-func TestOfflineDenialLimitsOutput(t *testing.T) {
-	scan := scanfile.ChangeScan{Skipped: []string{"private details"}}
-	for i := range 35 {
-		scan.Findings = append(scan.Findings, scanfile.NormalizedFinding{File: "notes\nfile", StartLine: i + 1, Message: "fixture"})
-	}
-	message := offlineDenial(scan)
-	require.Equal(t, 5, strings.Count(message, "[secrets]"))
-	require.Contains(t, message, "notes file:5")
-	require.Contains(t, message, "30 more")
-	require.NotContains(t, message, "private")
-	require.NotContains(t, message, "\n")
 }

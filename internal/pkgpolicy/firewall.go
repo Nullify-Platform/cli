@@ -47,6 +47,19 @@ type Explainer interface {
 	Explain(ctx context.Context, e Ecosystem, name, version string) (Decision, error)
 }
 
+// BatchExplainer is an Explainer that reads the decisions for many packages at once. The answers keep the order of
+// the packages. An error that wraps ErrNoFirewall means that the server gave no batch answer, so each
+// package needs its own request.
+type BatchExplainer interface {
+	ExplainBatch(ctx context.Context, pkgs []Package) ([]BatchAnswer, error)
+}
+
+// BatchAnswer is the decision for one package of a batch, or the problem with the package.
+type BatchAnswer struct {
+	Decision Decision `json:"decision"`
+	Problem  string   `json:"problem"`
+}
+
 // Decision is the policy decision for one package version.
 type Decision struct {
 	Ecosystem       string          `json:"ecosystem"`
@@ -105,6 +118,58 @@ func (a APIExplainer) Explain(ctx context.Context, e Ecosystem, name, version st
 		return Decision{}, fmt.Errorf("%w: Nullify is unreachable: %w", ErrFirewall, err)
 	}
 	return decisionOf(out)
+}
+
+// noBatchRoute holds the statuses with which a server without the batch route answers. After any other failure, a lookup
+// for each package would only add to the load of a server that is in trouble.
+var noBatchRoute = map[int]bool{http.StatusBadRequest: true, http.StatusForbidden: true, http.StatusNotFound: true, http.StatusMethodNotAllowed: true}
+
+// ExplainBatch implements BatchExplainer with POST /pkgfirewall/exception-requests/explain-batch.
+func (a APIExplainer) ExplainBatch(ctx context.Context, pkgs []Package) ([]BatchAnswer, error) {
+	if a.Client == nil {
+		return nil, fmt.Errorf("%w: sign in to Nullify to check packages", ErrFirewall)
+	}
+	c, err := a.Client(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrFirewall, err)
+	}
+
+	type ref struct {
+		Ecosystem string `json:"ecosystem"`
+		Name      string `json:"name"`
+		Version   string `json:"version,omitempty"`
+	}
+	var in struct {
+		Packages []ref `json:"packages"`
+	}
+	for _, p := range pkgs {
+		in.Packages = append(in.Packages, ref{Ecosystem: string(p.Ecosystem), Name: p.Name, Version: p.Version})
+	}
+	var out struct {
+		Results []BatchAnswer `json:"results"`
+	}
+	post := func() error {
+		return c.DoJSON(ctx, http.MethodPost, "/pkgfirewall/exception-requests/explain-batch", nil, in, &out)
+	}
+	err = post()
+	var apiErr *apierror.APIError
+	if errors.As(err, &apiErr) && apiErr.StatusCode >= http.StatusInternalServerError {
+		apiErr, err = nil, post()
+	}
+
+	switch {
+	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound && apiErr.ContextReason() == disabledReason:
+		return nil, ErrNoPolicy
+	case errors.As(err, &apiErr) && noBatchRoute[apiErr.StatusCode]:
+		return nil, fmt.Errorf("%w: %w: Nullify answered HTTP %d", ErrFirewall, ErrNoFirewall, apiErr.StatusCode)
+	case errors.As(err, &apiErr):
+		return nil, fmt.Errorf("%w: Nullify answered HTTP %d", ErrFirewall, apiErr.StatusCode)
+	case err != nil:
+		return nil, fmt.Errorf("%w: Nullify is unreachable: %w", ErrFirewall, err)
+	case len(out.Results) != len(pkgs):
+		return nil, fmt.Errorf("%w: the answer has %d packages instead of %d", ErrFirewall, len(out.Results), len(pkgs))
+	}
+	return out.Results, nil
 }
 
 // decisionOf converts the answer of the policy route.

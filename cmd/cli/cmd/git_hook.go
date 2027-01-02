@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/nullify-platform/cli/internal/agenthook"
@@ -12,7 +13,6 @@ import (
 	"github.com/nullify-platform/cli/internal/gitfirewall"
 	"github.com/nullify-platform/cli/internal/localfirewall"
 	"github.com/nullify-platform/cli/internal/pkgpolicy"
-	"github.com/nullify-platform/cli/internal/scanfile"
 	"github.com/spf13/cobra"
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -58,6 +58,13 @@ func runGitPreToolHook(ctx context.Context, cmd *cobra.Command, args []string) e
 
 func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy.Gate, string) {
 	file, err := syntax.NewParser().Parse(strings.NewReader(command), "")
+	personal := !managedSettings.Present()
+	if err != nil && !strings.Contains(strings.ToLower(command), "git") {
+		return pkgpolicy.GateAllow, ""
+	}
+	if err != nil && personal {
+		return pkgpolicy.GateWarn, "Nullify did not check this command: the shell syntax cannot be read."
+	}
 	if err != nil {
 		return pkgpolicy.GateDeny, "Developer firewall could not parse this command. Run the Git operation separately"
 	}
@@ -94,23 +101,34 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 	if len(gitCalls) == 0 {
 		return pkgpolicy.GateAllow, ""
 	}
-	if envBypass {
-		return pkgpolicy.GateDeny, "Developer firewall blocked this command: GIT_CONFIG_* / GIT_EXEC_PATH environment overrides are prohibited."
+	const envDenial = "Developer firewall blocked this command: GIT_CONFIG_* / GIT_EXEC_PATH environment overrides are prohibited."
+	if envBypass && !personal {
+		return pkgpolicy.GateDeny, envDenial
 	}
-
 	type operation struct {
 		dir, target, executable string
+		// skipsHooks is set when the command skips the installed hooks and no launcher puts the check back.
+		skipsHooks bool
 	}
 	var commits, pushes []operation
+	staged, unknown := false, false
 	if cwd == "" || !filepath.IsAbs(cwd) {
 		cwd = "."
 	}
 	for _, gitArgs := range gitCalls {
 		call, err := parseGitInvocation(gitArgs[1:])
+		shim := personal && isGitShim(gitArgs[0])
+		overridden := personal && call.overridden && (shim || call.command == "commit" || call.command == "push")
+		if overridden {
+			call, err = call.withOverrides(), nil
+		}
 		if err != nil {
 			return pkgpolicy.GateDeny, "Developer firewall blocked this command: " + chat.SafeLine(err.Error())
 		}
-		op := operation{dir: call.pushDir, executable: gitArgs[0]}
+		op := operation{dir: call.pushDir, executable: gitArgs[0], skipsHooks: overridden && !shim}
+		if rest, skipped := withoutNoVerify(call.command, call.args); skipped && personal {
+			call.args, op.skipsHooks = rest, !shim
+		}
 		if !filepath.IsAbs(op.dir) {
 			op.dir = filepath.Join(cwd, op.dir)
 		}
@@ -121,8 +139,14 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 			if err := parseCommitOptions(call.args); err != nil {
 				return pkgpolicy.GateDeny, "Developer firewall blocked this command: " + chat.SafeLine(err.Error())
 			}
+			if op.skipsHooks && (staged || commitStages(call.args)) {
+				return pkgpolicy.GateDeny, "The Developer firewall cannot check files that this command stages and commits at once without hooks. Stage them first, or remove the option that skips the hooks"
+			}
 			commits = append(commits, op)
 		case "merge", "cherry-pick", "rebase", "am":
+			if op.skipsHooks && call.command == "am" {
+				return pkgpolicy.GateDeny, "The Developer firewall cannot check the patches that this command commits without hooks. Remove --no-verify"
+			}
 			if err := parseNoVerifyOnly(call.command, call.args); err != nil {
 				return pkgpolicy.GateDeny, "Developer firewall blocked this command: " + chat.SafeLine(err.Error())
 			}
@@ -139,37 +163,53 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 				op.target = extractSubcommandPushTarget(call.command, call.args)
 				pushes = append(pushes, op)
 			}
+		case "add", "rm", "mv", "apply", "restore":
+			staged = true
+		case "checkout":
+			newBranch := slices.ContainsFunc(call.args, func(a string) bool { return slices.Contains([]string{"-b", "-B", "--orphan"}, a) })
+			staged = staged || !newBranch
+		case "stash":
+			staged = staged || slices.Contains([]string{"pop", "apply", "branch"}, gitSubcommand(call.args))
+		case "reset":
+		default:
+			unknown = unknown || !builtinGitCommands[call.command]
 		}
+	}
+	if envBypass && (unknown || len(commits)+len(pushes) > 0) {
+		return pkgpolicy.GateDeny, envDenial
 	}
 
 	if len(commits) == 0 && len(pushes) == 0 {
 		return pkgpolicy.GateAllow, ""
 	}
-
 	ctx, cancel := context.WithTimeout(ctx, hookDeadline)
 	defer cancel()
-	commitOnly := len(pushes) == 0 && !managedSettings.Present()
+	bin, err := checkedGitBinary()
+	if err != nil {
+		return pkgpolicy.GateDeny, chat.SafeLine(err.Error())
+	}
+	for _, op := range pushes {
+		if op.skipsHooks && gitPushRouted(ctx, bin, op.dir, op.executable) {
+			return pkgpolicy.GateDeny, "The Nullify hook checks the outgoing commits of this repository, and this command can skip it. Remove --no-verify and the options that change the Git configuration or the repository"
+		}
+	}
 	policyTimeout := hookDeadline
-	if commitOnly {
+	if personal {
 		policyTimeout = personalPolicyTimeout
 	}
 	authCtx, p, err := gitPolicyWithin(ctx, policyTimeout)
-	if err != nil && commitOnly {
+	if err != nil && personal {
 		dirs := make([]string, 0, len(commits))
 		for _, op := range commits {
 			dirs = append(dirs, op.dir)
 		}
-		return offlineCommitGate(ctx, dirs, err)
+		return offlineGitGate(ctx, dirs, err)
 	}
 	if err != nil {
 		return pkgpolicy.GateDeny, "Developer firewall could not check this command: " + chat.SafeLine(err.Error())
 	}
 	client := authCtx.APIClient()
 
-	bin, err := checkedGitBinary()
-	if err != nil {
-		return pkgpolicy.GateDeny, chat.SafeLine(err.Error())
-	}
 	ctx = gitfirewall.WithNativeGit(ctx, bin)
 	warnings := gitFindingDisplay{limit: gitHookFindingLimit}
 	for _, op := range pushes {
@@ -177,7 +217,11 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 		if d.Blocked {
 			return pkgpolicy.GateDeny, formatGitHookDecision("push", d)
 		}
-		if !gitPushRouted(ctx, bin, op.dir, op.executable) {
+		routed := gitPushRouted(ctx, bin, op.dir, op.executable)
+		if !routed && personal {
+			warnings.add([]gitfirewall.Finding{{Rule: "incomplete", Message: "Nullify did not check the outgoing commits. Run 'nullify firewall setup' to check each push"}})
+		}
+		if !routed && !personal {
 			return pkgpolicy.GateDeny, "The outgoing commits could not be verified. Use 'nullify git push' or install the Developer firewall with 'nullify firewall setup'"
 		}
 		warnings.add(d.WarnFindings)
@@ -196,43 +240,31 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 	return pkgpolicy.GateAllow, ""
 }
 
-// offlineCommitGate is the answer for commits when there is no Git policy to read. It scans the staged changes for
-// secrets on this computer, and only a secret stops the commit.
-func offlineCommitGate(ctx context.Context, dirs []string, reason error) (pkgpolicy.Gate, string) {
-	var failed, files, unread int
+// offlineGitGate is the answer when there is no Git policy to read. It checks the staged changes of each commit for
+// secrets on this computer, and only a secret stops the command. The Git launcher checks a push.
+func offlineGitGate(ctx context.Context, dirs []string, reason error) (pkgpolicy.Gate, string) {
+	why := chat.SafeLine(strings.TrimSuffix(reason.Error(), "."))
+	if len(dirs) == 0 {
+		return pkgpolicy.GateWarn, fmt.Sprintf("Nullify did not check the Git policy for this command: %s.", why)
+	}
+
+	warnings := gitFindingDisplay{limit: gitHookFindingLimit}
 	for _, dir := range dirs {
-		scan, err := scanfile.ScanStaged(ctx, dir)
-		if err != nil {
-			failed++
-			continue
+		d := gitfirewall.CheckLocalStaged(ctx, dir)
+		if d.Blocked {
+			return pkgpolicy.GateDeny, formatGitHookDecision("commit", d) + ". Remove the reported secrets and rotate any that were shared."
 		}
-		if len(scan.Findings) > 0 {
-			return pkgpolicy.GateDeny, offlineDenial(scan)
-		}
-		files += scan.Files
-		unread += len(scan.Unread())
+		warnings.add(d.WarnFindings)
 	}
 
-	if failed > 0 || unread > 0 || ctx.Err() != nil {
-		msg := "Nullify could not complete the local secrets check."
-		switch ctx.Err() {
-		case context.Canceled:
-			msg = "The local secrets check was canceled."
-		case context.DeadlineExceeded:
-			msg = "The local secrets check timed out."
-		}
-		return pkgpolicy.GateWarn, fmt.Sprintf("%s Files checked: %d. Unread entries: %d. Repository checks that failed: %d.", msg, files, unread, failed)
+	msg := fmt.Sprintf("Nullify checked this commit for secrets only: %s.", why)
+	if len(warnings.incomplete) > 0 {
+		msg = "Nullify could not complete the local secrets check."
 	}
-	return pkgpolicy.GateWarn, fmt.Sprintf("Nullify checked this commit for secrets only: %s.", chat.SafeLine(strings.TrimSuffix(reason.Error(), ".")))
-}
-
-func offlineDenial(scan scanfile.ChangeScan) string {
-	display := gitFindingDisplay{limit: gitHookFindingLimit}
-	for _, f := range scan.Findings[:min(len(scan.Findings), gitHookFindingLimit)] {
-		display.add([]gitfirewall.Finding{{Rule: "secrets", Message: fmt.Sprintf("%s:%d: %s", f.File, f.StartLine, scanfile.RuleName(f))}})
+	if warnings.total > 0 {
+		msg += " " + strings.Join(warnings.lines(), "; ")
 	}
-	display.total = len(scan.Findings)
-	return "Developer firewall blocked this commit: " + strings.Join(display.lines(), "; ") + ". Remove the reported secrets and rotate any that were shared."
+	return pkgpolicy.GateWarn, msg
 }
 
 const gitHookFindingLimit = 5
@@ -266,14 +298,16 @@ func hookWordValue(w *syntax.Word) string {
 	return b.String()
 }
 
-func gitPushRouted(ctx context.Context, bin, dir, executable string) bool {
+// isGitShim reports whether the executable that a command names is the Nullify launcher.
+func isGitShim(executable string) bool {
 	home, homeErr := os.UserHomeDir()
 	self, selfErr := os.Executable()
-	if homeErr == nil && selfErr == nil {
-		shims := localfirewall.BinDir(home)
-		if localfirewall.IsShim(shims, self, executable) {
-			return true
-		}
+	return homeErr == nil && selfErr == nil && localfirewall.IsShim(localfirewall.BinDir(home), self, executable)
+}
+
+func gitPushRouted(ctx context.Context, bin, dir, executable string) bool {
+	if isGitShim(executable) {
+		return true
 	}
 	hooks, err := resolveOriginalHooksDir(ctx, bin, dir)
 	if err != nil {

@@ -118,7 +118,7 @@ func TestWritePushHooksStripsExistingNullifyBlockInPersonalMode(t *testing.T) {
 	existing := "#!/bin/sh\n" + prePushHook.block() + "echo custom-user-hook\n"
 	require.NoError(t, os.WriteFile(filepath.Join(origDir, "pre-push"), []byte(existing), 0o700))
 
-	require.NoError(t, writePushHooksWithOverride(hookDir, origDir, "/usr/local/bin/nullify", gitfirewall.Approval{}, ""))
+	require.NoError(t, writePushHooksWithOverride(hookDir, origDir, "/usr/local/bin/nullify", gitfirewall.Approval{}, "", false))
 	written, err := os.ReadFile(filepath.Join(hookDir, "pre-push"))
 	require.NoError(t, err)
 	text := string(written)

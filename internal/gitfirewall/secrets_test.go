@@ -1,11 +1,13 @@
 package gitfirewall
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,11 +50,11 @@ func TestGitSecretCheck(t *testing.T) {
 		content string
 		want    []string
 	}{
-		{name: "a token is reported without its value", content: token, want: []string{"possible github credential in commit cccccccccccc, app.yml, line 1"}},
-		{name: "an AWS key is reported", content: "id = " + awsKey, want: []string{"possible aws credential in commit cccccccccccc, app.yml, line 1"}},
-		{name: "a real key next to a published example is reported", content: awsExample + "\n" + awsKey, want: []string{"possible aws credential in commit cccccccccccc, app.yml, line 2"}},
+		{name: "a token is reported without its value", content: token, want: []string{"github credential in commit cccccccccccc, app.yml, line 1"}},
+		{name: "an AWS key is reported", content: "id = " + awsKey, want: []string{"aws credential in commit cccccccccccc, app.yml, line 1"}},
+		{name: "a real key next to a published example is reported", content: awsExample + "\n" + awsKey, want: []string{"aws credential in commit cccccccccccc, app.yml, line 2"}},
 		{name: "a secret that the file already held passes", before: "id = " + awsKey, content: "# moved\nid = " + awsKey},
-		{name: "a new secret in a file that held another is reported", before: token, content: token + "\n" + awsKey, want: []string{"possible aws credential in commit cccccccccccc, app.yml, line 2"}},
+		{name: "a new secret in a file that held another is reported", before: token, content: token + "\n" + awsKey, want: []string{"aws credential in commit cccccccccccc, app.yml, line 2"}},
 		{name: "a published example key passes", content: "AWS_ACCESS_KEY_ID=" + awsExample},
 		{name: "a published example secret passes", content: "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/" + "bPxRfiCYEXAMPLEKEY"},
 		{name: "a default password on localhost passes", content: "postgres://postgres:postgres@localhost:5432/app"},
@@ -93,7 +95,7 @@ func TestGitSecretCheck(t *testing.T) {
 			require.Zero(t, calls)
 			var got []string
 			for _, f := range findings {
-				require.Equal(t, "secrets", f.Rule)
+				require.Equal(t, strings.HasPrefix(f.Message, "possible "), f.Rule == possibleSecret)
 				got = append(got, f.Message)
 			}
 			require.Equal(t, tt.want, got)
@@ -193,8 +195,106 @@ func TestTypeScriptReferenceAudit(t *testing.T) {
 		builder.add(f, Block)
 	}
 	decision := builder.finish()
-	require.True(t, decision.Blocked)
+	require.False(t, decision.Blocked)
 	require.Len(t, decision.AuditFindings, 1)
-	require.Len(t, decision.BlockedFindings, 1)
-	require.Contains(t, decision.BlockedFindings[0].Message, "line 3")
+	require.Len(t, decision.WarnFindings, 1)
+	require.Contains(t, decision.WarnFindings[0].Message, "line 3")
+}
+
+func TestOnlyASureSecretBlocks(t *testing.T) {
+	tests := []struct {
+		name     string
+		content  string
+		blocked  bool
+		warnings int
+	}{
+		{name: "an AWS key", content: "id = AKIA" + "Z7QX5RTWPLM2VN4K", blocked: true},
+		{name: "a private key", content: "-----BEGIN RSA PRIVATE " + "KEY-----\n" + strings.Repeat("MIIEowIBAAKCAQEA7Qx9Zk3v", 20) + "\n-----END RSA PRIVATE " + "KEY-----", blocked: true},
+		{name: "a test password", content: "password = \"correct-horse-" + "battery-staple-9x2\"", warnings: 1},
+		{name: "a test database URL", content: "postgres://app:" + "S3cr3tPr0dPw9x@localhost/app", warnings: 1},
+		{name: "no secret", content: "a = 1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := CheckLocalMessage(t.Context(), []byte(tt.content))
+
+			require.Equal(t, tt.blocked, result.Blocked)
+			require.Len(t, result.WarnFindings, tt.warnings)
+		})
+	}
+}
+
+func TestAnUnfinishedCheckStopsOnlyAManagedDevice(t *testing.T) {
+	policy := Policy{Secrets: Block, Incomplete: Block}
+	unfinished := func(context.Context, []Change) ([]Finding, error) { return nil, errSecretCoverage }
+
+	require.True(t, policy.EvaluateCommitMessage(t.Context(), []byte("x"), unfinished).Blocked)
+	require.False(t, policy.ForPersonalDevice().EvaluateCommitMessage(t.Context(), []byte("x"), unfinished).Blocked)
+	require.Len(t, policy.ForPersonalDevice().EvaluateCommitMessage(t.Context(), []byte("x"), unfinished).WarnFindings, 1)
+}
+
+func TestLargeFileReportsOnlyNewSecrets(t *testing.T) {
+	filler := func(name string) string {
+		var b strings.Builder
+		for i := range 8000 {
+			fmt.Fprintf(&b, "  %s%d: string; // filler text\n", name, i)
+		}
+		return b.String()
+	}
+	head, tail := filler("a"), filler("b")
+	awsKey := "id = AKIA" + "Z7QX5RTWPLM2VN4K\n"
+	privateKey := func(lines int) string {
+		return "-----BEGIN RSA PRIVATE " + "KEY-----\n" + strings.Repeat("MIIEowIBAAKCAQEA7Qx9Zk3v\n", lines) + "-----END RSA PRIVATE " + "KEY-----\n"
+	}
+	twoKeys := func(edit string) string {
+		return edit + strings.Repeat("filler line\n", 90) + privateKey(50) + tail + privateKey(51) + edit + tail
+	}
+	awsSecret := "q8Vd2LrT0pXy7KmZ" + "w3Hs9NfJb5GcE1uAo6Rti4Ye"
+	encoded := "blob = " + base64.StdEncoding.EncodeToString([]byte(strings.TrimSpace(awsKey))) + "\n"
+
+	tests := map[string]struct {
+		before, after string
+		want          []string
+	}{
+		"a new key between old lines":           {before: head + tail, after: head + awsKey + tail, want: []string{"line 8001"}},
+		"a new key on the last line":            {before: head + tail, after: head + tail + awsKey, want: []string{"line 16001"}},
+		"a new private key":                     {before: head + tail, after: head + privateKey(50) + tail, want: []string{"line 8001"}},
+		"a new encoded key":                     {before: head + tail, after: head + encoded + tail, want: []string{"line 8001"}},
+		"an old key far from the change":        {before: awsKey + head + tail, after: awsKey + head + "x\n" + tail},
+		"an old key near the change":            {before: head + awsKey + tail, after: head + "x\n" + awsKey + tail},
+		"an old private key cut by the context": {before: head + privateKey(300) + tail, after: head + "x\n" + privateKey(300) + tail},
+		"an old key and a new one":              {before: head + awsKey + tail, after: head + awsKey + "id = AKIA" + "Q3WX5RTWPLM2VN7J\n" + tail, want: []string{"line 8002"}},
+		"two changes near two old private keys": {before: head + twoKeys(""), after: head + twoKeys("x\n")},
+		"a value joined to its name by a deletion": {
+			before: head + "aws_secret_access_key =\n// see the wiki\n\"" + awsSecret + "\"\n" + tail,
+			after:  head + "aws_secret_access_key =\n\"" + awsSecret + "\"\n" + tail,
+			want:   []string{"line 8002"},
+		},
+		"a new file": {after: head + awsKey + tail, want: []string{"line 8001"}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			change := Change{Commit: "STAGED", Path: "types.gen.ts", NewOID: "new", Before: []byte(tt.before), After: []byte(tt.after)}
+
+			found, err := SecretCheck("", nil)(t.Context(), []Change{change})
+
+			require.ErrorIs(t, err, nil)
+			var lines []string
+			for _, f := range found {
+				lines = append(lines, f.Message[strings.LastIndex(f.Message, "line "):])
+			}
+			require.Equal(t, tt.want, lines)
+		})
+	}
+}
+
+func TestNearChangesLeavesOutTheRest(t *testing.T) {
+	old := strings.Repeat("the same line\n", 30000)
+	change := Change{Before: []byte(old), After: []byte(old + "a new line\n")}
+
+	near := nearChanges(change)
+
+	require.Less(t, len(near), len(change.After)/5)
+	require.Equal(t, bytes.Count(change.After, []byte("\n")), bytes.Count(near, []byte("\n")))
+	require.Contains(t, string(near), "a new line")
 }

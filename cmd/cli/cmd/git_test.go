@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -115,6 +116,9 @@ func TestGitPushRequiresPinnedScope(t *testing.T) {
 }
 
 func TestGitLaunchNative(t *testing.T) {
+	prev := managedSettings
+	t.Cleanup(func() { managedSettings = prev })
+	managedSettings = &managed.Settings{Files: []string{"managed.json"}}
 	cmd := &cobra.Command{}
 	var output bytes.Buffer
 	cmd.SetOut(&output)
@@ -157,6 +161,9 @@ func TestGitApprovalHookReason(t *testing.T) {
 }
 
 func TestGitRejectsIncompleteHookInputAndAlias(t *testing.T) {
+	prev := managedSettings
+	t.Cleanup(func() { managedSettings = prev })
+	managedSettings = &managed.Settings{Files: []string{"managed.json"}}
 	cmd := &cobra.Command{}
 	cmd.SetIn(strings.NewReader("https://github.com/acme/team.git\x00"))
 	require.ErrorContains(t, checkGitPush(t.Context(), cmd, "--launcher"), "incomplete")
@@ -192,6 +199,9 @@ func TestGitPushOptionParsing(t *testing.T) {
 }
 
 func TestGitCommitOptionParsingAndInterception(t *testing.T) {
+	prev := managedSettings
+	t.Cleanup(func() { managedSettings = prev })
+	managedSettings = &managed.Settings{Files: []string{"managed.json"}}
 	for _, allowed := range [][]string{
 		{"-m", "feat: add scanner"},
 		{"-am", "fix: handle edge case"},
@@ -260,6 +270,9 @@ func TestGitChildEnvStripsConfigAndExecPathOverrides(t *testing.T) {
 }
 
 func TestGitPreToolHookBlocksBypasses(t *testing.T) {
+	prev := managedSettings
+	t.Cleanup(func() { managedSettings = prev })
+	managedSettings = &managed.Settings{Files: []string{"managed.json"}}
 	for _, cmd := range []string{
 		"git commit --no-verify -m bypass",
 		"git commit -n -m bypass",
@@ -268,6 +281,7 @@ func TestGitPreToolHookBlocksBypasses(t *testing.T) {
 		"git -c include.path=/tmp/x commit -m x",
 		"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git commit -m x",
 		"git send-pack origin HEAD",
+		"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0='push --no-verify' /usr/bin/git x",
 	} {
 		gate, msg := evaluateGitHookCommand(t.Context(), cmd, t.TempDir())
 		require.Equal(t, "deny", string(gate), cmd)
@@ -292,7 +306,7 @@ func TestGitCommitHooksChainingAndOverride(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "pre-commit"), []byte("#!/bin/sh\necho chained-pre-commit >chained-pre\n"), 0700))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "commit-msg"), []byte("#!/bin/sh\necho \"$1\" >chained-msg\n"), 0700))
 
-	require.NoError(t, writeCommitHooks(launch, dir, stub, "emergency hotfix INC-99"))
+	require.NoError(t, writeCommitHooks(launch, dir, stub, "emergency hotfix INC-99", false))
 
 	// Run pre-commit hook.
 	preCmd := exec.CommandContext(t.Context(), filepath.Join(launch, "pre-commit"))
@@ -344,10 +358,8 @@ func TestReadBoundedFileAndResolveHooksWithGitDir(t *testing.T) {
 	bin, err := checkedGitBinary()
 	require.NoError(t, err)
 	gitDir := filepath.Join(repoDir, ".git")
-	flags := extractGitDirFlags([]string{"--git-dir", gitDir, "--work-tree", repoDir})
-	require.Equal(t, []string{"--git-dir", gitDir}, flags)
 
-	hooksDir, err := resolveOriginalHooksDir(t.Context(), bin, outsideDir, flags...)
+	hooksDir, err := resolveOriginalHooksDir(t.Context(), bin, outsideDir, "--git-dir", gitDir, "--work-tree", repoDir)
 	require.NoError(t, err)
 	wantHooks, err := filepath.EvalSymlinks(filepath.Join(gitDir, "hooks"))
 	require.NoError(t, err)
@@ -362,6 +374,9 @@ func TestGitPreToolHookRequiresVerifiedAccess(t *testing.T) {
 	for _, name := range []string{"NULLIFY_TOKEN", "NULLIFY_HOST", "NULLIFY_ORG", "NULLIFY_GITHUB_OWNER_ID", "GITHUB_ACTIONS"} {
 		t.Setenv(name, "")
 	}
+	prev := managedSettings
+	t.Cleanup(func() { managedSettings = prev })
+	managedSettings = &managed.Settings{Files: []string{"managed.json"}}
 	for _, kind := range []string{"claude-code", "codex", "cursor"} {
 		for _, input := range []string{
 			"bad json", "{}",
@@ -410,5 +425,119 @@ func TestDeveloperFirewallPolicyLinks(t *testing.T) {
 		require.NoError(t, err)
 		require.Contains(t, cmd.Long, "Developer firewall")
 		require.Contains(t, cmd.Long, "/developer-firewall?tab="+tab)
+	}
+}
+
+func TestNoVerifySkipsOnlyTheHooksOfTheRepository(t *testing.T) {
+	tests := []struct {
+		command string
+		args    string
+		want    string
+		skipped bool
+	}{
+		{command: "commit", args: "--no-verify -m x", want: "-m x", skipped: true},
+		{command: "commit", args: "-n -m x", want: "-m x", skipped: true},
+		{command: "commit", args: "-anm x", want: "-am x", skipped: true},
+		{command: "commit", args: "-m -n", want: "-m -n"},
+		{command: "commit", args: "-mno", want: "-mno"},
+		{command: "commit", args: "-uno -m x", want: "-uno -m x"},
+		{command: "commit", args: "-Sname -n -m x", want: "-Sname -m x", skipped: true},
+		{command: "commit", args: "--message --no-verify", want: "--message --no-verify"},
+		{command: "commit", args: "-m x -- -n", want: "-m x -- -n"},
+		{command: "push", args: "--no-verify origin main", want: "origin main", skipped: true},
+		{command: "push", args: "-n origin", want: "-n origin"},
+		{command: "merge", args: "-n topic", want: "-n topic"},
+		{command: "log", args: "--no-verify", want: "--no-verify"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.command+" "+tt.args, func(t *testing.T) {
+			rest, skipped := withoutNoVerify(tt.command, strings.Fields(tt.args))
+
+			require.Equal(t, tt.want, strings.Join(rest, " "))
+			require.Equal(t, tt.skipped, skipped)
+		})
+	}
+}
+
+func TestNoVerifyKeepsTheNullifyCheck(t *testing.T) {
+	original, hooks := t.TempDir(), t.TempDir()
+	marker := filepath.Join(original, "ran")
+	require.NoError(t, os.WriteFile(filepath.Join(original, "pre-commit"), []byte("#!/bin/sh\ntouch "+shellPath(marker)+"\n"), 0o700))
+	stub := filepath.Join(original, "nullify")
+	require.NoError(t, os.WriteFile(stub, []byte("#!/bin/sh\nexit 7\n"), 0o700))
+
+	require.NoError(t, writeCommitHooks(hooks, original, stub, "", true))
+	require.NoError(t, writePushHooksWithOverride(hooks, original, stub, gitfirewall.Approval{}, "", true))
+
+	require.Error(t, exec.CommandContext(t.Context(), filepath.Join(hooks, "pre-commit")).Run())
+	require.NoError(t, os.WriteFile(stub, []byte("#!/bin/sh\nexit 0\n"), 0o700))
+	require.NoError(t, exec.CommandContext(t.Context(), filepath.Join(hooks, "pre-commit")).Run())
+	require.NoFileExists(t, marker)
+}
+
+func TestAnOverrideKeepsTheNullifyCheck(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{name: "a commit with other hooks", args: []string{"-c", "core.hooksPath=/dev/null", "commit", "-qm", "x"}},
+		{name: "a commit with a repository folder", args: []string{"--git-dir=.git", "--work-tree=.", "commit", "-qm", "x"}},
+		{name: "a commit without a repository hook", args: []string{"-c", "hook.pre-commit.enabled=false", "commit", "-qm", "x"}},
+		{name: "a commit with a command-line alias", args: []string{"-c", "alias.zz=commit -qm x", "zz"}},
+		{name: "a push with other hooks", args: []string{"-c", "core.hooksPath=/dev/null", "push", "-q", "origin", "HEAD:refs/heads/x"}},
+		{name: "a push with a repository folder", args: []string{"--git-dir=.git", "push", "-q", "origin", "HEAD:refs/heads/x"}},
+		{name: "a push with a transport program", args: []string{"push", "-q", "--receive-pack=git-receive-pack", "origin", "HEAD:refs/heads/x"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+			t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+			dir, remote := t.TempDir(), t.TempDir()
+			t.Chdir(dir)
+			for _, args := range [][]string{{"init", "-q", "--bare", remote}, {"init", "-q"}, {"config", "user.name", "t"}, {"config", "user.email", "t@example.com"},
+				{"remote", "add", "origin", remote}, {"commit", "-q", "--allow-empty", "-m", "one"}} {
+				require.NoError(t, exec.CommandContext(t.Context(), "git", args...).Run())
+			}
+			require.NoError(t, os.WriteFile("a.py", []byte("a = 1\n"), 0o600))
+			require.NoError(t, exec.CommandContext(t.Context(), "git", "add", "a.py").Run())
+			checked := filepath.Join(t.TempDir(), "checked")
+			stub := filepath.Join(t.TempDir(), "nullify")
+			require.NoError(t, os.WriteFile(stub, []byte("#!/bin/sh\ntouch "+shellPath(checked)+"\nexit 7\n"), 0o700))
+			cmd := &cobra.Command{}
+			cmd.SetContext(t.Context())
+			cmd.SetErr(io.Discard)
+
+			err := launchNativeGit(t.Context(), cmd, tt.args, stub)
+
+			require.Error(t, err)
+			require.FileExists(t, checked)
+		})
+	}
+}
+
+func TestAnAliasGetsTheChecksOfItsCommand(t *testing.T) {
+	dir := t.TempDir()
+	config := filepath.Join(dir, "config")
+	require.NoError(t, os.WriteFile(config, []byte("[alias]\n\tci = commit -m 'two words'\n\tship = push origin\n\tgo = ship --tags\n\tsh = !git push\n\tloop = loop\n\tst = status\n"), 0o600))
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	bin, err := exec.LookPath("git")
+	require.NoError(t, err)
+	tests := []struct {
+		args []string
+		want []string
+	}{
+		{args: []string{"-C", dir, "ci", "--amend"}, want: []string{"-C", dir, "commit", "-m", "two words", "--amend"}},
+		{args: []string{"go", "HEAD"}, want: []string{"push", "origin", "--tags", "HEAD"}},
+		{args: []string{"sh"}, want: []string{"sh"}},
+		{args: []string{"loop"}, want: []string{"loop"}},
+		{args: []string{"st", "-s"}, want: []string{"status", "-s"}},
+		{args: []string{"unknown"}, want: []string{"unknown"}},
+	}
+	for _, tt := range tests {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			require.Equal(t, tt.want, expandGitAlias(t.Context(), bin, tt.args))
+		})
 	}
 }
