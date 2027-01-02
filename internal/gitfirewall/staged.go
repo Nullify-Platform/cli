@@ -137,8 +137,7 @@ func (r repository) stagedChanges(ctx context.Context) ([]Change, error) {
 // merge commit, and the push check reads the commit that has them. It keeps every file when the push check could not read
 // all the commits of the merge, or when the comparison fails.
 func (r repository) withoutMerged(ctx context.Context, changes []Change, parent string) []Change {
-	commits, err := r.outgoing(ctx, []string{parent}, nil, "--not", "--remotes", "HEAD")
-	if err != nil || len(commits) > maxCommits {
+	if !r.pushable(ctx, parent) {
 		return changes
 	}
 	differs, err := r.indexChanges(ctx, parent)
@@ -150,6 +149,21 @@ func (r repository) withoutMerged(ctx context.Context, changes []Change, parent 
 		paths[c.Path] = true
 	}
 	return slices.DeleteFunc(changes, func(c Change) bool { return !paths[c.Path] })
+}
+
+// pushable reports whether a push of the merge to the default remote has few enough commits for the push check to read.
+func (r repository) pushable(ctx context.Context, parent string) bool {
+	git := localGit{dir: r.dir}
+	cfg, err := git.settings(ctx)
+	if err != nil {
+		return false
+	}
+	remote, err := git.defaultRemote(ctx, cfg.values)
+	if err != nil {
+		return false
+	}
+	commits, err := r.outgoing(ctx, []string{"HEAD", parent}, nil, "--not", "--remotes="+remote)
+	return err == nil && len(commits) < maxCommits
 }
 
 // mergeParents lists the commits that a merge in progress brings in. Git writes MERGE_HEAD only when the merge stops, so

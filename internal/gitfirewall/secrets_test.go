@@ -246,6 +246,10 @@ func TestLargeFileReportsOnlyNewSecrets(t *testing.T) {
 	privateKey := func(lines int) string {
 		return "-----BEGIN RSA PRIVATE " + "KEY-----\n" + strings.Repeat("MIIEowIBAAKCAQEA7Qx9Zk3v\n", lines) + "-----END RSA PRIVATE " + "KEY-----\n"
 	}
+	twoKeys := func(edit string) string {
+		return edit + strings.Repeat("filler line\n", 90) + privateKey(50) + tail + privateKey(51) + edit + tail
+	}
+	awsSecret := "q8Vd2LrT0pXy7KmZ" + "w3Hs9NfJb5GcE1uAo6Rti4Ye"
 	encoded := "blob = " + base64.StdEncoding.EncodeToString([]byte(strings.TrimSpace(awsKey))) + "\n"
 
 	tests := map[string]struct {
@@ -260,7 +264,13 @@ func TestLargeFileReportsOnlyNewSecrets(t *testing.T) {
 		"an old key near the change":            {before: head + awsKey + tail, after: head + "x\n" + awsKey + tail},
 		"an old private key cut by the context": {before: head + privateKey(300) + tail, after: head + "x\n" + privateKey(300) + tail},
 		"an old key and a new one":              {before: head + awsKey + tail, after: head + awsKey + "id = AKIA" + "Q3WX5RTWPLM2VN7J\n" + tail, want: []string{"line 8002"}},
-		"a new file":                            {after: head + awsKey + tail, want: []string{"line 8001"}},
+		"two changes near two old private keys": {before: head + twoKeys(""), after: head + twoKeys("x\n")},
+		"a value joined to its name by a deletion": {
+			before: head + "aws_secret_access_key =\n// see the wiki\n\"" + awsSecret + "\"\n" + tail,
+			after:  head + "aws_secret_access_key =\n\"" + awsSecret + "\"\n" + tail,
+			want:   []string{"line 8002"},
+		},
+		"a new file": {after: head + awsKey + tail, want: []string{"line 8001"}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

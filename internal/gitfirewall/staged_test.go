@@ -38,8 +38,13 @@ git switch -q feature
 			script: "git switch -q main; many; git switch -q feature; git merge -q main || true; echo both > edited; git add edited",
 			want:   []string{"edited", "main"},
 		},
+		"many merged commits that the push remote does not have": {
+			script: "git switch -q main; many; git remote add origin ../o; git remote add upstream ../u; git update-ref refs/remotes/upstream/main main; " +
+				"track main main~515; git switch -q feature; git merge -q main || true; echo both > edited; git add edited",
+			want: []string{"edited", "main"},
+		},
 		"many merged commits that a remote has": {
-			script: "git switch -q main; many; track main main; git switch -q feature; git merge -q main || true; echo both > edited; git add edited",
+			script: "git switch -q main; many; git remote add origin ../o; track main main; git switch -q feature; git merge -q main || true; echo both > edited; git add edited",
 			want:   []string{"edited"},
 		},
 		"squash keeps every file":            {script: "git merge -q --squash main || true; echo both > edited; git add edited", want: []string{"edited", "main"}},

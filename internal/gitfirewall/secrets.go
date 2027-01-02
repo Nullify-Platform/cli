@@ -113,18 +113,22 @@ func commentLine(file string, content []byte, number int) bool {
 const (
 	// largeFile is the size from which only the lines near a change are scanned first.
 	largeFile = 256 << 10
-	// changeContext is the number of lines to keep around a changed line. A private key has fewer lines.
+	// changeContext is the number of lines to keep around a changed line. Most private keys have fewer lines.
 	changeContext = 100
+	// gap is the text of a line that is left out. It shows a match that runs across such a line.
+	gap = "\x01"
 )
 
 // newMatches scans a changed file. It returns the matches, the content that they are from, and the secrets that the file
 // held before. A scan of a large generated file takes many seconds, so it scans the lines near the change first. That
-// result is final when the old file has no text of a match. Otherwise a full scan decides.
+// result is final when each match is complete and the old file does not have its text. Otherwise a full scan decides.
 func newMatches(ctx context.Context, ruleset *engine.Ruleset, change Change) (matches []engine.Match, content []byte, before map[string]bool, err error) {
 	if near := nearChanges(change); near != nil {
 		matches, err = ruleset.ScanContext(ctx, change.Path, near)
-		old := func(m engine.Match) bool { return m.Encoded || bytes.Contains(change.Before, []byte(m.Secret)) }
-		if err == nil && !slices.ContainsFunc(matches, old) {
+		unsure := func(m engine.Match) bool {
+			return m.Encoded || strings.Contains(m.Match, gap) || bytes.Contains(change.Before, []byte(m.Secret))
+		}
+		if err == nil && !slices.ContainsFunc(matches, unsure) {
 			return matches, near, nil, nil
 		}
 	}
@@ -136,33 +140,42 @@ func newMatches(ctx context.Context, ruleset *engine.Ruleset, change Change) (ma
 	return matches, change.After, knownSecrets(ctx, ruleset, change, len(matches) > 0), nil
 }
 
-// nearChanges returns a large text file with only the lines near a line that the old file does not have. The other lines
-// hold no text, so the line numbers stay the same. It returns nil for a file that needs a full scan.
+// nearChanges returns a large text file with only the lines near a change. A line is changed when the old file does not
+// have it after the same line, so a deletion counts too. The other lines hold no text, so the line numbers stay the same.
+// It returns nil for a file that needs a full scan, such as one in which most of the text is near a change.
 func nearChanges(change Change) []byte {
 	if len(change.After) < largeFile || len(change.Before) == 0 || bytes.IndexByte(change.After, 0) >= 0 {
 		return nil
 	}
 	old := make(map[string]struct{})
-	for line := range bytes.Lines(change.Before) {
-		old[string(bytes.TrimRight(line, "\r\n"))] = struct{}{}
-	}
-	lines := bytes.Split(change.After, []byte("\n"))
-	keep := make([]bool, len(lines))
-	kept := 0
-	for i, line := range lines {
-		if _, ok := old[string(bytes.TrimRight(line, "\r"))]; ok {
-			continue
-		}
-		for kept = max(kept, i-changeContext); kept < min(len(lines), i+changeContext+1); kept++ {
-			keep[kept] = true
-		}
+	previous := ""
+	for line := range bytes.SplitSeq(change.Before, []byte("\n")) {
+		old[previous+"\n"+string(line)] = struct{}{}
+		previous = string(line)
 	}
 
-	// The control character keeps a pattern from joining the text before a gap to the text after it.
-	gap := []byte{1}
+	lines := bytes.Split(change.After, []byte("\n"))
+	keep := make([]bool, len(lines))
+	next, size := 0, 0
+	previous = ""
+	for i, line := range lines {
+		_, same := old[previous+"\n"+string(line)]
+		previous = string(line)
+		if same {
+			continue
+		}
+		for next = max(next, i-changeContext); next < min(len(lines), i+changeContext+1); next++ {
+			keep[next] = true
+			size += len(lines[next])
+		}
+	}
+	if size > len(change.After)/2 {
+		return nil
+	}
+
 	for i := range lines {
 		if !keep[i] {
-			lines[i] = gap
+			lines[i] = []byte(gap)
 		}
 	}
 	return bytes.Join(lines, []byte("\n"))
