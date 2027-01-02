@@ -33,7 +33,7 @@ func PublicSources(dir string) func(Package) bool {
 		switch p.Ecosystem {
 		case EcosystemNPM:
 			scope, _, scoped := strings.Cut(p.Name, "/")
-			return npm && !(scoped && npmScopes[strings.ToLower(scope)])
+			return npm && (!scoped || !npmScopes[strings.ToLower(scope)])
 		case EcosystemPyPI:
 			return pypi
 		}
