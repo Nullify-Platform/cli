@@ -17,3 +17,4 @@
 - `pip install -r` also checks the packages of the requirements files that the file includes.
 - The commit of a large merge is fast: the check leaves out files that come unchanged from a merged commit.
 - A change in a large generated file is checked near the changed lines first, so the check no longer runs out of time on one file.
+- A commit or push that changes a submodule gets the full check. Before, the check could not read it.

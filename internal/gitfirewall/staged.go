@@ -170,13 +170,7 @@ func (r repository) indexChanges(ctx context.Context, base string) ([]Change, er
 		if !ok || !found || len(file) == 0 || len(fields) != 5 || !objectID.MatchString(fields[2]) || !objectID.MatchString(fields[3]) {
 			return nil, errHistory
 		}
-		c := Change{Commit: "STAGED", Path: string(file), OldOID: fields[2], NewOID: fields[3]}
-		if strings.Trim(c.OldOID, "0") == "" {
-			c.OldOID = ""
-		}
-		if strings.Trim(c.NewOID, "0") == "" {
-			c.NewOID = ""
-		}
+		c := Change{Commit: "STAGED", Path: string(file), OldOID: blobID(fields[0], fields[2]), NewOID: blobID(fields[1], fields[3])}
 		out = append(out, c)
 		data = rest
 	}

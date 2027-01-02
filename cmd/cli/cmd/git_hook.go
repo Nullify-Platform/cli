@@ -252,7 +252,7 @@ func offlineGitGate(ctx context.Context, dirs []string, reason error) (pkgpolicy
 	for _, dir := range dirs {
 		d := gitfirewall.CheckLocalStaged(ctx, dir)
 		if d.Blocked {
-			return pkgpolicy.GateDeny, formatGitHookDecision("commit", d)
+			return pkgpolicy.GateDeny, formatGitHookDecision("commit", d) + ". Remove the reported secrets and rotate any that were shared."
 		}
 		warnings.add(d.WarnFindings)
 	}

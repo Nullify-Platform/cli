@@ -1,6 +1,7 @@
 package gitfirewall
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -64,6 +65,37 @@ git switch -q feature
 				paths = append(paths, c.Path)
 			}
 			require.Equal(t, tt.want, paths)
+		})
+	}
+}
+
+func TestASubmoduleDoesNotHideASecret(t *testing.T) {
+	const (
+		first  = "git init -q -b main; git update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,lib; git commit -qm one; "
+		bump   = "git update-index --cacheinfo 160000,2222222222222222222222222222222222222222,lib; "
+		secret = "echo id = AKIA" + "Z7QX5RTWPLM2VN4K > key; git add key; "
+	)
+	tests := map[string]struct {
+		script  string
+		blocked bool
+	}{
+		"a submodule change":              {script: bump},
+		"a submodule change and a secret": {script: bump + secret, blocked: true},
+		"a file that becomes a submodule": {script: "echo a > dir; git add dir; git commit -qm dir; git update-index --cacheinfo 160000,3333333333333333333333333333333333333333,dir; "},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			gitScript(t, dir, first+tt.script)
+
+			staged := CheckLocalStaged(t.Context(), dir)
+			tip := gitScript(t, dir, "git commit -qm two; git rev-parse HEAD")
+			pushed := CheckLocalSecrets(t.Context(), dir, []Update{{New: tip, Old: strings.Repeat("0", 40), Ref: "refs/heads/main"}})
+
+			for _, result := range []Decision{staged, pushed} {
+				require.Equal(t, tt.blocked, result.Blocked)
+				require.Empty(t, result.WarnFindings)
+			}
 		})
 	}
 }
