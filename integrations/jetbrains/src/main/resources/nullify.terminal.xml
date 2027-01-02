@@ -1,0 +1,9 @@
+<idea-plugin package="ai.nullify.ide.terminal">
+  <dependencies>
+    <module name="intellij.terminal.frontend"/>
+  </dependencies>
+  <extensions defaultExtensionNs="com.intellij">
+    <projectService serviceInterface="ai.nullify.ide.NullifyTerminal"
+                    serviceImplementation="ai.nullify.ide.terminal.PlatformTerminal"/>
+  </extensions>
+</idea-plugin>

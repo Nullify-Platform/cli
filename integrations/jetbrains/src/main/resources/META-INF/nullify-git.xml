@@ -1,0 +1,6 @@
+<idea-plugin>
+  <extensions defaultExtensionNs="com.intellij">
+    <checkinHandlerFactory implementation="ai.nullify.ide.git.NullifyCheckinHandlerFactory"/>
+    <prePushHandler implementation="ai.nullify.ide.git.NullifyPrePushHandler"/>
+  </extensions>
+</idea-plugin>

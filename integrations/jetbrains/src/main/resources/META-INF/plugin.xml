@@ -1,0 +1,60 @@
+<idea-plugin>
+  <id>ai.nullify.ide</id>
+  <name>Nullify Product Security</name>
+  <vendor url="https://nullify.ai">Nullify</vendor>
+
+  <description><![CDATA[
+    <p>Nullify product security in your IDE: findings, secrets, package policy, fixes and the Nullify chat.</p>
+    <ul>
+      <li>Problems in the editor for secrets and for the open findings of your repository, with quick fixes.</li>
+      <li>A tool window with the findings by priority, the triage report and the actions on each finding.</li>
+      <li>Fixes in the diff viewer. Nothing changes until you accept a file.</li>
+      <li>A check for secrets and package policy before a commit, and for your policy before a push.</li>
+      <li>One step to connect Junie and your other coding agents to Nullify.</li>
+    </ul>
+    <p>The plugin runs the public <a href="https://github.com/Nullify-Platform/cli">nullify CLI</a> with your own login.
+    It holds no token and sends no telemetry.</p>
+  ]]></description>
+
+  <depends>com.intellij.modules.platform</depends>
+  <depends optional="true" config-file="nullify-lsp.xml">com.intellij.modules.lsp</depends>
+  <depends optional="true" config-file="nullify-git.xml">Git4Idea</depends>
+
+  <content>
+    <module name="nullify.terminal"/>
+  </content>
+
+  <extensions defaultExtensionNs="com.intellij">
+    <postStartupActivity implementation="ai.nullify.ide.NullifyStartup"/>
+    <toolWindow id="Nullify" anchor="bottom" icon="/icons/nullify.svg"
+                factoryClass="ai.nullify.ide.ui.NullifyToolWindowFactory"/>
+    <statusBarWidgetFactory id="ai.nullify.ide.account" implementation="ai.nullify.ide.ui.NullifyStatusBarFactory"/>
+    <applicationConfigurable parentId="tools" id="ai.nullify.ide.settings" displayName="Nullify"
+                             instance="ai.nullify.ide.ui.NullifyConfigurable"/>
+    <notificationGroup id="Nullify" displayType="BALLOON"/>
+  </extensions>
+
+  <actions>
+    <group id="Nullify.Menu" text="Nullify" popup="true" icon="/icons/nullify.svg">
+      <add-to-group group-id="ToolsMenu" anchor="last"/>
+      <group id="Nullify.ToolWindow">
+        <action id="Nullify.RefreshFindings" class="ai.nullify.ide.RefreshFindingsAction"
+                text="Refresh Findings" icon="AllIcons.Actions.Refresh"/>
+        <action id="Nullify.ReviewChanges" class="ai.nullify.ide.ReviewChangesAction"
+                text="Review My Changes" icon="AllIcons.Actions.Preview"/>
+        <action id="Nullify.OpenChat" class="ai.nullify.ide.OpenChatAction"
+                text="Open Nullify Chat" icon="AllIcons.Toolwindows.ToolWindowMessages"/>
+        <action id="Nullify.SetUpAgents" class="ai.nullify.ide.SetUpAgentsAction"
+                text="Set Up Coding Agents…" icon="AllIcons.Nodes.Plugin"/>
+        <action id="Nullify.OpenSettings" class="ai.nullify.ide.OpenSettingsAction"
+                text="Nullify Settings…" icon="AllIcons.General.Settings"/>
+      </group>
+      <separator/>
+      <group id="Nullify.Account">
+        <action id="Nullify.SignIn" class="ai.nullify.ide.SignInAction" text="Sign In…"/>
+        <action id="Nullify.ChangeHost" class="ai.nullify.ide.ChangeHostAction" text="Change Host…"/>
+        <action id="Nullify.SignOut" class="ai.nullify.ide.SignOutAction" text="Sign Out"/>
+      </group>
+    </group>
+  </actions>
+</idea-plugin>

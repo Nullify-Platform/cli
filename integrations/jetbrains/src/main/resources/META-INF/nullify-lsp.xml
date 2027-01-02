@@ -1,0 +1,7 @@
+<idea-plugin>
+  <extensions defaultExtensionNs="com.intellij">
+    <platform.lsp.integrationProvider implementation="ai.nullify.ide.lsp.NullifyLspIntegrationProvider"/>
+    <projectService serviceInterface="ai.nullify.ide.EditorServices"
+                    serviceImplementation="ai.nullify.ide.lsp.LspEditorServices"/>
+  </extensions>
+</idea-plugin>

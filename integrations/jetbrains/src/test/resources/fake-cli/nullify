@@ -1,0 +1,301 @@
+#!/usr/bin/env python3
+"""A stand-in for the nullify CLI. It speaks the output and exit codes of the real commands and needs no network.
+
+A `nullify-fake.log` beside it records the folder and the arguments of every run.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.parse
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SECRET = re.compile(r"AKIA[0-9A-Z]{16}")
+
+FINDINGS = [
+    {"id": "f-sql", "type": "Code", "title": "SQL injection in the user lookup", "severity": "critical",
+     "priorityLabel": "URGENT", "filePath": "src/db.py", "startLine": 4, "cwe": "CWE-89", "triageEnd": "2026-12-01",
+     "summary": "The user name goes into the query text, so a caller of /users can read every row of the table."},
+    {"id": "f-dep", "type": "Dependencies", "title": "requests 2.19.0 can leak credentials on a redirect",
+     "severity": "high", "priorityLabel": "IMPORTANT", "packageFilePath": "requirements.txt", "line": 1,
+     "package": "requests", "triageEnd": "2026-12-01", "summary": "A redirect to another host keeps the login header."},
+    {"id": "f-log", "type": "Code", "title": "The error page shows a stack trace", "severity": "medium",
+     "priorityLabel": "MEDIUM", "filePath": "src/app.py", "startLine": 6, "cwe": "CWE-209"},
+    {"id": "f-low", "type": "Cloud", "title": "A log bucket has no lifecycle rule", "severity": "low",
+     "priorityLabel": "LOW"},
+]
+FIX = {
+    "explanation": "The query takes the name as a parameter.",
+    "diffs": [{"origName": "a/src/db.py", "newName": "b/src/db.py", "hunks": [{
+        "header": "@@ -3,2 +3,2 @@",
+        "wholeRange": {"lines": [
+            {"mode": 2, "content": "def find_user(db, name):"},
+            {"mode": 1, "content": "    return db.execute(\"SELECT * FROM users WHERE name = '\" + name + \"'\")"},
+            {"mode": 0, "content": "    return db.execute(\"SELECT * FROM users WHERE name = ?\", (name,))"},
+        ]}}]}],
+}
+TRIAGE = {"triageStatus": "completed", "finding": {"triage": {
+    "title": "SQL injection in the user lookup",
+    "descriptionSummary": "find_user puts the name from the request into the SQL text.",
+    "exploitability": {"label": "HIGH", "description": "The route needs no sign-in.", "confidence": "HIGH"},
+    "impact": {"label": "HIGH", "description": "An attacker can read the users table."},
+    "investigationConfidence": "HIGH", "investigationUnknowns": ["Whether a proxy filters the request"]}}}
+
+
+def git(*args):
+    return subprocess.run(["git", *args], capture_output=True, text=True, check=True).stdout
+
+
+def added_lines(*diff):
+    path, line = "", 0
+    for text in git("diff", "--no-ext-diff", "-U0", *diff).splitlines():
+        if text.startswith("+++ "):
+            path = text[6:]
+        elif text.startswith("@@"):
+            line = int(re.search(r"\+(\d+)", text).group(1))
+        elif text.startswith("+"):
+            yield path, line, text[1:]
+            line += 1
+
+
+def scan_staged():
+    for row in git("diff", "--cached", "--numstat").splitlines():
+        added, _, path = row.split("\t")
+        if added == "-":
+            print(f"Not scanned: {path} (binary file)", file=sys.stderr)
+        elif path.endswith(".large"):
+            print(f"Not scanned: {path} (larger than 5242880 bytes)", file=sys.stderr)
+    hits = [
+        (p, n) for p, n, text in added_lines("--cached")
+        if SECRET.search(text) or "fake-cli-test-secret" in text
+    ]
+    for path, line in hits:
+        print(f"{path}:{line}: AWS access key rule aws-access-token", file=sys.stderr)
+    print(f"{len(hits)} secrets found in staged changes.", file=sys.stderr)
+    return 1 if hits else 0
+
+
+def policy(phase, *diff):
+    if os.path.exists(os.path.join(HERE, "signed-out")):
+        if phase == "commit":
+            print("Nullify checked this commit for secrets only: signed out.", file=sys.stderr)
+            return 0
+        print("Error: cannot authenticate the Developer firewall. Check your workspace and run 'nullify auth login'",
+              file=sys.stderr)
+        return 2
+    denied = [p for p, _, text in added_lines(*diff) if "evil-package" in text]
+    for path in denied:
+        print(f"Developer firewall [dependencies] evil-package@1.0.0 in {path} has a malware warning", file=sys.stderr)
+    for path in [p for p, _, text in added_lines(*diff) if "old-package" in text]:
+        print(f"Developer firewall [dependencies] old-package@1.0.0 in {path} has no maintainer", file=sys.stderr)
+    if any("unknown-package" in text for _, _, text in added_lines(*diff)):
+        print("Developer firewall [incomplete] Dependency or package checks did not complete.", file=sys.stderr)
+    if denied:
+        print(f"Error: the Developer firewall blocked this {phase}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def check_push():
+    code = 0
+    for record in sys.stdin.read().splitlines():
+        _, new, _, old = record.split(" ")
+        base = old if old.strip("0") else git("hash-object", "-t", "tree", "/dev/null").strip()
+        code = max(code, policy("push", base, new))
+    return code
+
+
+def send(message):
+    body = json.dumps({"jsonrpc": "2.0", **message}).encode()
+    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+    sys.stdout.buffer.flush()
+
+
+def receive():
+    length = 0
+    while True:
+        header = sys.stdin.buffer.readline()
+        if not header:
+            return None
+        if header == b"\r\n":
+            return json.loads(sys.stdin.buffer.read(length))
+        name, value = header.decode().split(":", 1)
+        length = int(value) if name.lower() == "content-length" else length
+
+
+def position_range(line, start, end):
+    return {"start": {"line": line, "character": start}, "end": {"line": line, "character": end}}
+
+
+def publish(uri, text):
+    path = urllib.parse.unquote(uri)
+    diagnostics = []
+    for number, line in enumerate(text.split("\n")):
+        secret = SECRET.search(line)
+        if secret:
+            diagnostics.append({"range": position_range(number, *secret.span()), "severity": 1, "source": "Nullify",
+                                "message": "A secret is in this file. Remove it and rotate it."})
+        for finding in FINDINGS:
+            if path.endswith("/" + finding.get("filePath", "?")) and finding["startLine"] == number + 1 and line:
+                start = len(line) - len(line.lstrip())
+                diagnostics.append({"range": position_range(number, start, len(line)), "severity": 1,
+                                    "source": "Nullify", "data": {"type": "sast", "id": finding["id"]},
+                                    "message": f"{finding['priorityLabel'].capitalize()}: {finding['title']}"})
+    send({"method": "textDocument/publishDiagnostics", "params": {"uri": uri, "diagnostics": diagnostics}})
+
+
+def code_actions(params):
+    actions = []
+    for diagnostic in params["context"]["diagnostics"]:
+        target = diagnostic.get("data")
+        if not target:
+            continue
+        for title, command in [("Explain", "nullify.explainFinding"), ("Fix", "nullify.fixFinding"),
+                               ("Allowlist or mark false positive", "nullify.allowlistFinding"),
+                               ("Create ticket", "nullify.createTicket"),
+                               ("Open in Nullify", "nullify.openInNullify")]:
+            actions.append({"title": f"Nullify: {title}", "kind": "quickfix", "diagnostics": [diagnostic],
+                            "command": {"title": title, "command": command, "arguments": [target]}})
+    return actions
+
+
+def execute(documents, params):
+    """Answers a command as the real server does for a client with its own dialogs."""
+    command, target = params["command"], params["arguments"][0]
+    log(f"{command} {json.dumps(target, sort_keys=True)}")
+    url = "https://app.acme.nullify.ai/findings?id=" + target["id"]
+    if target["id"] == "f-crash":
+        os._exit(1)
+    if command == "nullify.explainFinding":
+        return {"status": "ok", "message": "", "title": "SQL injection", "url": url,
+                "markdown": f"**Urgent**\n\n- one <img src=\"https://example.com/x.png\">\n\n[Open in Nullify]({url})"}
+    if command != "nullify.fixFinding":
+        return {"status": "ok", "message": "Done."}
+    if target["id"] == "f-pr" and target.get("start"):
+        return {"status": "started", "message": "Nullify started a fix."}
+    if not target.get("start"):
+        return {"status": "needsStart", "message": "Start a fix now?"}
+    uri = next(uri for uri in documents if uri.endswith("/src/db.py"))
+    version, text = documents[uri]
+    line = next(n for n, content in enumerate(text.split("\n")) if "SELECT" in content)
+    new = "    return db.execute(\"SELECT * FROM users WHERE name = ?\", (name,))\n"
+    edit = {"range": {"start": {"line": line, "character": 0}, "end": {"line": line + 1, "character": 0}}, "newText": new}
+    return {"status": "ready", "message": "", "explanation": "Use a parameter.", "url": url, "files": ["src/db.py"],
+            "edit": {"documentChanges": [{"textDocument": {"uri": uri, "version": version}, "edits": [edit]}]}}
+
+
+def language_server():
+    documents = {}
+    replies = {
+        "initialize": lambda params: {"capabilities": {
+            "textDocumentSync": 1, "hoverProvider": True, "codeActionProvider": {"codeActionKinds": ["quickfix"]},
+            "executeCommandProvider": {"commands": ["nullify.refresh", "nullify.explainFinding", "nullify.fixFinding",
+                                                    "nullify.allowlistFinding", "nullify.createTicket",
+                                                    "nullify.openInNullify"]}}},
+        "workspace/executeCommand": lambda params: execute(documents, params),
+        "textDocument/hover": lambda params: {"contents": {"kind": "markdown", "value": "**Nullify**: test hover"}},
+        "textDocument/codeAction": code_actions,
+    }
+    while True:
+        message = receive()
+        if message is None or message.get("method") == "exit":
+            return 0
+        method, params = message.get("method"), message.get("params") or {}
+        if method == "initialize":
+            log("initialize " + json.dumps(params["initializationOptions"], sort_keys=True) + " "
+                + json.dumps(params["capabilities"]["experimental"]))
+        document = params.get("textDocument", {})
+        if method == "textDocument/didOpen":
+            documents[document["uri"]] = (document["version"], document["text"])
+            publish(document["uri"], document["text"])
+        elif method == "textDocument/didChange":
+            documents[document["uri"]] = (document["version"], params["contentChanges"][-1]["text"])
+            publish(document["uri"], params["contentChanges"][-1]["text"])
+        elif method == "workspace/executeCommand" and params["arguments"][0]["id"] == "f-hang":
+            continue
+        elif "id" in message and method:
+            send({"id": message["id"], "result": replies.get(method, lambda params: None)(params)})
+
+
+def log(text):
+    with open(os.path.join(HERE, "nullify-fake.log"), "a") as out:
+        out.write(f"{os.getcwd()}\t{text}\n")
+
+
+def answer(value):
+    print(json.dumps(value))
+    return 0
+
+
+def review():
+    """Stops early when the change has a file with the name `stops.txt`."""
+    finished = not os.path.exists("stops.txt")
+    answer({"finished": finished, "summary": "One issue in one file.", "findings": [
+        {"file": "src/db.py", "line": 4, "severity": "high", "title": "The query takes text from the request",
+         "explanation": "Use a parameter for the name."}]})
+    if finished:
+        return 0
+    print("Error: the review is incomplete: Nullify replied without finishing the review", file=sys.stderr)
+    return 3
+
+
+INTEGRATE_HELP = """Connects Nullify to a coding agent or editor.
+
+  claude-code    MCP server, and the commands to add the Nullify plugin, which has the hooks
+  cursor         MCP server; a rule (project); hooks (user)
+  opencode       OpenCode 2: MCP server, AGENTS.md; a plugin that runs the hooks (user)
+  junie          JetBrains Junie: MCP server, AGENTS.md; hooks (user)
+
+Usage:
+  nullify integrate <claude-code|cursor|vscode|opencode|junie|all> [flags]
+"""
+INTEGRATE_HELP_2_1 = """Connects Nullify to a coding agent or editor.
+
+  claude-code  .mcp.json (project), and the commands to add the Nullify plugin
+  cursor       .cursor/mcp.json and .cursor/rules/nullify.mdc (project), or ~/.cursor/mcp.json (user)
+
+Usage:
+  nullify integrate <claude-code|cursor|vscode|jetbrains> [flags]
+"""
+
+
+def old():
+    return os.path.exists(os.path.join(HERE, "release-2.1"))
+
+
+def main(args):
+    log(" ".join(args))
+    if args == ["integrate", "--help"]:
+        print(INTEGRATE_HELP_2_1 if old() else INTEGRATE_HELP)
+        return 0
+    if args[0] == "lsp" and old():
+        print('Error: unknown command "lsp" for "nullify"', file=sys.stderr)
+        return 1
+    if args == ["lsp", "--help"]:
+        print("Usage:\n  nullify lsp [flags]")
+        return 0
+    commands = {
+        ("whoami",): lambda: answer({"host": "acme.nullify.ai", "authenticated": True, "org": "acme"}),
+        ("findings", "list"): lambda: answer({"findings": FINDINGS, "total": len(FINDINGS)}),
+        ("findings", "triage"): lambda: answer(TRIAGE),
+        ("findings", "fix-diff"): lambda: answer(FIX),
+        ("findings", "allowlist"): lambda: answer({}),
+        ("findings", "create-ticket"): lambda: answer({}),
+        ("review",): review,
+        ("secrets", "scan-staged"): scan_staged,
+        ("git", "check-commit"): lambda: policy("commit", "--cached"),
+        ("git", "check-push"): check_push,
+        ("integrate",): lambda: print(f"~/.{args[1]}/mcp.json\n+ nullify mcp serve\nDry run: nothing changed.") or 0,
+        ("chat",): lambda: input("Nullify chat (test)\n> ") and 0,
+        ("lsp",): language_server,
+    }
+    for size in (2, 1):
+        run = commands.get(tuple(args[:size]))
+        if run:
+            return run()
+    print("Error: unknown command", file=sys.stderr)
+    return 4
+
+
+sys.exit(main(sys.argv[1:]))
