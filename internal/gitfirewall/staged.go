@@ -3,6 +3,8 @@ package gitfirewall
 import (
 	"bytes"
 	"context"
+	"os"
+	"slices"
 	"strings"
 
 	"github.com/nullify-platform/cli/internal/gitsafe"
@@ -114,6 +116,53 @@ func (r repository) stagedChanges(ctx context.Context) ([]Change, error) {
 		}
 	}
 
+	changes, err := r.indexChanges(ctx, base)
+	if err != nil {
+		return nil, err
+	}
+	for _, parent := range r.mergeParents(ctx) {
+		if len(changes) == 0 {
+			break
+		}
+		differs, err := r.indexChanges(ctx, parent)
+		if err != nil {
+			return nil, err
+		}
+		paths := make(map[string]bool, len(differs))
+		for _, c := range differs {
+			paths[c.Path] = true
+		}
+		changes = slices.DeleteFunc(changes, func(c Change) bool { return !paths[c.Path] })
+	}
+	if len(changes) > maxChanges {
+		return nil, errLimit
+	}
+	return changes, nil
+}
+
+// mergeParents lists the commits that a merge in progress brings in. A file that comes unchanged from one of them is not
+// part of the merge commit, and the push check reads these commits. Git writes MERGE_HEAD only when the merge stops, so
+// in the hook of a merge that has no conflict the commits are in the names of the GITHEAD variables.
+func (r repository) mergeParents(ctx context.Context) []string {
+	var parents []string
+	if data, err := r.git(ctx, "", 128, "rev-parse", "--verify", "--quiet", "MERGE_HEAD^{commit}"); err == nil {
+		parents = append(parents, strings.TrimSpace(string(data)))
+	}
+	for _, v := range os.Environ() {
+		name, _, _ := strings.Cut(v, "=")
+		oid, ok := strings.CutPrefix(name, "GITHEAD_")
+		if !ok || !objectID.MatchString(oid) || slices.Contains(parents, oid) {
+			continue
+		}
+		if _, err := r.git(ctx, "", 128, "rev-parse", "--verify", "--quiet", oid+"^{commit}"); err == nil {
+			parents = append(parents, oid)
+		}
+	}
+	return parents
+}
+
+// indexChanges lists the staged files that differ from a tree.
+func (r repository) indexChanges(ctx context.Context, base string) ([]Change, error) {
 	args := []string{
 		"diff-index", "--cached", "--no-abbrev", "--no-renames", "--no-ext-diff",
 		"--no-textconv", "--ignore-submodules=none", "--raw", "-r", "-z", base, "--",
@@ -138,9 +187,6 @@ func (r repository) stagedChanges(ctx context.Context) ([]Change, error) {
 			c.NewOID = ""
 		}
 		out = append(out, c)
-		if len(out) > maxChanges {
-			return nil, errLimit
-		}
 		data = rest
 	}
 	return out, nil
