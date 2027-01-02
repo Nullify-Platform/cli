@@ -19,11 +19,12 @@ type voiceRunner interface {
 type voicePromptExpiredMsg struct{}
 
 type voiceState struct {
-	armedUntil time.Time
-	cancel     context.CancelFunc
-	text       chan string
-	status     string
-	review     chan bool
+	holdEligible bool
+	armedUntil   time.Time
+	cancel       context.CancelFunc
+	text         chan string
+	status       string
+	review       chan bool
 }
 
 type voiceMsg struct {
@@ -36,6 +37,7 @@ type voiceMsg struct {
 }
 
 func (m *model) cancelVoiceConsent() {
+	m.voice.holdEligible = false
 	m.voice.armedUntil = time.Time{}
 }
 

@@ -64,19 +64,21 @@ func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if k.IsRepeat {
-			if m.voice.cancel != nil || m.assistant != nil || !m.voice.armedUntil.IsZero() {
+			if !m.voice.holdEligible || m.voice.cancel != nil || m.assistant != nil || !m.voice.armedUntil.IsZero() {
 				return m, nil
 			}
+			m.voice.holdEligible = false
 			return m.toggleVoice()
 		}
 		m.cancelVoiceConsent()
+		var cmd tea.Cmd
 		if !m.assistantVisible() {
-			return m.openAssistant()
-		}
-		if k.Mod&tea.ModShift != 0 {
+			m, cmd = m.openAssistant()
+		} else if k.Mod&tea.ModShift != 0 {
 			m.closeAssistant()
 		}
-		return m, nil
+		m.voice.holdEligible = m.voice.cancel == nil && m.assistant == nil
+		return m, cmd
 	}
 	m.cancelVoiceConsent()
 	if m.assistantVisible() {
